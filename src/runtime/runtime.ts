@@ -451,6 +451,18 @@ export class Runtime {
         } else if (turn.kind === 'reminder') {
           this.journal.rearmReminders(turn.peer, this.options.reminderFloor?.() ?? 0);
         }
+        // 聊天把心跳往后推（「安静期」语义）：心跳的触发条件是「一个节奏
+        // 没说话」而不是「距上次心跳一个节奏」——第 9 分钟他来找她，第 10
+        // 分钟的主动拍就该让路，否则话音刚落她又「主动想起你」。只推迟
+        // 不提前（聊天不让心跳更早来）；运维没排 beat 时不偷偷造一个。
+        if (turn.kind === 'chat' || turn.kind === 'reminder') {
+          const next = this.options.nextBeat(turn.peer);
+          const beat = this.journal
+            .jobs()
+            .find((job) => job.peer === turn.peer && job.kind === 'beat');
+          if (next !== undefined && beat && beat.due_at < next)
+            this.journal.schedule(turn.peer, 'beat', next);
+        }
       }
     }
   }

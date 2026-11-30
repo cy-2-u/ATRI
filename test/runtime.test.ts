@@ -266,6 +266,61 @@ test('chat 思考失败重试一次为限：持续故障不变成无限循环', 
   }
 });
 
+test('聊天把心跳往后推：第 9 分钟他来，第 10 分钟的主动拍让路', async () => {
+  // 心跳的触发条件是「一个节奏没说话」，不是「距上次心跳一个节奏」。
+  const env = setup(reply, async () => 'sent', {
+    nextBeat: () => Date.now() + 10 * 60_000,
+  });
+  try {
+    env.runtime.start();
+    // 运维排了一个 10 分钟后的心跳。
+    const due = Date.now() + 10 * 60_000;
+    env.runtime.schedule('peer', due);
+    // 第 9 分钟他来找她（假时钟不可用，直接用真实时间提前量模拟：
+    // chat 轮发生在心跳到期前，nextBeat 返回比现有 due 更晚的时刻）。
+    env.runtime.receive('peer', 'k1', '在忙吗');
+    await until(() => env.journal.events('peer').some((event) => event.kind === 'said'));
+    // 心跳被推到新的节奏点（nextBeat 的返回），而不是原 10 分钟刻度。
+    const beat = env.journal.jobs().find((job) => job.peer === 'peer' && job.kind === 'beat');
+    assert.ok(beat, 'beat job 应仍存在');
+    assert.ok(beat!.due_at > due, '聊天后心跳应被推迟到 nextBeat 的新节奏点');
+  } finally {
+    await env.close();
+  }
+});
+
+test('聊天不提前心跳，运维没排心跳也不偷偷造一个', async () => {
+  let beatCalls = 0;
+  const env = setup(reply, async () => 'sent', {
+    // nextBeat 只在 beat 收口时该被问；chat 收口时它返回更早的时刻，
+    // 语义要求「只推迟不提前」。
+    nextBeat: () => {
+      beatCalls++;
+      return Date.now() - 1000;
+    },
+  });
+  try {
+    env.runtime.start();
+    const due = Date.now() + 30 * 60_000;
+    env.runtime.schedule('peer', due);
+    env.runtime.receive('peer', 'k1', '早');
+    await until(() => env.journal.events('peer').some((event) => event.kind === 'said'));
+    const beat = env.journal.jobs().find((job) => job.peer === 'peer' && job.kind === 'beat');
+    assert.ok(beat);
+    assert.equal(beat!.due_at, due, 'nextBeat 更早时保持原到期时刻不变');
+    // 没排过心跳的 peer：聊天后也不该凭空出现 beat job。
+    env.runtime.receive('quiet', 'k1', '在吗');
+    await until(() => env.journal.events('quiet').some((event) => event.kind === 'said'));
+    assert.equal(
+      env.journal.jobs().some((job) => job.peer === 'quiet' && job.kind === 'beat'),
+      false,
+      '未排心跳的联系人不应被聊天造出 beat job',
+    );
+  } finally {
+    await env.close();
+  }
+});
+
 test('图片确定性失败不停发同轮后续气泡，原因落库进待办', async () => {
   // 一轮产出 [图(路径错，确定性失败), 文字]：图 failed 后文字照发——
   // 今天深潜版水母的第三条气泡就是被旧语义（failed 也停发）扣住的。
