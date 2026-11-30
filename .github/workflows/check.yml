@@ -19,3 +19,7 @@ jobs:
       # 类型检查（含 test/）+ 格式检查 + 全部测试 + 构建 + 机制月度模拟，
       # 与本地 npm run check 完全同链——本地绿即 CI 绿，无盲区步骤。
       - run: npm run check
+      # 依赖漏洞扫描：本地/CI 默认走镜像源（无 audit 端点），这里指官方
+      # 源补盲区；continue-on-error 先观察基线，误报积累后再议是否阻断。
+      - continue-on-error: true
+        run: npm audit --omit=dev --registry=https://registry.npmjs.org
