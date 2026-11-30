@@ -951,18 +951,35 @@ export class Journal {
   }
 
   /** 收到事件里引用的媒体路径集（孤儿媒体清扫用）：SQL 先筛出含 media
-   *  字段的行，不再为几条图片引用 JSON.parse 整部聊天史。 */
+   *  字段的行，不再为几条图片引用 JSON.parse 整部聊天史。outbox 在途件
+   *  （pending/sending/unknown）一并计入——清扫跑在气泡投递中时，还没
+   *  落成 said 事件的图不能被当孤儿删掉，否则 send 报「文件不存在」。 */
   referencedMedia(peer: string): Set<string> {
     const out = new Set<string>();
     for (const row of this.statement(
-      "SELECT content FROM kernel_events WHERE peer=? AND kind='received' AND content LIKE '%\"media\":%'",
-    ).all(peer) as unknown as { content: string }[])
+      "SELECT content FROM kernel_events WHERE peer=? AND kind IN ('received','said') AND content LIKE '%\"media\":%' OR peer=? AND kind='said' AND content LIKE '%\"path\":%'",
+    ).all(peer, peer) as unknown as { content: string }[])
       try {
-        const media = JSON.parse(row.content)?.media;
-        if (Array.isArray(media))
-          for (const item of media) if (typeof item?.path === 'string') out.add(item.path);
+        const parsed = JSON.parse(row.content) as {
+          media?: { path?: unknown }[];
+          type?: unknown;
+          path?: unknown;
+        };
+        if (Array.isArray(parsed?.media))
+          for (const item of parsed.media) if (typeof item?.path === 'string') out.add(item.path);
+        // 出站图气泡（said 落账的 part）：路径就是它自己的 path 字段。
+        if (parsed?.type === 'image' && typeof parsed.path === 'string') out.add(parsed.path);
       } catch {
-        /* 文本里恰好包含 "media": 字样，不是 JSON */
+        /* 文本里恰好包含 "media": 或 "path": 字样，不是 JSON */
+      }
+    for (const row of this.statement(
+      "SELECT part FROM kernel_outbox WHERE peer=? AND status IN ('pending','sending','unknown') AND part LIKE '%\"path\":%'",
+    ).all(peer) as unknown as { part: string }[])
+      try {
+        const part = JSON.parse(row.part);
+        if (part?.type === 'image' && typeof part.path === 'string') out.add(part.path);
+      } catch {
+        /* 不可能：outbox part 一律是本进程写入的 JSON */
       }
     return out;
   }

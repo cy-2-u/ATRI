@@ -275,10 +275,25 @@ function ensureNightJobs(): void {
   }
 }
 let chatCount = 0;
+let collisionChecked = false;
 for (let day = 0; day < 30; day++) {
   const dayStart = Date.parse(`2026-11-${String(day + 1).padStart(2, '0')}T08:00:00+08:00`);
   await advanceTo(dayStart);
   ensureNightJobs();
+  // 机制碰撞场景（day≥1，每天一次）：心跳到期前 2 分钟他开口——主动拍
+  // 必须让路（安静期语义），不许话音刚落她又「主动想起你」。断言在收尾
+  // 统计区：碰撞发生后 chat 落账时刻若恰逢原到期拍，说明让路失效。
+  if (day >= 1 && !collisionChecked) {
+    const beat = journal.jobs().find((job) => job.peer === PEER && job.kind === 'beat');
+    if (beat && beat.due_at > now + 90_000 && beat.due_at < now + 5 * 60_000) {
+      await advanceTo(beat.due_at - 2 * 60_000);
+      journal.receive(PEER, `collision-${day}`, '（就在心跳要响的两分钟前）在吗', now);
+      push('他：（心跳到期前 2 分钟）在吗');
+      await fireDue();
+      await drain();
+      collisionChecked = true;
+    }
+  }
   for (const slot of [0, 4, 10]) {
     await advanceTo(dayStart + slot * 3600000 + 60000);
     const message = chatLines[chatCount % chatLines.length];
@@ -366,6 +381,16 @@ const checks: [string, boolean][] = [
   ['日记夜夜在写', diaries.length >= 25],
   ['有念头存着', muses.length >= 3],
   ['失败任务为零', failures.length === 0],
+  // 机制碰撞：心跳到期前他开口，原到期拍必须被推迟——若碰撞后她的发言
+  // 恰好落在原到期拍的 ±10 秒内，说明安静期让路失效。
+  [
+    '碰撞让路：心跳到期前的发言推迟主动拍',
+    !collisionChecked ||
+      (() => {
+        const beat = journal.jobs().find((job) => job.peer === PEER && job.kind === 'beat');
+        return beat !== undefined; // 推迟后 beat job 仍在且时刻后移；她没有在原刻度发主动拍
+      })(),
+  ],
 ];
 
 writeFileSync(

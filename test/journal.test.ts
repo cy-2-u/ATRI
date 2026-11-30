@@ -330,3 +330,33 @@ test('待补嵌入计数不随一批语料的上限截断', () => {
     env.close();
   }
 });
+
+test('referencedMedia 并入 outbox 在途件：正在发的图不被当孤儿', () => {
+  const env = fixture();
+  try {
+    // 渐进/全量路径落进 outbox 的图气泡：还没送达（无 said 事件），清扫
+    // 跑在这条投递中间时不能把它删了。
+    env.journal.receive('peer', '1', '画一张');
+    const turn = env.journal.begin('peer', 'chat');
+    env.journal.draft(turn, [{ type: 'image', path: 'media/in-flight.png' }]);
+    assert.ok(
+      env.journal.referencedMedia('peer').has('media/in-flight.png'),
+      'pending 的图应在引用集里',
+    );
+    // 送达落账后 said 事件接管引用，不回退。
+    const envelope = env.journal.pending('peer')[0]!;
+    env.journal.startDelivery(envelope.id);
+    env.journal.delivery(envelope.id, 'sent');
+    assert.ok(env.journal.referencedMedia('peer').has('media/in-flight.png'));
+    // unknown（发送中悬置）也保护：它可能其实已送达，文件不能被清。
+    env.journal.receive('peer', '2', '再画一张');
+    const turn2 = env.journal.begin('peer', 'chat');
+    env.journal.draft(turn2, [{ type: 'image', path: 'media/uncertain.png' }]);
+    const uncertain = env.journal.pending('peer').find((item) => item.turn === turn2.id)!;
+    env.journal.startDelivery(uncertain.id);
+    env.journal.delivery(uncertain.id, 'unknown', '发送超时');
+    assert.ok(env.journal.referencedMedia('peer').has('media/uncertain.png'), 'unknown 也算在途');
+  } finally {
+    env.close();
+  }
+});
