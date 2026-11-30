@@ -356,6 +356,7 @@ a.nav-item {
 .view[data-panel='journal'] > .stack,
 .view[data-panel='stickers'] > .card,
 .view[data-panel='stickers'] > .sticker-grid,
+.view[data-panel='persona'] > .settings-columns,
 .view[data-panel='settings'] > .settings-columns {
   width: auto;
 }
