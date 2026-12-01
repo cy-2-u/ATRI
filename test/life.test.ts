@@ -582,6 +582,46 @@ test('材料：刚睡醒注入睡眠事实，睡前经历标为睡前——不�
   }
 });
 
+test('材料：跨午夜睡眠窗的睡醒注入不失效（审查 F2 回归）', async () => {
+  // 晚睡型配置（23:30 睡–07:00 起，抖动后 startMin > endMin）：入睡点
+  // 属于昨天——不回退一天，睡前经历的查询区间会全落在未来，注入静默
+  // 消失（功能死亡但测试全绿的最坏形态）。
+  let at = Date.parse('2026-11-16T22:30:00+08:00');
+  const journal = new Journal(':memory:', () => at);
+  try {
+    journal.appendEvent(
+      'peer',
+      't-said',
+      'said',
+      JSON.stringify({ type: 'text', text: '晚安，梦里见' }),
+    );
+    at = Date.parse('2026-11-17T08:00:00+08:00');
+    const life = new LifeMaterial({
+      journal,
+      stickers: { list: () => [] } as unknown as Stickers,
+      timeZone: () => 'Asia/Shanghai',
+      sandboxEnabled: () => false,
+      webConfigured: () => false,
+      vision: () => false,
+      sleepStart: () => 23 * 60 + 30,
+      sleepEnd: () => 7 * 60,
+      now: () => at,
+    });
+    const material = (
+      await life.build('peer', {
+        id: 't',
+        peer: 'peer',
+        version: 0,
+        kind: 'beat',
+      })
+    ).material as { wokeFromSleep?: string };
+    assert.match(material.wokeFromSleep ?? '', /刚睡了一觉/, '跨午夜窗仍要注入');
+    assert.match(material.wokeFromSleep!, /晚安，梦里见/, '睡前那句照常浮出');
+  } finally {
+    journal.close();
+  }
+});
+
 test('材料：认识满 100 天浮出里程碑，非整数日不浮', async () => {
   let at = Date.parse('2026-08-08T10:00:00+08:00');
   const journal = new Journal(':memory:', () => at);

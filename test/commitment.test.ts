@@ -93,6 +93,67 @@ test('到期约定重排进冷却，未来约定不受牵连——模型没处�
   }
 });
 
+test('未来提醒过身体折叠：落进睡眠窗的排期推到醒来（审查 F1 回归）', () => {
+  // 装配层注入 fold（生产=index.ts 的 nextWakeAfter 折窗）：未来精确
+  // 触发的提醒也必须「她醒着」——晚上记的凌晨 3:30 提醒不再把睡着
+  // 的人拽起来。
+  const fold = (at: number) => (at < 700_000 ? 700_000 : at);
+  const journal = new Journal(':memory:', () => 1000, fold);
+  try {
+    journal.receive('peer', 'one', '提醒我');
+    const source = journal.events('peer')[0]!.id;
+    // 未来 2000（< 700_000）：折到醒来时刻。
+    journal.keepCommitment('peer', {
+      content: '凌晨的约定',
+      kind: 'reminder' as const,
+      sources: [source],
+      dueAt: 2000,
+      recurring: 'none' as const,
+    });
+    assert.equal(journal.jobs().find((job) => job.kind === 'reminder')!.due_at, 700_000);
+    // 白天的约定不折（900_000 > 700_000 原样保留）。
+    journal.keepCommitment('peer', {
+      content: '白天的约定',
+      kind: 'reminder' as const,
+      sources: [source],
+      dueAt: 900_000,
+      recurring: 'none' as const,
+    });
+    // 两条并存时提醒排最早者：凌晨那条的折后值（700_000）。
+    assert.equal(journal.jobs().find((job) => job.kind === 'reminder')!.due_at, 700_000);
+    // 纯白天约定的折后值 = 原值（不受折叠影响）。
+    const onlyDaytime = new Journal(':memory:', () => 1000, fold);
+    try {
+      onlyDaytime.receive('peer', 'one', '提醒我');
+      const src = onlyDaytime.events('peer')[0]!.id;
+      onlyDaytime.keepCommitment('peer', {
+        content: '白天的约定',
+        kind: 'reminder' as const,
+        sources: [src],
+        dueAt: 900_000,
+        recurring: 'none' as const,
+      });
+      assert.equal(
+        onlyDaytime.jobs().find((job) => job.kind === 'reminder')!.due_at,
+        900_000,
+        '白天的约定原样排期',
+      );
+    } finally {
+      onlyDaytime.close();
+    }
+    // resolve 后重排同样过 fold（commitEffects→refreshReminder）。
+    const daytime = journal.commitments('peer').find((item) => item.content === '白天的约定')!;
+    journal.resolveCommitment('peer', daytime.id);
+    assert.equal(
+      journal.jobs().find((job) => job.kind === 'reminder')!.due_at,
+      700_000,
+      '剩下凌晨的约定重排后仍被折到醒来',
+    );
+  } finally {
+    journal.close();
+  }
+});
+
 test('约定来源隔离，周年解决后续期，普通挂念解决后退场', () => {
   const now = Date.UTC(2026, 10, 13);
   const journal = new Journal(':memory:', () => now);

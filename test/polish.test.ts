@@ -1,14 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-import { jitteredSleepWindow, nextWakeAfter } from '../src/domain/rhythm.js';
-import { cleanBubbleText, reactionDelay, Runtime } from '../src/runtime/runtime.js';
+import {
+  inSleepMinutes,
+  jitteredSleepWindow,
+  nextWakeAfter,
+  sleepWindow,
+} from '../src/domain/rhythm.js';
+import {
+  cleanBubbleText,
+  reactionDelay,
+  Runtime,
+  trailingDebounce,
+} from '../src/runtime/runtime.js';
 import { Journal } from '../src/storage/journal.js';
 import { Mind } from '../src/domain/mind.js';
 import { lifeTools } from '../src/domain/tools.js';
 
 // beta 移植四件（气泡清洗/半句等待/抖动守恒/并行投递泵）的行为面。
-// 半句等待的正则与 index.ts 的装配层同源，这里锁行为不变式。
 
 test('气泡清洗：markdown 记号剥离、句末句号收敛、省略号保留', () => {
   assert.equal(cleanBubbleText('**加粗**文字'), '加粗文字');
@@ -29,17 +38,11 @@ test('气泡清洗：markdown 记号剥离、句末句号收敛、省略号保�
 });
 
 test('半句等待：连词与半截标点收尾 +2s，完整句不加', () => {
-  // 与 src/index.ts 的 TRAILING 同一份正则语义：这里锁关键样例。
-  const trailing = (text: string): number => {
-    // 从装配层复制（TRAILING 不导出）：改 index.ts 时这里会照出漂移。
-    const re =
-      /[,，、;；:：…]$|然后$|就是$|不过$|但是$|可是$|因为$|所以$|而且$|或者$|还是$|再说$|毕竟$/;
-    return re.test(text.trimEnd()) ? 2000 : 0;
-  };
+  // 直接测投递层的真身（trailingDebounce 住在 runtime）：副本会漂移，真身不会。
   for (const text of ['我想说，', '今天有点累…', '然后', '不过', '因为', '毕竟', '对了：'])
-    assert.equal(trailing(text), 2000, text);
+    assert.equal(trailingDebounce(text), 2000, text);
   for (const text of ['好的。', '哈哈哈', '今晚吃什么？', '……好', ''])
-    assert.equal(trailing(text), 0, text || '（空）');
+    assert.equal(trailingDebounce(text), 0, text || '（空）');
 });
 
 test('睡眠窗抖动守恒：只抖入睡点，窗口长度不变——短窗不翻成跨午夜', () => {
@@ -243,4 +246,18 @@ test('睡眠窗折拍：窗内的下一拍折到醒来时刻（钟表睡觉，�
     Date.parse('2026-12-01T09:00:00+08:00'),
     '白天拍不折',
   );
+});
+
+test('整日不眠不被唤醒度推翻：start==end 恒为不眠（审查 F3 回归）', () => {
+  // sleepWindow 对不眠日早退——arousal 加在不眠日上会把 {60,60} 推成
+  // {120,60} 的跨午夜幻影窗，材料据此宣称「她睡着了」，与配置矛盾。
+  for (const arousal of [0, 30, 60]) {
+    const win = sleepWindow('2026-11-16', 60, 60, arousal);
+    assert.deepEqual(win, { startMin: 60, endMin: 60 }, `arousal=${arousal} 不造窗`);
+    assert.equal(inSleepMinutes(180, win.startMin, win.endMin), false, '03:00 不算睡着');
+  }
+  // 正常配置下唤醒度仍然推迟入睡点（不回归）。
+  const shifted = sleepWindow('2026-11-16', 60, 420, 45);
+  const base = sleepWindow('2026-11-16', 60, 420, 0);
+  assert.equal((shifted.startMin - base.startMin + 1440) % 1440, 45, '唤醒度把入睡点推后 45 分钟');
 });

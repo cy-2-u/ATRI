@@ -113,6 +113,14 @@ export function cleanBubbleText(text: string): string {
   return cleaned.replace(/[。]+$/u, '').trimEnd();
 }
 
+/** 半句等待：他的消息明显没说完（逗号/顿号/连词/省略号收尾）时多等一拍，
+ *  等下文合并进来再一起答，而不是对着半句话抢答。beta 的 trailingDebounce
+ *  ——节奏属于投递层，住在 runtime；装配层把 debounceMs 与它合成 due。 */
+export const TRAILING =
+  /[,，、;；:：…]$|然后$|就是$|不过$|但是$|可是$|因为$|所以$|而且$|或者$|还是$|再说$|毕竟$/;
+export const trailingDebounce = (text: string): number =>
+  TRAILING.test(text.trimEnd()) ? 2000 : 0;
+
 export class Runtime {
   private readonly active = new Map<
     string,
@@ -422,8 +430,12 @@ export class Runtime {
       if (thought.thought)
         this.journal.appendEvent(turn.peer, turn.id, 'muse', { content: thought.thought });
     } catch (error) {
-      this.journal.fail(turn, error instanceof Error ? error.message : '思考失败');
-      if (!signal.aborted) {
+      // 被打断（他插话/停机）不是渠道故障：interrupted 终态、不落 failure
+      // ——failure 计数是 chat 重试的烧钱闸门，打断也计数会让重试资格
+      // 随他的手速分叉（连发两条 A/B 后 B 撞上真超时就不重试了，审查 F4）。
+      if (signal.aborted) this.journal.interrupt(turn);
+      else {
+        this.journal.fail(turn, error instanceof Error ? error.message : '思考失败');
         this.options.onError(error);
         // 思考一失败就终态会吞掉他刚说的话（模型超时、网络抖动都算）：
         // 给 chat 轮一次 60 秒后的重试——重排 job 而不是回滚 turn，期间

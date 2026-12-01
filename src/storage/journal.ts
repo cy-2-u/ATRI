@@ -163,6 +163,11 @@ export class Journal {
   constructor(
     path: string,
     private readonly now: () => number = Date.now,
+    /** 提醒排期的身体折叠（睡眠窗）：内核不懂时区，装配层注入——提醒
+     *  无论是「未来精确触发」还是「过期冷却重排」都不该在睡眠窗里把她
+     *  拽起来。此前 floor 只护过期分支，未来到期的提醒凌晨照样炸响
+     *  （2026-12-01 审查 F1）。 */
+    private readonly foldReminder?: (at: number) => number,
   ) {
     this.sql = new DatabaseSync(path);
     createSchema(this.sql);
@@ -1136,7 +1141,9 @@ export class Journal {
     const earliest = Math.min(...due);
     let next: number;
     if (earliest > now) {
-      next = earliest;
+      // 未来约定照旧精确触发，但必须过身体折叠：凌晨 3:30 的提醒排进
+      // 睡眠窗就推到她醒来——「到点」还要「她醒着」才是意图。
+      next = this.foldReminder?.(earliest) ?? earliest;
     } else {
       // 有已到期的约定：冷却防风暴（同一条不许十几秒一拍地催），floor
       // 是装配层折进来的睡眠窗下限；未来时刻不受牵连，照旧精确触发。
@@ -1286,6 +1293,15 @@ export class Journal {
           "INSERT INTO kernel_events(id,peer,turn_id,kind,content,created_at) VALUES(?,?,?,'failure',?,?)",
         ).run(randomUUID(), turn.peer, turn.id, error, this.now());
     });
+  }
+
+  /** 被打断的轮次（他插话/停机 abort）：落 interrupted 终态，不落
+   *  failure 事件——失败计数是 chat 重试的闸门，打断不是渠道故障，
+   *  不该占走真超时的重试资格。与 recover() 的 interrupted 同语义。 */
+  interrupt(turn: Turn): void {
+    this.statement(
+      "UPDATE kernel_turns SET state='interrupted' WHERE id=? AND state='running'",
+    ).run(turn.id);
   }
 
   deliveryPeers(): string[] {

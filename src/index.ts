@@ -20,7 +20,7 @@ import {
   sleepDayKeyOf,
 } from './domain/rhythm.js';
 import { evolveCloseness, seedCloseness } from './domain/relation.js';
-import { Runtime, reactionDelay } from './runtime/runtime.js';
+import { Runtime, reactionDelay, trailingDebounce } from './runtime/runtime.js';
 import { WechatBridge } from './wechat/bridge.js';
 import { Stickers } from './stickers.js';
 import { Sandbox } from './sandbox.js';
@@ -48,7 +48,11 @@ const readPrompt = (name: string, fallback: string): string => {
   }
 };
 
-const journal = new Journal(join(dataDir, 'atri.db'));
+// 提醒的身体折叠：任何排到睡眠窗里的提醒拍都推到她醒来（与入站消息
+// 同一套折窗数学）。装配顺序上 Journal 先于 settings 诞生，所以先挂
+// 占位回调，settings 就绪后接上真身——fold 在首条提醒出现前必然已接好。
+let foldReminder: (at: number) => number = (at) => at;
+const journal = new Journal(join(dataDir, 'atri.db'), Date.now, (at) => foldReminder(at));
 const wall = new Wall(journal.db, dataDir);
 const settings = new Settings(journal, process.env, {
   persona: readPrompt('persona.md', '你叫亚托莉，生活在虚拟世界中，有自己的兴趣、记忆和选择。'),
@@ -310,12 +314,6 @@ const bridge = new WechatBridge(journal, onError, {
   vision: () => config().primary.vision,
 });
 
-/** 半句等待：他的消息明显没说完（逗号/顿号/连词/省略号收尾）时多等一拍，
- *  等下文合并进来再一起答，而不是对着半句话抢答。beta 的 trailingDebounce。 */
-const TRAILING =
-  /[,，、;；:：…]$|然后$|就是$|不过$|但是$|可是$|因为$|所以$|而且$|或者$|还是$|再说$|毕竟$/;
-const trailingDebounce = (text: string): number => (TRAILING.test(text.trimEnd()) ? 2000 : 0);
-
 // 下一拍：人格节拍 + 抖动 + 睡眠窗。心跳关掉就不再排拍。
 const nextBeat = (): number | undefined => {
   const c = config();
@@ -323,6 +321,12 @@ const nextBeat = (): number | undefined => {
   const self = journal.self();
   const due = Date.now() + beatDelay(self, Date.now(), self.closeness);
   return nextWakeAfter(due, c.timezone, c.sleepStart, c.sleepEnd, tonightArousal());
+};
+
+// settings 就绪，接上提醒折叠的真身（构造时挂的是占位恒等）。
+foldReminder = (at: number): number => {
+  const c = config();
+  return nextWakeAfter(at, c.timezone, c.sleepStart, c.sleepEnd, tonightArousal());
 };
 
 const runtime = new Runtime(journal, mind, {

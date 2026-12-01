@@ -160,6 +160,13 @@ test('新消息取消旧思考，仅发送新版本回复', async () => {
     assert.equal(calls, 2);
     assert.deepEqual(sent, ['hello']);
     assert.equal(env.errors.length, 0);
+    // 打断不是渠道故障：interrupted 终态、不落 failure——failure 计数
+    // 是 chat 重试的闸门，被它占走会让重试资格随他的手速分叉（审查 F4）。
+    const states = env.journal.db
+      .prepare("SELECT state FROM kernel_turns WHERE peer='peer'")
+      .all() as { state: string }[];
+    assert.equal(states.filter((row) => row.state === 'failed').length, 0, '打断不落 failed 终态');
+    assert.equal(env.journal.events('peer').filter((e) => e.kind === 'failure').length, 0);
   } finally {
     await env.close();
   }

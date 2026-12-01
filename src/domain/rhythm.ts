@@ -177,6 +177,10 @@ export function sleepWindow(
   endMin: number,
   arousalMin = 0,
 ): { startMin: number; endMin: number } {
+  // 整日不眠是配置意图（start === end），唤醒度不得凭空造出睡眠窗
+  // ——否则 {60,60}+60 分钟变成 {120,60} 的跨午夜幻影窗，材料据此
+  // 宣称「她睡着了」，与配置直接矛盾（审查 F3）。
+  if (startMin === endMin) return { startMin, endMin };
   const key = `${day}|${startMin}|${endMin}|${arousalMin}`;
   let window = sleepWindowCache.get(key);
   if (!window) {
