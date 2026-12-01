@@ -15,6 +15,7 @@ import { beatDelay } from './domain/state.js';
 import {
   dayKeyOf,
   eveningArousalMinutes,
+  goodnightBedtime,
   localMidnightOf,
   nextWakeAfter,
   sleepDayKeyOf,
@@ -317,12 +318,34 @@ const TRAILING =
 const trailingDebounce = (text: string): number => (TRAILING.test(text.trimEnd()) ? 2000 : 0);
 
 // 下一拍：人格节拍 + 抖动 + 睡眠窗。心跳关掉就不再排拍。
+// 晚安入睡：道过晚安（对话末尾任一方说了晚安语、且是她收的尾）之后
+// 90 分钟内，落进睡眠窗的下一拍直接睡满整段——排到醒来+赖床随机，
+// 不再折窗弹跳成「窗边打盹再醒」。说晚安是身体动作：晚安后她还半夜
+// 「主动想起你」画一宿画，是节拍器不是人（2026-11-30 夜实录）。
+const GOODNIGHT_TAIL = 90 * 60_000;
 const nextBeat = (): number | undefined => {
   const c = config();
   if (!c.heartbeat) return undefined;
   const self = journal.self();
   const due = Date.now() + beatDelay(self, Date.now(), self.closeness);
-  return nextWakeAfter(due, c.timezone, c.sleepStart, c.sleepEnd, tonightArousal());
+  // 单人部署：晚安判定读唯一联系人的账面尾部。她的话在后 = 道别是她
+  // 收的尾；超过 90 分钟的晚安过期（隔天上午她自然醒着，节拍照常走）。
+  const peer = journal.peers().at(-1);
+  const tail = peer ? journal.conversation(peer, 2) : [];
+  const received = tail.findLast((event) => event.kind === 'received');
+  const said = tail.findLast((event) => event.kind === 'said');
+  const lastAt = Math.max(received?.created_at ?? 0, said?.created_at ?? 0);
+  const saidPart = said ? (JSON.parse(said.content) as { text?: string }) : undefined;
+  const settled =
+    lastAt > 0 &&
+    Date.now() - lastAt < GOODNIGHT_TAIL &&
+    goodnightBedtime({
+      received: received?.content ?? '',
+      said: saidPart?.text ?? '',
+    });
+  const wake = nextWakeAfter(due, c.timezone, c.sleepStart, c.sleepEnd, tonightArousal());
+  if (settled && wake > due) return wake + Math.floor(Math.random() * 12 * 60_000);
+  return wake;
 };
 
 const runtime = new Runtime(journal, mind, {
