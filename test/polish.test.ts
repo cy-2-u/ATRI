@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-import { goodnightBedtime, jitteredSleepWindow, nextWakeAfter } from '../src/domain/rhythm.js';
+import { jitteredSleepWindow, nextWakeAfter } from '../src/domain/rhythm.js';
 import { cleanBubbleText, reactionDelay, Runtime } from '../src/runtime/runtime.js';
 import { Journal } from '../src/storage/journal.js';
 import { Mind } from '../src/domain/mind.js';
@@ -231,17 +231,16 @@ test('收口竞态不丢账：气泡全部发出后才收口，expressed 效果�
   }
 });
 
-test('晚安入睡：道过晚安的下一拍睡满整段，不再窗边打盹', () => {
-  // 纯函数：晚安文本判定。
-  assert.equal(goodnightBedtime({ received: '晚安啦', said: '晚安，明天见' }), true);
-  assert.equal(goodnightBedtime({ received: '晚安', said: '好，床上等你' }), true);
-  assert.equal(goodnightBedtime({ received: '吃饭去了', said: '去吧去吧' }), false);
-  assert.equal(goodnightBedtime(undefined), false);
-  // 装配不变式：晚安证据成立 + due 在睡眠窗内 → 折窗后必大于原 due，
-  // 装配层再叠赖床随机——睡满整段而非窗边弹跳（2026-11-30 夜实录：
-  // 道完晚安她半夜又「主动想起你」画了一宿）。
+test('睡眠窗折拍：窗内的下一拍折到醒来时刻（钟表睡觉，晚安不参与判定）', () => {
+  // 2026-11-30 夜复盘：曾试过「道晚安→下一拍睡满整段」的显式语义，
+  // 已回退——晚安是聊天用语不是睡意信号，钟表（抖动窗+唤醒度）本就
+  // 正常工作：beat 链 00:58→06:50，窗内无拍。
   const due = Date.parse('2026-12-01T01:25:00+08:00');
   const wake = nextWakeAfter(due, 'Asia/Shanghai', 60, 420);
   assert.ok(wake > due, '睡眠窗内的拍必须被折到醒来时刻');
-  assert.ok(wake + 12 * 60_000 > wake, '晚安后装配层再叠赖床：睡满而非窗边缘打盹');
+  assert.equal(
+    nextWakeAfter(Date.parse('2026-12-01T09:00:00+08:00'), 'Asia/Shanghai', 60, 420),
+    Date.parse('2026-12-01T09:00:00+08:00'),
+    '白天拍不折',
+  );
 });

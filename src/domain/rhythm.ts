@@ -245,20 +245,3 @@ export function nextWakeAfter(
   if (delta <= 0) delta += 1440;
   return due + delta * 60000;
 }
-
-/** 晚安收尾语：对话末尾的告别词。检测读对话账面，不信任模型自报。 */
-const GOODNIGHT = /晚安|睡吧|早点休息|去睡|困了|休息吧|睡觉去|安睡/;
-export function goodnightText(text: string): boolean {
-  return GOODNIGHT.test(text);
-}
-
-/** 晚安入睡判定：最后一段往来（他说的最后一句、她说的最后一句）任一
- *  含晚安语、且她的话在后（道别是她收的尾，不是他丢下她）→ 该睡了。
- *  「晚安是否过期」（超过 90 分钟不算）由调用方锚定——纯函数只认文本
- *  证据。调用方据此把落进睡眠窗的下一拍直接排到醒来，而不是折窗弹跳
- *  成「窗边打盹再醒」的伪睡眠。 */
-export function goodnightBedtime(last: { received: string; said: string } | undefined): boolean {
-  if (!last) return false;
-  if (!goodnightText(last.received) && !goodnightText(last.said)) return false;
-  return true;
-}

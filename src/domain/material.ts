@@ -56,6 +56,9 @@ const clock = (at: number, timeZone: string): string =>
     minute: '2-digit',
     hourCycle: 'h23',
   }).format(new Date(at));
+/** 当天分钟数 → 墙钟 "HH:MM"（睡眠窗两端都是分钟数，直接渲染）。 */
+const hm = (minute: number): string =>
+  `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
 const fullMoment = (at: number, timeZone: string): string =>
   new Intl.DateTimeFormat('zh-CN', { timeZone, dateStyle: 'full', timeStyle: 'short' }).format(
     new Date(at),
@@ -555,6 +558,52 @@ export class LifeMaterial {
     return `他这些消息是你睡着时收到的（${hits.join('、')}），你醒来才看到：自然地回应这个时间差，不必假装当时在线，也不必郑重道歉。`;
   }
 
+  /** 刚睡醒：现在落在昨晚睡眠窗之后的「晨间尾差」内，且上一段经历
+   *  发生在睡眠窗里（睡前最后一拍）——注入睡眠事实。纯代码算身体
+   *  发生了什么：她睡了（几点到几点），中间的 diary/tidy 是睡着时的
+   *  梦境整理。没有这段，她的记忆直接从睡前跳到醒来，会把「睡了一觉」
+   *  叙述成「一夜没睡」（2026-11-30 夜实录：账本 00:58→06:50 无拍，
+   *  她 06:51 却说「天亮了，我还没睡」）。 */
+  private wokeFromSleep(peer: string, now: number, timeZone: string): string | undefined {
+    const start = this.deps.sleepStart?.();
+    const end = this.deps.sleepEnd?.();
+    if (start === undefined || end === undefined) return undefined;
+    const day = dayKeyOf(now, timeZone);
+    const window = sleepWindow(day, start, end, this.deps.sleepDelay?.() ?? 0);
+    // 醒着才注入：此刻不在窗内、且窗结束不超过两小时前——睡到中午的
+    // 那天不注入（醒来太久，事实已成过去，材料只写当下）。
+    if (inSleepMinutes(minutesOfDay(now, timeZone), window.startMin, window.endMin))
+      return undefined;
+    const sinceWake = now - (localMidnightOf(now, timeZone) + window.endMin * 60000);
+    if (sinceWake < 0 || sinceWake > 2 * 3_600_000) return undefined;
+    // 睡前最后一拍：窗起点前 3 小时起的最近一段经历。找不到=那晚她本就
+    // 没活动（整夜无拍或账面为空），没有叙事断裂，不需要注入。
+    const windowStart = localMidnightOf(now, timeZone) + window.startMin * 60000;
+    const tail = this.deps.journal.eventsBetween(
+      peer,
+      ['received', 'said', 'experienced'],
+      windowStart - 3 * 3_600_000,
+      windowStart + 60_000,
+      50,
+    );
+    const last = tail.at(-1);
+    if (!last) return undefined;
+    const duration = Math.max(1, Math.round((window.endMin - window.startMin + 1440) % 1440 || 1));
+    return `你刚睡了一觉（昨晚 ${hm(window.startMin)} 睡下，${hm(window.endMin)} 醒来，睡了约 ${duration} 小时）——睡前最后的经历是「${last.kind === 'received' ? '他说' : last.kind === 'said' ? '你说' : '你在做'}：${this.brief(last)}」。醒来是新的开始，别把睡前的事说成刚刚发生。`;
+  }
+
+  /** 经历的口头摘要：说话取文本前 40 字，做事取工具名。 */
+  private brief(event: { kind: string; content: string }): string {
+    try {
+      const parsed = JSON.parse(event.content) as { text?: string; tool?: string };
+      if (parsed.text) return parsed.text.slice(0, 40);
+      if (parsed.tool) return parsed.tool;
+      return event.content.slice(0, 40);
+    } catch {
+      return event.content.slice(0, 40);
+    }
+  }
+
   /** 认识里程碑：日期差按本地日历日（认识那天 23:59 到次日 00:01 就是
    *  两天），不按 24 小时倍数。 */
   private milestoneLine(peer: string, now: number, timeZone: string): string | undefined {
@@ -712,6 +761,7 @@ export class LifeMaterial {
     const thisDay = this.onThisDay(peer, now, timeZone);
     const words = petWords(journal.eventsBetween(peer, ['received'], now - 7 * 86400000, now, 200));
     const sleepMissed = this.missedWhileAsleep(peer, conversation, now, timeZone);
+    const wokeFromSleep = this.wokeFromSleep(peer, now, timeZone);
     const milestone = this.milestoneLine(peer, now, timeZone);
     // 心跳拍是"没人在等她"的拍：给她属于自己的时间与自己的文件清单，
     // 写过的东西浮回来，生活才连得起来。
@@ -731,6 +781,7 @@ export class LifeMaterial {
       mode: turn.kind,
       time: renderTimeGap(now, turn.kind === 'chat' ? basis : lastReceived, timeZone),
       ...(sleepMissed ? { sleepMissed } : {}),
+      ...(wokeFromSleep ? { wokeFromSleep } : {}),
       ...(milestone ? { milestone } : {}),
       body: this.body(peer, now),
       selfNow: this.selfNow(self, timeZone, now),

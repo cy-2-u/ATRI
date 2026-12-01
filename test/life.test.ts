@@ -529,6 +529,59 @@ test('材料：睡着时收到的消息被如实标注，白天消息不标', as
   }
 });
 
+test('材料：刚睡醒注入睡眠事实，睡前经历标为睡前——不再把睡觉说成通宵', async () => {
+  // 2026-11-30 夜实录回归：账本 00:58 睡前最后一拍→06:50 醒来首拍，
+  // 她却自述「一夜没睡」——记忆断在睡前、醒来无人告诉她睡过。
+  // 假时钟：23:30 说话（睡前），08:00 醒来首拍（窗 60–420 抖动后醒来
+  // 时刻 7:00，两小时尾差内）。
+  let at = Date.parse('2026-11-16T23:30:00+08:00');
+  const journal = new Journal(':memory:', () => at);
+  try {
+    journal.appendEvent(
+      'peer',
+      't-said',
+      'said',
+      JSON.stringify({ type: 'text', text: '晚安，明天见' }),
+    );
+    at = Date.parse('2026-11-17T08:00:00+08:00');
+    const life = new LifeMaterial({
+      journal,
+      stickers: { list: () => [] } as unknown as Stickers,
+      timeZone: () => 'Asia/Shanghai',
+      sandboxEnabled: () => false,
+      webConfigured: () => false,
+      vision: () => false,
+      sleepStart: () => 60,
+      sleepEnd: () => 420,
+      now: () => at,
+    });
+    const material = (
+      await life.build('peer', {
+        id: 't',
+        peer: 'peer',
+        version: 0,
+        kind: 'beat',
+      })
+    ).material as { wokeFromSleep?: string };
+    assert.match(material.wokeFromSleep ?? '', /刚睡了一觉/, '醒来必须知道睡过');
+    assert.match(material.wokeFromSleep!, /睡前/, '睡前经历要标成睡前');
+    assert.match(material.wokeFromSleep!, /晚安/, '睡前那句浮出来当锚点');
+    // 睡到中午（醒来超过两小时）：事实已成过去，不注入。
+    at = Date.parse('2026-11-17T12:30:00+08:00');
+    const stale = (
+      await life.build('peer', {
+        id: 't2',
+        peer: 'peer',
+        version: 0,
+        kind: 'beat',
+      })
+    ).material as { wokeFromSleep?: string };
+    assert.equal(stale.wokeFromSleep, undefined, '醒来太久不注入');
+  } finally {
+    journal.close();
+  }
+});
+
 test('材料：认识满 100 天浮出里程碑，非整数日不浮', async () => {
   let at = Date.parse('2026-08-08T10:00:00+08:00');
   const journal = new Journal(':memory:', () => at);
