@@ -25,10 +25,10 @@ function restoreFixture() {
   };
 }
 
-test('备份→恢复闭环：数据库、表情、墙图与沙箱作品全部回到位', () => {
+test('备份→恢复闭环：数据库、表情、墙图、沙箱与她手写的作品全部回到位', () => {
   const env = restoreFixture();
   try {
-    // 造一份 backup.ts 形状的产物：db.gz + custom/ + wall/ + sandbox/（含两层）。
+    // 造一份 backup.ts 形状的产物：db.gz + custom/ + wall/ + sandbox/ + works/。
     writeFileSync(join(env.backupDir, 'atri.db.gz'), gzipSync(Buffer.from('db-bytes')));
     mkdirSync(join(env.backupDir, 'custom'), { recursive: true });
     writeFileSync(join(env.backupDir, 'custom', 'meme.png'), 'png-bytes');
@@ -36,6 +36,8 @@ test('备份→恢复闭环：数据库、表情、墙图与沙箱作品全部�
     writeFileSync(join(env.backupDir, 'wall', 'note.png'), 'wall-bytes');
     mkdirSync(join(env.backupDir, 'sandbox', 'pictures', '2026'), { recursive: true });
     writeFileSync(join(env.backupDir, 'sandbox', 'pictures', '2026', 'jelly.png'), 'jelly-bytes');
+    mkdirSync(join(env.backupDir, 'works', '小说'), { recursive: true });
+    writeFileSync(join(env.backupDir, 'works', '小说', 'chapter.md'), 'works-bytes');
 
     restore(env.backupDir, env.dataDir, env.sandboxDir);
 
@@ -46,8 +48,25 @@ test('备份→恢复闭环：数据库、表情、墙图与沙箱作品全部�
       readFileSync(join(env.sandboxDir, 'pictures', '2026', 'jelly.png'), 'utf8'),
       'jelly-bytes',
     );
+    // works 与数据库同权重：她手写的东西备份了就必须回得来。
+    assert.equal(
+      readFileSync(join(env.dataDir, 'works', '小说', 'chapter.md'), 'utf8'),
+      'works-bytes',
+    );
     // 恢复后的目录不再是"空库"：二次恢复必须被拒（不覆盖更活的现在）。
     assert.throws(() => restore(env.backupDir, env.dataDir, env.sandboxDir), /已有 atri\.db/);
+  } finally {
+    env.close();
+  }
+});
+
+test('旧备份没有 works 目录时自动跳过：不因树清单演进而炸恢复', () => {
+  const env = restoreFixture();
+  try {
+    writeFileSync(join(env.backupDir, 'atri.db.gz'), gzipSync(Buffer.from('db-bytes')));
+    restore(env.backupDir, env.dataDir, env.sandboxDir);
+    assert.equal(readFileSync(join(env.dataDir, 'atri.db'), 'utf8'), 'db-bytes');
+    assert.ok(!existsSync(join(env.dataDir, 'works')));
   } finally {
     env.close();
   }
