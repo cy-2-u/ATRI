@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { causeCode } from '../net.js';
 import {
   abortCheck,
   RequestError,
@@ -513,6 +514,9 @@ export async function httpTransport(
   } catch (error) {
     options.signal?.throwIfAborted();
     if (error instanceof RequestError) throw error;
-    throw new RequestError(timeout.aborted ? '模型渠道请求超时' : '模型渠道连接失败', 'transport');
+    throw new RequestError(
+      timeout.aborted ? '模型渠道请求超时' : `模型渠道连接失败${causeCode(error)}`,
+      'transport',
+    );
   }
 }

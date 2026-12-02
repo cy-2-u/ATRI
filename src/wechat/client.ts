@@ -16,6 +16,7 @@ import {
   type InboundMediaRef,
   type WeixinMessage,
 } from './media.js';
+import { causeCode } from '../net.js';
 
 export interface WechatSession {
   token: string;
@@ -177,7 +178,10 @@ export class WechatClient {
     } catch (error) {
       if (error instanceof WechatError) throw error;
       if (!sending) signal?.throwIfAborted();
-      throw new WechatError(timeout.aborted ? '微信接口超时' : '微信接口连接失败', sending);
+      throw new WechatError(
+        timeout.aborted ? '微信接口超时' : `微信接口连接失败${causeCode(error)}`,
+        sending,
+      );
     }
   }
 
@@ -360,7 +364,10 @@ export class WechatClient {
     } catch (error) {
       if (error instanceof WechatError) throw error;
       if (params.signal?.aborted) throw params.signal.reason;
-      throw new WechatError(timeout.aborted ? 'CDN 上传超时' : 'CDN 上传连接失败', false);
+      throw new WechatError(
+        timeout.aborted ? 'CDN 上传超时' : `CDN 上传连接失败${causeCode(error)}`,
+        false,
+      );
     }
   }
 

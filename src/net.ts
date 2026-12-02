@@ -15,6 +15,15 @@ import { isIP, setDefaultAutoSelectFamily } from 'node:net';
 setDefaultResultOrder('ipv4first');
 setDefaultAutoSelectFamily(false);
 
+/** undici 失败的 cause 带 errno code（ETIMEDOUT/ENETUNREACH/ECONNRESET...）：
+ *  透出到错误消息里，日志一眼分清断在哪一层——2026-12-02 CDN 事故排查
+ *  被笼统的「连接失败」浪费了半天，才从 tcpdump 里挖出根因。 */
+export function causeCode(error: unknown): string {
+  const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+  const code = cause instanceof Error ? (cause as { code?: unknown }).code : undefined;
+  return typeof code === 'string' && code ? `（${code}）` : '';
+}
+
 /** 私网/回环/特殊地址判定：网页读取与微信媒体下载共用的 SSRF 防线。
  *  解析不了的输入一律按私网处理（fail closed）。 */
 

@@ -7,14 +7,17 @@ FROM docker:cli AS docker-cli
 # alpine 底座：私属部署不背通用镜像的兼容包袱——依赖面纯 JS
 # （fastify/qrcode/内置 node:sqlite，零原生编译），musl 下零风险，
 # 底座 229MB → 55MB。沙箱命令环境随之从 debian 工具链变 busybox。
-FROM node:24-alpine AS build
+# node 锁精确 patch：24-alpine 是 floating tag，2026-12-02 一次 pull 悄悄
+# 升进 24.23.0，其 autoSelectFamily 竞速在无 v6 路由环境死锁，CDN 上传全断
+# （src/net.ts 有垫片兜底，但底座版本也该是显式决定，不是 pull 时掷骰子）。
+FROM node:24.22.0-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run typecheck && npm run build && npm prune --omit=dev --no-audit --no-fund
 
-FROM node:24-alpine
+FROM node:24.22.0-alpine
 WORKDIR /app
 ENV NODE_ENV=production ATRI_PORT=3000
 # alpine 不带 zoneinfo：node 的 Intl 走内嵌 ICU 不受影响，但沙箱命令里的
