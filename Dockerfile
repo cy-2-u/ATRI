@@ -17,6 +17,9 @@ RUN npm run typecheck && npm run build && npm prune --omit=dev --no-audit --no-f
 FROM node:24-alpine
 WORKDIR /app
 ENV NODE_ENV=production ATRI_PORT=3000
+# alpine 不带 zoneinfo：node 的 Intl 走内嵌 ICU 不受影响，但沙箱命令里的
+# shell 时间工具（date 等）会错 8 小时——窝容器同镜像，tzdata 必须带上。
+RUN apk add --no-cache tzdata
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
