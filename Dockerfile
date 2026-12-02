@@ -1,17 +1,20 @@
 # 「她的窝」经容器引擎 socket（生产挂 podman.sock，Docker API 兼容）驱动
 # 宿主引擎起沙箱容器，镜像只差一个 docker CLI——沙箱命令执行链的关键件
 # （审查实测：容器内嵌套 nsjail 的 mount 被内核结构性拒绝，镜像不再携带
-# nsjail；宿主直跑的开发者 apt install nsjail 即可）。
+# nsjail；宿主直跑的开发者 apt/apk install nsjail 即可）。
 FROM docker:cli AS docker-cli
 
-FROM node:24-bookworm-slim AS build
+# alpine 底座：私属部署不背通用镜像的兼容包袱——依赖面纯 JS
+# （fastify/qrcode/内置 node:sqlite，零原生编译），musl 下零风险，
+# 底座 229MB → 55MB。沙箱命令环境随之从 debian 工具链变 busybox。
+FROM node:24-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run typecheck && npm run build && npm prune --omit=dev --no-audit --no-fund
 
-FROM node:24-bookworm-slim
+FROM node:24-alpine
 WORKDIR /app
 ENV NODE_ENV=production ATRI_PORT=3000
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
