@@ -1,19 +1,7 @@
-# nsjail 从源码单独构建（kafel 是子模块，必须带 submodules 克隆），
-# 运行镜像因此自带沙箱能力，宿主机零配置。
-FROM debian:bookworm-slim AS nsjail
-ARG NSJAIL_VERSION=3.6
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates git make g++ protobuf-compiler libprotobuf-dev \
-      libnl-route-3-dev pkg-config bison flex \
- && rm -rf /var/lib/apt/lists/* \
- && git clone --depth 1 --branch "${NSJAIL_VERSION}" --recurse-submodules --shallow-submodules \
-      https://github.com/google/nsjail.git /src/nsjail \
- && cd /src/nsjail && make -j"$(nproc)" nsjail && strip nsjail
-
 # 「她的窝」经容器引擎 socket（生产挂 podman.sock，Docker API 兼容）驱动
-# 宿主引擎起沙箱容器，镜像只差一个 docker CLI——沙箱命令执行链的
-# 关键件（审查实测：容器内嵌套 nsjail 的 mount 被内核结构性拒绝，
-# 窝模式是生产沙箱的唯一活路）。
+# 宿主引擎起沙箱容器，镜像只差一个 docker CLI——沙箱命令执行链的关键件
+# （审查实测：容器内嵌套 nsjail 的 mount 被内核结构性拒绝，镜像不再携带
+# nsjail；宿主直跑的开发者 apt install nsjail 即可）。
 FROM docker:cli AS docker-cli
 
 FROM node:24-bookworm-slim AS build
@@ -26,11 +14,7 @@ RUN npm run typecheck && npm run build && npm prune --omit=dev --no-audit --no-f
 FROM node:24-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production ATRI_PORT=3000
-COPY --from=nsjail /src/nsjail/nsjail /usr/local/bin/nsjail
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      libprotobuf32 libnl-route-3-200 \
- && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/package.json ./package.json
