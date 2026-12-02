@@ -272,6 +272,60 @@ test('多气泡按长度节奏投递，被打断时保持待发', async () => {
   }
 });
 
+test('材料：日记与整理的梦框架按睡眠窗切换（审查 G4 回归）', async () => {
+  const journal = new Journal(':memory:');
+  const stickers = {
+    list: () => [{ slug: 's1', description: '笑', tags: [], file: 'x', disabled: false }],
+  } as unknown as Stickers;
+  const base = {
+    journal,
+    stickers,
+    timeZone: () => 'Asia/Shanghai',
+    sandboxEnabled: () => true,
+    webConfigured: () => false,
+    vision: () => false,
+  };
+  const diaryTurn = { id: 'd', peer: 'peer', version: 0, kind: 'diary' as const };
+  const tidyTurn = { id: 'x', peer: 'peer', version: 0, kind: 'tidy' as const };
+
+  // 北京 2026-12-02 01:30（窗 01:00–07:00 内）：走梦框架。
+  const night = new LifeMaterial({
+    ...base,
+    now: () => Date.UTC(2026, 11, 1, 17, 30),
+    sleepStart: () => 60,
+    sleepEnd: () => 420,
+  });
+  const nightDiary = (await night.build('peer', diaryTurn)).material as { time: string };
+  assert.ok(nightDiary.time.includes('睡着了'), '窗内的日记宣称她在做梦');
+  const nightTidy = (await night.build('peer', tidyTurn)).material as { time: string };
+  assert.ok(nightTidy.time.includes('梦的另一份工作'), '整理同享梦框架');
+
+  // 北京 15:00（窗外）：白天框架，不宣称睡着。
+  const day = new LifeMaterial({
+    ...base,
+    now: () => Date.UTC(2026, 11, 2, 7, 0),
+    sleepStart: () => 60,
+    sleepEnd: () => 420,
+  });
+  const dayDiary = (await day.build('peer', diaryTurn)).material as { time: string };
+  assert.ok(dayDiary.time.includes('整理自己的一天'), '窗外走白天框架');
+  assert.ok(!dayDiary.time.includes('睡着了'));
+  const dayTidy = (await day.build('peer', tidyTurn)).material as { time: string };
+  assert.ok(dayTidy.time.includes('整理自己的记忆'));
+  assert.ok(!dayTidy.time.includes('梦的另一份工作'));
+
+  // 不眠日（start === end）：时刻数值落在窗范围内也无梦。
+  const sleepless = new LifeMaterial({
+    ...base,
+    now: () => Date.UTC(2026, 11, 1, 17, 30),
+    sleepStart: () => 60,
+    sleepEnd: () => 60,
+  });
+  const sleeplessDiary = (await sleepless.build('peer', diaryTurn)).material as { time: string };
+  assert.ok(sleeplessDiary.time.includes('整理自己的一天'), '整日不眠是配置意图，不宣称睡着');
+  journal.close();
+});
+
 test('材料：beat 白日梦查询用她的心事，diary/tidy 各自成形', async () => {
   const journal = new Journal(':memory:');
   const root = mkdtempSync(join(tmpdir(), 'atri-life-'));

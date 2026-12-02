@@ -923,6 +923,17 @@ export class LifeMaterial {
   /** 日记材料：最近一天收到的与说过的话 + 最近一篇日记。日记点落在
    *  睡眠窗内时用梦的框架（睡着时做整理）；diaryHour 被配到窗外时
    *  落回普通的独处整理——材料不宣称与钟点矛盾的身体状态。 */
+  /** 现在是否睡在窗里（不眠日恒否）：日记与整理的梦框架共用同一真相。 */
+  private dreamingNow(): boolean {
+    const start = this.deps.sleepStart?.();
+    const end = this.deps.sleepEnd?.();
+    if (start === undefined || end === undefined || start === end) return false;
+    const timeZone = this.deps.timeZone();
+    const now = this.deps.now();
+    const window = sleepWindow(dayKeyOf(now, timeZone), start, end);
+    return inSleepMinutes(minutesOfDay(now, timeZone), window.startMin, window.endMin);
+  }
+
   private diaryMaterial(peer: string): unknown {
     const journal = this.deps.journal;
     const now = this.deps.now();
@@ -932,17 +943,7 @@ export class LifeMaterial {
     const recentMemories = journal
       .memories(peer)
       .filter((m) => m.status === 'active' && m.createdAt >= now - 3 * 86400000);
-    const start = this.deps.sleepStart?.();
-    const end = this.deps.sleepEnd?.();
-    const dreaming =
-      start !== undefined &&
-      end !== undefined &&
-      start !== end &&
-      inSleepMinutes(
-        minutesOfDay(now, timeZone),
-        sleepWindow(dayKeyOf(now, timeZone), start, end).startMin,
-        sleepWindow(dayKeyOf(now, timeZone), start, end).endMin,
-      );
+    const dreaming = this.dreamingNow();
     const time = dreaming
       ? `现在是${fullMoment(now, timeZone)}，夜深了，你睡着了——这是你的梦：白天的事在心里自己过一遍，像人睡着后梦回白天的对话那样。`
       : `现在是${fullMoment(now, timeZone)}，你在整理自己的一天。`;
@@ -974,17 +975,7 @@ export class LifeMaterial {
     const now = this.deps.now();
     const timeZone = this.deps.timeZone();
     const actives = journal.memories(peer).filter((m) => m.status === 'active');
-    const start = this.deps.sleepStart?.();
-    const end = this.deps.sleepEnd?.();
-    const dreaming =
-      start !== undefined &&
-      end !== undefined &&
-      start !== end &&
-      inSleepMinutes(
-        minutesOfDay(now, timeZone),
-        sleepWindow(dayKeyOf(now, timeZone), start, end).startMin,
-        sleepWindow(dayKeyOf(now, timeZone), start, end).endMin,
-      );
+    const dreaming = this.dreamingNow();
     // gram 集每条只算一次，不进内层循环。
     const gramSets = actives.map((m) => grams(m.content));
     const pairs: { a: { id: string; content: string }; b: { id: string; content: string } }[] = [];

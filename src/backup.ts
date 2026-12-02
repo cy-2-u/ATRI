@@ -161,15 +161,17 @@ export class WebDavBackup {
       }
     }
 
-    // 她的作品：墙图（平铺）与沙箱目录整棵逐文件上传。数据库之外唯一
-    // 不可再生的东西——日记和画挂在卷上，卷挂了就永远没了。文件总数
-    // 超上限明确报错：ok:true 的备份必须是完整的，绝不静默截断。
-    // media/（微信缓存）不算作品不进来。
+    // 她的作品：墙图（平铺）、沙箱目录与窝的作品目录整棵逐文件上传。
+    // 数据库之外唯一不可再生的东西——日记和画挂在卷上，卷挂了就永远
+    // 没了。文件总数超上限明确报错：ok:true 的备份必须是完整的，绝不
+    // 静默截断。media/（微信缓存）与 node_modules（可再生的环境）不算
+    // 作品不进来。
     const trees: { remote: string; files: { rel: string; full: string }[] }[] = [];
     let total = 0;
     for (const [name, root] of [
       ['wall', join(this.dataDir, 'wall')],
       ['sandbox', this.sandboxDir ?? join(this.dataDir, 'sandbox')],
+      ['works', join(this.dataDir, 'works')],
     ] as const) {
       if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) continue;
       const files = this.listFiles(root);
@@ -200,15 +202,19 @@ export class WebDavBackup {
 
   /** 收集一棵目录树的全部普通文件（无限深度，深层嵌套照样备份）。
    *  符号链接一律跳过：沙箱里的链接指向哪不受控，readFileSync 顺着走
-   *  会把沙箱外的东西（数据库、密钥）原样传去网盘。 */
+   *  会把沙箱外的东西（数据库、密钥）原样传去网盘。
+   *  node_modules 整树跳过：她窝里 npm 装的环境可再生，几万个小文件
+   *  会把备份拖爆——她写的作品源码才是不再生的那部分。 */
   private listFiles(root: string): { rel: string; full: string }[] {
     const out: { rel: string; full: string }[] = [];
     const walk = (dir: string, rel: string): void => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const full = join(dir, entry.name);
         const childRel = rel ? `${rel}/${entry.name}` : entry.name;
-        if (entry.isDirectory()) walk(full, childRel);
-        else if (entry.isFile()) out.push({ rel: childRel, full });
+        if (entry.isDirectory()) {
+          if (entry.name === 'node_modules') continue;
+          walk(full, childRel);
+        } else if (entry.isFile()) out.push({ rel: childRel, full });
       }
     };
     walk(root, '');

@@ -1,37 +1,40 @@
+# 自托管模板（docker 引擎）：按需改路径与端口。密码不入库——
+# ATRI_ADMIN_PASSWORD 从同目录 .env 读，缺失直接报错。
+# 沙箱执行经引擎 socket 起「她的窝」容器（容器内嵌套 nsjail 被内核
+# 结构性拒绝，privileged 亦然——审查实测），镜像无需特权。
 services:
   atri:
     build: .
     image: atri:local
     restart: unless-stopped
-    # nsjail 需要在容器内建挂载树，Docker 默认安全配置不给这个权限，
-    # 必须 privileged；模型能触达的范围仍被命名空间收窄（系统目录只读、
-    # 默认无网络路由、看不到 /app 与 /data）。沙箱同时是她的手——
-    # 心跳里她真实做成的事都发生在这个卷里。
-    privileged: true
+    user: node # uid 1000，非 root
+    group_add: ['112'] # docker.sock 的宿主组（因机器而异：stat -c %g /var/run/docker.sock）
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,size=64m
+    security_opt:
+      - no-new-privileges
     env_file: .env
     environment:
-      ATRI_DATA_DIR: /data
-      ATRI_SANDBOX_DIR: /sandbox
       ATRI_BIND: 0.0.0.0
       ATRI_PORT: 3000
-      # 她的窝（#7 常驻沙箱）：配置镜像即启用 docker 常驻容器执行——
-      # 固定名 atri-sandbox、崩溃自拉起、可写层跨轮保留（她攒的环境
-      # 不丢）、cap 全卸 + pids/内存/CPU 三限。WORKS 必须指宿主侧
-      # 路径：嵌套 docker 的 bind 挂载发生在宿主。留空走 nsjail 兜底。
-      ATRI_SANDBOX_IMAGE: ''
-      ATRI_SANDBOX_WORKS: ''
+      # 她的窝（#7 常驻沙箱）：配置镜像即启用常驻容器执行——固定名
+      # atri-sandbox、崩溃自拉起、她攒的环境跨轮保留、cap 全卸 +
+      # pids/内存/CPU 三限。WORKS 必须指宿主侧路径（bind 挂载发生在
+      # 宿主引擎），目录需预先 mkdir 并 chown 1000:1000。留空则退回
+      # nsjail（宿主直跑场景，apt install nsjail）。
+      ATRI_SANDBOX_IMAGE: ${ATRI_SANDBOX_IMAGE:-atri:local}
+      ATRI_SANDBOX_WORKS: ${ATRI_SANDBOX_WORKS:-/srv/atri/data/works}
+      DOCKER_HOST: unix:///var/run/docker.sock
     ports:
       - '${ATRI_BIND:-127.0.0.1}:${ATRI_PORT:-3000}:3000'
     volumes:
-      - atri-data:/data
-      # 她的工作目录必须在 /data 之外：nsjail 会把 /data 遮蔽成空 tmpfs。
-      - atri-sandbox:/sandbox
+      - ${ATRI_DATA_DIR:-/srv/atri/data}:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
     logging:
       driver: json-file
       options:
         max-size: '10m'
         max-file: '3'
     stop_grace_period: 45s
-volumes:
-  atri-data:
-  atri-sandbox:

@@ -26,7 +26,7 @@ cp .env.example .env      # 填 ADMIN_PASSWORD 与 LLM_* 密钥
 npm install
 npm run check             # typecheck + 格式 + 全部测试 + 构建
 npm run dev               # 本地开发（管理页 http://127.0.0.1:3000）
-docker compose up -d --build   # 自托管部署
+docker compose up -d --build   # 自托管部署（compose 模板在仓库，密码走 .env）
 ```
 
 容器化宿主的生产部署：push main → CI 构镜像推 ghcr → 服务器 `sudo bash /opt/atri/update.sh`

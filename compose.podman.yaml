@@ -1,0 +1,28 @@
+# 生产模板（podman 引擎）：compose 经 podman.sock 拉新镜像重建，
+# 服务器侧部署见 update.sh 流程。密码不入库——ATRI_ADMIN_PASSWORD
+# 从同目录 .env 或环境读，缺失直接报错。沙箱执行走窝模式：sock 挂进
+# 容器 + group_add 0（podman.sock 属 root:root，node 借组访问）。
+services:
+  atri:
+    image: ghcr.io/cy-2-u/atri:latest
+    restart: unless-stopped
+    user: node
+    group_add: ['0']
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,size=64m
+    security_opt:
+      - no-new-privileges
+    env_file: .env
+    environment:
+      ATRI_BIND: 0.0.0.0
+      ATRI_PORT: 3000
+      ATRI_SANDBOX_IMAGE: ghcr.io/cy-2-u/atri:latest
+      ATRI_SANDBOX_WORKS: /srv/atri/data/works # 宿主侧作品目录，需 mkdir + chown 1000:1000
+      DOCKER_HOST: unix:///var/run/docker.sock
+    volumes:
+      - /srv/atri/data:/app/data
+      - /run/podman/podman.sock:/var/run/docker.sock
+    ports:
+      - '0.0.0.0:3000:3000'
