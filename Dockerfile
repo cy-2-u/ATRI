@@ -10,6 +10,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       https://github.com/google/nsjail.git /src/nsjail \
  && cd /src/nsjail && make -j"$(nproc)" nsjail && strip nsjail
 
+# 「她的窝」经容器引擎 socket（生产挂 podman.sock，Docker API 兼容）驱动
+# 宿主引擎起沙箱容器，镜像只差一个 docker CLI——沙箱命令执行链的
+# 关键件（审查实测：容器内嵌套 nsjail 的 mount 被内核结构性拒绝，
+# 窝模式是生产沙箱的唯一活路）。
+FROM docker:cli AS docker-cli
+
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -21,6 +27,7 @@ FROM node:24-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production ATRI_PORT=3000
 COPY --from=nsjail /src/nsjail/nsjail /usr/local/bin/nsjail
+COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 RUN apt-get update && apt-get install -y --no-install-recommends \
       libprotobuf32 libnl-route-3-200 \
  && rm -rf /var/lib/apt/lists/*
