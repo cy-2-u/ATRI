@@ -218,12 +218,22 @@ function imageConfig(value: unknown, previous: ImageConfig | undefined): ImageCo
   )
     throw new TypeError('画图地址必须是无凭据的 HTTP 地址');
   // NAI 子配置：只校验提交了的字段——空 = 没配（engine 切 nai 时前端先填）。
+  // 合并起点含 previous：前端「密钥留空 = 保持已存」的契约与主段同源，
+  // 否则保存时提交不带 apiKey 的 nai 会把已存密钥静默清掉（画笔当场
+  // 报未配置——2026-12-02 实锤事故）。
   let nai: ImageConfig['nai'];
   const rawNai =
     patch.nai === undefined ? (previous?.nai ? { ...previous.nai } : undefined) : patch.nai;
   if (rawNai !== undefined && rawNai !== null) {
     const naiPatch = record(rawNai);
-    const naiMerged = { baseUrl: '', apiKey: '', model: '', steps: 28, ...(naiPatch ?? {}) };
+    const naiMerged = {
+      baseUrl: '',
+      apiKey: '',
+      model: '',
+      steps: 28,
+      ...(previous?.nai ?? {}),
+      ...(naiPatch ?? {}),
+    };
     for (const key of ['baseUrl', 'apiKey', 'model'] as const)
       if (
         naiMerged[key] !== undefined &&

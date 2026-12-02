@@ -28,6 +28,45 @@ test('备用渠道密钥独立，公开配置剥离两套密钥，留空保持',
   }
 });
 
+test('NAI 子配置：密钥留空保持已存（保存不带 apiKey 不静默清密钥）', () => {
+  const { journal, settings } = fixture();
+  try {
+    settings.update({
+      image: {
+        engine: 'nai',
+        model: 'gpt-fallback',
+        apiKey: 'gpt-key',
+        baseUrl: 'https://gpt.example.com',
+        nai: {
+          baseUrl: 'https://nai.example.com',
+          apiKey: 'nai-secret',
+          model: 'nai-diffusion-4-5-full',
+          steps: 28,
+        },
+      },
+    });
+    assert.equal(settings.get().image!.nai!.apiKey, 'nai-secret');
+    // 管理页契约「密钥留空 = 保持已存」：提交的 nai 不带 apiKey 字段，
+    // 已存密钥必须活着（2026-12-02 事故：nai 合并漏 previous，保存一次
+    // 就清密钥，画笔当场报未配置）。
+    settings.update({
+      image: {
+        model: 'gpt-fallback',
+        nai: { model: 'nai-diffusion-4-5-full', baseUrl: 'https://nai.example.com', steps: 24 },
+      },
+    });
+    const nai = settings.get().image!.nai!;
+    assert.equal(nai.apiKey, 'nai-secret');
+    assert.equal(nai.steps, 24);
+    assert.equal(settings.get().image!.engine, 'nai');
+    // 显式 null 仍然清空（想清就得明确说清）。
+    settings.update({ image: { nai: null } });
+    assert.equal(settings.get().image!.nai, undefined);
+  } finally {
+    journal.close();
+  }
+});
+
 test('无效更新不改变内存或持久配置', () => {
   const { journal, settings } = fixture();
   try {
