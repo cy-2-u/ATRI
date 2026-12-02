@@ -78,8 +78,16 @@ const NSJAIL = '/usr/local/bin/nsjail';
 const SANDBOX_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 const SANDBOX_LANG = process.env.LANG || 'C.UTF-8';
 
-/** 她的窝的 run spec：单独导出为纯函数——测试锁真身而不是手抄副本。 */
-export function dockerSpec(name: string, network: boolean, works: string, tz: string): string[] {
+/** 她的窝的 run spec：单独导出为纯函数——测试锁真身而不是手抄副本。
+ *  memoryMb 随设置（sandbox.memoryLimitMb，0 = 不限）：与 nsjail 的
+ *  --rlimit_as 同源语义，不再硬编码 512m 把她的配置架空。 */
+export function dockerSpec(
+  name: string,
+  network: boolean,
+  works: string,
+  tz: string,
+  memoryMb: number,
+): string[] {
   return [
     '--name',
     name,
@@ -88,7 +96,7 @@ export function dockerSpec(name: string, network: boolean, works: string, tz: st
     '--cap-drop=ALL',
     '--security-opt=no-new-privileges',
     '--pids-limit=64',
-    '--memory=512m',
+    ...(memoryMb > 0 ? ['--memory', `${memoryMb}m`] : []),
     '--cpus=1',
     '--network',
     network ? 'bridge' : 'none',
@@ -436,7 +444,7 @@ export class Sandbox {
     const network = this.options.network();
     const works = this.options.dockerWorks?.() ?? this.root;
     const tz = this.options.timeZone?.() || process.env.TZ || 'UTC';
-    const spec = dockerSpec(name, network, works, tz);
+    const spec = dockerSpec(name, network, works, tz, this.options.memoryLimitMb?.() ?? 0);
     let existing: { running: boolean; image: string; network: string } | undefined;
     try {
       const info = JSON.parse(await this.capture('docker', ['inspect', name])) as {

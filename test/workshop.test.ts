@@ -54,16 +54,20 @@ test('dockerRun 决策链：inspect 缺容器 → run -d → exec timeout', asyn
   // 网络配置漂移重建、已在跑不重建。这里直接以真 Sandbox + 真 docker
   // 冒烟只在 Linux 生产进行；单测锁 spec 真身（dockerSpec 导出函数）
   // ——手抄副本是套套逻辑，--name 丢失它抓不到，CI 冒烟已实证。
-  const spec = dockerSpec('atri-sandbox', false, '/works', 'Asia/Shanghai');
+  const spec = dockerSpec('atri-sandbox', false, '/works', 'Asia/Shanghai', 2048);
   assert.equal(spec[spec.indexOf('--name') + 1], 'atri-sandbox');
   assert.ok(spec.includes('--restart') && spec.includes('unless-stopped'));
   assert.ok(spec.includes('--cap-drop=ALL'));
   assert.ok(spec.includes('--security-opt=no-new-privileges'));
   assert.ok(spec.includes('--pids-limit=64'));
-  assert.ok(spec.includes('--memory=512m'));
+  // 内存限随设置：她配置的 memoryLimitMb 进容器（不再硬编码 512m），
+  // 0 = 不限（与 nsjail 的 --rlimit_as 同源语义）。
+  assert.equal(spec[spec.indexOf('--memory') + 1], '2048m');
   assert.ok(spec.includes('--cpus=1'));
   assert.equal(spec[spec.indexOf('--network') + 1], 'none');
   assert.ok(spec.some((item) => item.startsWith('type=bind')));
+  const unlimited = dockerSpec('atri-sandbox', false, '/works', 'Asia/Shanghai', 0);
+  assert.ok(!unlimited.includes('--memory'), 'memoryLimitMb=0 时不限内存');
 });
 
 test('dockerRun 执行结果：真 docker 存在时跑一条 echo（冒烟，无 docker 则跳过）', async () => {
