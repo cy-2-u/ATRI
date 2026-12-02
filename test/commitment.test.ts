@@ -81,12 +81,8 @@ test('到期约定重排进冷却，未来约定不受牵连——模型没处�
     journal.keepCommitment('peer', overdue);
     // 已到期的约定不再排 0 间隔（dueAt 写错到过去的风暴回归钉）
     assert.equal(journal.jobs().find((job) => job.kind === 'reminder')!.due_at, 1000 + 600_000);
-    // 拍后重算带睡眠窗下限：floor 更晚则取 floor
-    journal.rearmReminders('peer', 700_000);
-    assert.equal(journal.jobs().find((job) => job.kind === 'reminder')!.due_at, 700_000);
-    // 未来约定不受冷却拖累，也不被 floor 推迟
+    // 未来约定不受冷却拖累
     journal.keepCommitment('peer', { ...overdue, content: '未来的提醒', dueAt: 2000 });
-    journal.rearmReminders('peer', 700_000);
     assert.equal(journal.jobs().find((job) => job.kind === 'reminder')!.due_at, 2000);
   } finally {
     journal.close();
@@ -149,6 +145,29 @@ test('未来提醒过身体折叠：落进睡眠窗的排期推到醒来（审�
       700_000,
       '剩下凌晨的约定重排后仍被折到醒来',
     );
+  } finally {
+    journal.close();
+  }
+});
+
+test('过期约定的冷却重排也过身体折叠（审查 G1 回归）', () => {
+  // G1 场景：dueAt 写错到过去的约定 + 凌晨时刻的 chat 收口触发
+  // keepCommitment——冷却值（now+10min）若裸排会落进睡眠窗，把她
+  // 拽起来。fold 统一在 refreshReminder 出口，两条路都盖住。
+  const fold = (at: number) => (at < 700_000 ? 700_000 : at);
+  const journal = new Journal(':memory:', () => 1000, fold);
+  try {
+    journal.receive('peer', 'one', '提醒我');
+    const source = journal.events('peer')[0]!.id;
+    journal.keepCommitment('peer', {
+      content: '过期的约定',
+      kind: 'reminder' as const,
+      sources: [source],
+      dueAt: 500,
+      recurring: 'none' as const,
+    });
+    // 冷却值 1000+600_000 < 700_000：折到醒来时刻（不折就落窗内）。
+    assert.equal(journal.jobs().find((job) => job.kind === 'reminder')!.due_at, 700_000);
   } finally {
     journal.close();
   }

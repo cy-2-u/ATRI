@@ -563,7 +563,7 @@ export class Journal {
           item.id,
           peer,
         );
-    this.refreshReminder(peer, 0);
+    this.refreshReminder(peer);
   }
 
   /** 悬置过久的 unknown 发送按失败收场：unknown 封住投递通道（blocked），
@@ -1129,7 +1129,7 @@ export class Journal {
    *  聊天全被它挤出调度。10 分钟与心跳节拍同量级：催而不轰炸。 */
   private static readonly REMINDER_COOLDOWN = 600_000;
 
-  private refreshReminder(peer: string, floor: number): void {
+  private refreshReminder(peer: string): void {
     const now = this.now();
     const due = this.commitments(peer)
       .filter((item) => item.state === 'open' && item.dueAt > 0 && !item.askedAt)
@@ -1141,26 +1141,27 @@ export class Journal {
     const earliest = Math.min(...due);
     let next: number;
     if (earliest > now) {
-      // 未来约定照旧精确触发，但必须过身体折叠：凌晨 3:30 的提醒排进
-      // 睡眠窗就推到她醒来——「到点」还要「她醒着」才是意图。
-      next = this.foldReminder?.(earliest) ?? earliest;
+      next = earliest;
     } else {
-      // 有已到期的约定：冷却防风暴（同一条不许十几秒一拍地催），floor
-      // 是装配层折进来的睡眠窗下限；未来时刻不受牵连，照旧精确触发。
-      const cooled = Math.max(now + Journal.REMINDER_COOLDOWN, floor);
+      // 有已到期的约定：冷却防风暴（同一条不许十几秒一拍地催）。
+      const cooled = Math.max(now + Journal.REMINDER_COOLDOWN, 0);
       const future = Math.min(...due.filter((item) => item > now));
       next = Number.isFinite(future) ? Math.min(cooled, future) : cooled;
     }
+    // 身体折叠统一在出口：任何排进睡眠窗的提醒拍都推到她醒来——未来
+    // 精确触发与过期冷却两条路一样（折叠前的 floor 通道已由它全权
+    // 接管：fold 幂等，nextWakeAfter 返回的醒来时刻不在窗内）。
+    next = this.foldReminder ? this.foldReminder(next) : next;
     this.statement(
       "INSERT INTO kernel_jobs(peer,kind,due_at) VALUES(?,'reminder',?) ON CONFLICT(peer,kind) DO UPDATE SET due_at=excluded.due_at",
     ).run(peer, next);
   }
 
   /** 提醒拍结束后重算：问过的退场，没问到的保持到期状态（不会因为一次
-   *  安静的提醒拍就永远失去下一次提醒机会）。floor 是提醒最早可排到的
-   *  时刻——装配层把睡眠窗折进来，凌晨到期的提醒推到她醒来。 */
-  rearmReminders(peer: string, floor = 0): void {
-    this.transaction(() => this.refreshReminder(peer, floor));
+   *  安静的提醒拍就永远失去下一次提醒机会）。睡眠窗折叠全靠构造器注入
+   *  的 foldReminder 单一通道。 */
+  rearmReminders(peer: string): void {
+    this.transaction(() => this.refreshReminder(peer));
   }
 
   keepCommitment(
@@ -1202,7 +1203,7 @@ export class Journal {
       this.statement(
         'INSERT INTO kernel_commitments(id,peer,value) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
       ).run(value.id, peer, JSON.stringify(value));
-      this.refreshReminder(peer, 0);
+      this.refreshReminder(peer);
       return value;
     });
   }
@@ -1226,7 +1227,7 @@ export class Journal {
         id,
         peer,
       );
-      this.refreshReminder(peer, 0);
+      this.refreshReminder(peer);
       return true;
     });
   }

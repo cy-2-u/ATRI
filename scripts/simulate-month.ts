@@ -76,7 +76,28 @@ async function advanceTo(at: number): Promise<void> {
 }
 
 // ---------- 世界 ----------
-const journal = new Journal(join(dataDir, 'atri.db'), () => now);
+// 提醒折叠：与生产同一套睡眠窗数学（折所有排期）——模拟不传 fold 的
+// 话，reminder 行为与生产不同源（审查 G3）。
+const foldReminder = (at: number): number => {
+  const day = sleepDayKeyOf(at, 'Asia/Shanghai', 60, 420);
+  const midnightGuess = Date.parse(`${day}T00:00:00Z`);
+  const midnight = midnightGuess - minutesOfDay(midnightGuess, 'Asia/Shanghai') * 60000;
+  const evening = journal.eventsBetween(
+    PEER,
+    ['received', 'said', 'experienced'],
+    midnight,
+    midnight + 86400000,
+    300,
+  );
+  return nextWakeAfter(
+    at,
+    'Asia/Shanghai',
+    60,
+    420,
+    eveningArousalMinutes(evening, day, 'Asia/Shanghai'),
+  );
+};
+const journal = new Journal(join(dataDir, 'atri.db'), () => now, foldReminder);
 const stickers = new Stickers(root, join(dataDir, 'custom'), journal);
 const material = new LifeMaterial({
   journal,

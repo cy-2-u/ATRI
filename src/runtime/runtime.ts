@@ -14,9 +14,6 @@ export interface RuntimeOptions {
     part: Bubble,
   ): Promise<'sent' | 'unknown' | 'failed' | ['failed' | 'unknown', string]>;
   nextBeat(peer: string): number | undefined;
-  /** 提醒重排的时刻下限：装配层把睡眠窗折进来（内核不懂时区）——凌晨
-   *  到期的提醒推到她醒来，而不是整夜空转。 */
-  reminderFloor?(): number;
   onComposing?(peer: string, active: boolean): Promise<void>;
   onError(error: unknown): void;
   timeoutMs: number | (() => number);
@@ -461,7 +458,7 @@ export class Runtime {
           const next = this.options.nextBeat(turn.peer);
           if (next !== undefined) this.journal.schedule(turn.peer, 'beat', next);
         } else if (turn.kind === 'reminder') {
-          this.journal.rearmReminders(turn.peer, this.options.reminderFloor?.() ?? 0);
+          this.journal.rearmReminders(turn.peer);
         }
         // 聊天把心跳往后推（「安静期」语义）：心跳的触发条件是「一个节奏
         // 没说话」而不是「距上次心跳一个节奏」——第 9 分钟他来找她，第 10

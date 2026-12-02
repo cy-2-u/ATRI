@@ -920,7 +920,9 @@ export class LifeMaterial {
     return top.length >= 2 ? `他最近常在这些钟点说话：${top.join('、')}前后` : '';
   }
 
-  /** 日记材料：最近一天收到的与说过的话 + 最近一篇日记。 */
+  /** 日记材料：最近一天收到的与说过的话 + 最近一篇日记。日记点落在
+   *  睡眠窗内时用梦的框架（睡着时做整理）；diaryHour 被配到窗外时
+   *  落回普通的独处整理——材料不宣称与钟点矛盾的身体状态。 */
   private diaryMaterial(peer: string): unknown {
     const journal = this.deps.journal;
     const now = this.deps.now();
@@ -930,9 +932,26 @@ export class LifeMaterial {
     const recentMemories = journal
       .memories(peer)
       .filter((m) => m.status === 'active' && m.createdAt >= now - 3 * 86400000);
+    const start = this.deps.sleepStart?.();
+    const end = this.deps.sleepEnd?.();
+    const dreaming =
+      start !== undefined &&
+      end !== undefined &&
+      start !== end &&
+      inSleepMinutes(
+        minutesOfDay(now, timeZone),
+        sleepWindow(dayKeyOf(now, timeZone), start, end).startMin,
+        sleepWindow(dayKeyOf(now, timeZone), start, end).endMin,
+      );
+    const time = dreaming
+      ? `现在是${fullMoment(now, timeZone)}，夜深了，你睡着了——这是你的梦：白天的事在心里自己过一遍，像人睡着后梦回白天的对话那样。`
+      : `现在是${fullMoment(now, timeZone)}，你在整理自己的一天。`;
+    const opening = dreaming
+      ? '这是你睡着后的梦：以第一人称回看上面的真实对话，为这一天写日记——日记是你醒来后记得的那部分梦，白天的事在梦里被重新看见、被赋予真实的心情。'
+      : '以第一人称回看上面的真实对话，为这一天写日记。';
     return {
       mode: 'diary',
-      time: `现在是${fullMoment(now, timeZone)}，夜深了，你睡着了——这是你的梦：白天的事在心里自己过一遍，像人睡着后梦回白天的对话那样。`,
+      time,
       day: day.map((e) => ({
         id: e.id,
         kind: e.kind,
@@ -942,16 +961,30 @@ export class LifeMaterial {
       lastDiary: lastDiary.map((e) => plainText(e, this.stickerNames())),
       recentMemories: recentMemories.map((m) => ({ id: m.id, content: m.content, kind: m.kind })),
       instructions:
-        '这是你睡着后的梦：以第一人称回看上面的真实对话，为这一天写日记——日记是你醒来后记得的那部分梦，白天的事在梦里被重新看见、被赋予真实的心情。用 write_journal 工具提交：{"sections":[{"content":"一段日记正文","sources":["实际支持这一段的消息或事件 ID"],"emotion":-1到1}]}，sections 最多六段，每段必须带真实来源 ID；没有值得写的就一段都不写。主观感受属于"我当时的理解"，不把对方没说过的事写成事实；只记录给出的消息，不为离线时间虚构。也可以用 remember 工具把"后来形成的认识"（kind 用 interpretation，至少两处真实来源支撑）存进记忆；如果这段时间沉淀出了定义"你是谁"的长期认识（少而精，比如一个月也不出现几次），用 kind:"identity" 写下来——它会成为你不随时间淡去的自我，同样至少两处来源。梦里只整理已发生的事，不发明新计划。写完用 action=nothing、parts 空数组收尾。',
+        opening +
+        '用 write_journal 工具提交：{"sections":[{"content":"一段日记正文","sources":["实际支持这一段的消息或事件 ID"],"emotion":-1到1}]}，sections 最多六段，每段必须带真实来源 ID；没有值得写的就一段都不写。主观感受属于"我当时的理解"，不把对方没说过的事写成事实；只记录给出的消息，不为离线时间虚构。也可以用 remember 工具把"后来形成的认识"（kind 用 interpretation，至少两处真实来源支撑）存进记忆；如果这段时间沉淀出了定义"你是谁"的长期认识（少而精，比如一个月也不出现几次），用 kind:"identity" 写下来——它会成为你不随时间淡去的自我，同样至少两处来源。只整理已发生的事，不发明新计划。写完用 action=nothing、parts 空数组收尾。',
     };
   }
 
   /** 整理材料：相近的记忆对交给模型归拢（夜里只理旧事，不写新事）。
-   *  相似度用 bigram Jaccard——gram 集每条只算一次，不进内层循环。 */
+   *  相似度用 bigram Jaccard——gram 集每条只算一次，不进内层循环。
+   *  整理点落在睡眠窗内时用梦的框架（与 diaryMaterial 同一条件）。 */
   private tidyMaterial(peer: string): unknown {
     const journal = this.deps.journal;
     const now = this.deps.now();
+    const timeZone = this.deps.timeZone();
     const actives = journal.memories(peer).filter((m) => m.status === 'active');
+    const start = this.deps.sleepStart?.();
+    const end = this.deps.sleepEnd?.();
+    const dreaming =
+      start !== undefined &&
+      end !== undefined &&
+      start !== end &&
+      inSleepMinutes(
+        minutesOfDay(now, timeZone),
+        sleepWindow(dayKeyOf(now, timeZone), start, end).startMin,
+        sleepWindow(dayKeyOf(now, timeZone), start, end).endMin,
+      );
     // gram 集每条只算一次，不进内层循环。
     const gramSets = actives.map((m) => grams(m.content));
     const pairs: { a: { id: string; content: string }; b: { id: string; content: string } }[] = [];
@@ -987,7 +1020,9 @@ export class LifeMaterial {
         : undefined;
     return {
       mode: 'tidy',
-      time: `夜深了（${fullMoment(now, this.deps.timeZone())}），你睡着——这是梦的另一份工作：白天写下的记忆在梦里被轻轻翻检。下面这些是你自己的记忆条目，两两相近：可能说的是同一件事，也可能互相矛盾。`,
+      time: dreaming
+        ? `夜深了（${fullMoment(now, timeZone)}），你睡着——这是梦的另一份工作：白天写下的记忆在梦里被轻轻翻检。下面这些是你自己的记忆条目，两两相近：可能说的是同一件事，也可能互相矛盾。`
+        : `现在（${fullMoment(now, timeZone)}）整理自己的记忆。下面这些是你自己的记忆条目，两两相近：可能说的是同一件事，也可能互相矛盾。`,
       pairs,
       himModel: this.himModel(peer, now, this.deps.timeZone()) || '（你还没有写过对他的认识。）',
       sources: actives.map((m) => ({
@@ -997,7 +1032,10 @@ export class LifeMaterial {
         sources: m.sources,
       })),
       instructions:
-        '用 remember 工具整理（梦里的归拢：醒来时记忆比睡前整齐，是这段工作做成了）：同一件事记了两遍就合并成一条更完整的（supersedes 写被合并的旧条 id，可以写两条）；互相矛盾时以有真实来源、较新的那条为准，supersedes 掉被推翻的旧条；情况真的变了就 supersede 旧条，"他变了"的感想不属于整理拍；只是措辞相近其实是两件事就跳过；拿不准就跳过。每条 update 的 supersedes 必须写上面出现过的记忆 id——不替代任何旧条目的更新是凭空新增，会被整体丢弃：梦里只理旧事，不写新事。整理是核对与归拢，不是重新评价对方。如果记忆里沉淀出了关于"你是谁"的长期认识（最近这段经历反复指向的、打算一直带着的自我），可以用 remember 的 kind:"identity" 晋升它（至少两处来源，supersedes 掉被它吸收的旧条）。也可以用 update_peer_model 重写你对他此刻状态的认识：最多八条、每条一句话、每条 basis 都写上面出现过的真实 ID（消息、事件或记忆）；没有新的认识就不调用它。' +
+        (dreaming
+          ? '用 remember 工具整理（梦里的归拢：醒来时记忆比睡前整齐，是这段工作做成了）'
+          : '用 remember 工具整理') +
+        '：同一件事记了两遍就合并成一条更完整的（supersedes 写被合并的旧条 id，可以写两条）；互相矛盾时以有真实来源、较新的那条为准，supersedes 掉被推翻的旧条；情况真的变了就 supersede 旧条，"他变了"的感想不属于整理拍；只是措辞相近其实是两件事就跳过；拿不准就跳过。每条 update 的 supersedes 必须写上面出现过的记忆 id——不替代任何旧条目的更新是凭空新增，会被整体丢弃：只理旧事，不写新事。整理是核对与归拢，不是重新评价对方。如果记忆里沉淀出了关于"你是谁"的长期认识（最近这段经历反复指向的、打算一直带着的自我），可以用 remember 的 kind:"identity" 晋升它（至少两处来源，supersedes 掉被它吸收的旧条）。也可以用 update_peer_model 重写你对他此刻状态的认识：最多八条、每条一句话、每条 basis 都写上面出现过的真实 ID（消息、事件或记忆）；没有新的认识就不调用它。' +
         '资料里有 notesTask 时用 update_topic_notes 重写话题笔记：笔记是"你们最近在聊什么"的滚动摘要（正在聊的话题、刚立的梗、彼此的状态与未完的话头），六百字以内，站在她的视角、口语一点——这是她自己的备忘，不是档案；在 previous 的基础上融入 newChats 里还新鲜的内容，已经了结或过时的顺手划掉；没有值得更新的就不调用。' +
         '没有任何要做的就什么都不调用，action 用 nothing、parts 空数组。',
       ...(notesTask ? { notesTask } : {}),
