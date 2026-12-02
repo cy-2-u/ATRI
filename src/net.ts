@@ -1,4 +1,19 @@
-import { isIP } from 'node:net';
+import { setDefaultResultOrder } from 'node:dns';
+import { isIP, setDefaultAutoSelectFamily } from 'node:net';
+
+/** 网络栈垫片：必须最先加载（index.ts 首行 import），先于任何网络调用。
+
+ *  node 24.23 的 autoSelectFamily 竞速在「DNS 返回 IPv6 地址但环境无 v6 路由」
+ *  时会死锁：IPv6 connect 立即 ENETUNREACH（实测 7ms），竞速却不跳去 IPv4，
+ *  而是把还在握手的 IPv4 socket 提前弃掉——tcpdump 实锤 SYN-ACK 回来瞬间
+ *  容器自己 RST，fetch 全线 ETIMEDOUT（2026-12-02 18:31 部署随基础镜像
+ *  floating tag 带进新版 node 后 CDN 上传全断：18:49/19:01/19:05 三次，
+ *  图发不出去）。原生 net/tls 直连 IPv4 一切正常，唯独 fetch/竞速路径死。
+
+ *  关竞速 + IPv4 优先：lookup 首地址必可达。容器里 IPv6 本就不可达
+ *  （CNI 桥无 v6 路由），ipv4first 不损失任何可达性。 */
+setDefaultResultOrder('ipv4first');
+setDefaultAutoSelectFamily(false);
 
 /** 私网/回环/特殊地址判定：网页读取与微信媒体下载共用的 SSRF 防线。
  *  解析不了的输入一律按私网处理（fail closed）。 */

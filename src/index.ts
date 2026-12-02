@@ -1,3 +1,5 @@
+// 网络栈垫片最先加载：node 24.23 竞速 bug 会让 fetch 全线超时（CDN 上传死），见 net.ts。
+import './net.js';
 import { mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
