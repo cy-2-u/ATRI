@@ -357,13 +357,6 @@ export interface MaterialDeps {
   sleepEnd?(): number;
   /** 留言墙（开着才有这项）：他直接写在墙上的话浮进她的材料。 */
   wall?: Wall;
-  /** 她的世界（贴吧）：有人接了她上次的话（@她）。节流与降级由装配处
-   *  收口——这里拿到的就是「现在值得给她看的回应」，失败拿到空数组。 */
-  tiebaMentions?(): Promise<
-    { forum: string; tid: string; pid: string; who: string; content: string; at: number }[]
-  >;
-  /** 回帖开关现读：开才在材料里引导她回应。 */
-  tiebaReplyEnabled?(): boolean;
   now(): number;
 }
 
@@ -789,12 +782,6 @@ export class LifeMaterial {
       turn.kind === 'beat' ? journal.recentBeatOpeners(peer, now - 48 * 3_600_000) : [];
     const topicNotes = journal.setting<string>(`notes:${peer}`, '');
     const hoursLine = this.hisHours(peer, now, timeZone);
-    // 她的世界有人来接话（@她）：装配处节流拉取，空数组不占材料。裸 Unix
-    // 毫秒对模型是心算题，入口处渲染成她的时刻。
-    const tiebaMentions =
-      turn.kind === 'chat' || turn.kind === 'beat'
-        ? await this.deps.tiebaMentions?.().catch(() => [])
-        : undefined;
     const material = {
       mode: turn.kind,
       time: renderTimeGap(now, turn.kind === 'chat' ? basis : lastReceived, timeZone),
@@ -819,23 +806,6 @@ export class LifeMaterial {
       ...(openers.length
         ? {
             recentOpeners: `你近两天主动说过的话头（别再用同样的主题或句式开场）：${openers.join(' / ')}`,
-          }
-        : {}),
-      ...(tiebaMentions?.length
-        ? {
-            tiebaMentions: {
-              note: this.deps.tiebaReplyEnabled?.()
-                ? '小世界（贴吧）有人接了你上次的话：想回应就 tieba_read 读完再用 tieba_reply 回（公开社区，想清楚了再回，别频繁刷屏）；没想说话就先放着。'
-                : '小世界（贴吧）有人接了你上次的话（回帖开关未开，只能看）：想看细节用 tieba_read。',
-              mentions: tiebaMentions.map((m) => ({
-                forum: m.forum,
-                tid: m.tid,
-                pid: m.pid,
-                who: m.who,
-                said: m.content,
-                at: fullMoment(m.at, timeZone),
-              })),
-            },
           }
         : {}),
       ...(hoursLine ? { hisHours: hoursLine } : {}),

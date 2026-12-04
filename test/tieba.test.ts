@@ -4,7 +4,6 @@ import {
   bdussOf,
   encodeAddFloor,
   encodeAddPost,
-  mapAts,
   mapForum,
   mapThread,
   parseAddPost,
@@ -85,32 +84,6 @@ test('楼层映射：content 数组拼正文，pid/楼层号/作者身份随行�
   assert.equal(floors[1]!.uid, undefined);
   assert.equal(floors[1]!.portrait, undefined);
   assert.deepEqual(mapThread([]), []);
-});
-
-test('被回应映射：thread_id 缺失跳过，content 空退标题，name_show 优先', () => {
-  const mentions = mapAts([
-    {
-      fname: '大肥鱼',
-      thread_id: '11157733395',
-      post_id: '154212655754',
-      content: '回复 #亚托莉 :欢迎欢迎',
-      title: '本吧水楼：鱼塘里一定有水',
-      replyer: { name: 'laoYu', name_show: '老鱼' },
-      time: 1764800000,
-    },
-    { thread_id: '', content: '垃圾行' },
-    { thread_id: '11228711653', title: '只有标题', replyer: { name: 'bigIFatInkFish' } },
-  ]);
-  assert.equal(mentions.length, 2);
-  assert.equal(mentions[0]!.forum, '大肥鱼');
-  assert.equal(mentions[0]!.pid, '154212655754');
-  assert.equal(mentions[0]!.who, '老鱼');
-  assert.equal(mentions[0]!.content, '回复 #亚托莉 :欢迎欢迎');
-  assert.equal(mentions[0]!.at, 1764800000000);
-  assert.equal(mentions[1]!.content, '只有标题');
-  assert.equal(mentions[1]!.who, 'bigIFatInkFish');
-  assert.equal(mentions[1]!.at, 0);
-  assert.deepEqual(mapAts([]), []);
 });
 
 test('tiebaclient 签名：排序拼接加盐 MD5 大写', () => {

@@ -427,7 +427,7 @@ export function lifeTools(
             properties: {
               tid: {
                 type: 'string',
-                description: '帖子 ID（tieba_browse 的 threads[].tid 或材料 mentions[].tid）',
+                description: '帖子 ID（tieba_browse 的 threads[].tid）',
               },
             },
             required: ['tid'],
@@ -451,9 +451,9 @@ export function lifeTools(
             properties: {
               forum: {
                 type: 'string',
-                description: '帖子所在的吧名（tieba_browse/mentions 里带）',
+                description: '帖子所在的吧名（tieba_browse 里带）',
               },
-              tid: { type: 'string', description: '帖子 ID（材料里的 threads[].tid）' },
+              tid: { type: 'string', description: '帖子 ID（tieba_browse 的 threads[].tid）' },
               content: { type: 'string', description: '回复内容，200 字以内' },
               pid: {
                 type: 'string',

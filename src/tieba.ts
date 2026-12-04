@@ -37,16 +37,6 @@ export interface TiebaFloor {
   portrait?: string;
 }
 
-/** 被回应（@我的列表）：谁接了她上次说过的话。 */
-export interface TiebaMention {
-  forum: string;
-  tid: string;
-  pid: string;
-  who: string;
-  content: string;
-  at: number;
-}
-
 /** 各拍共用一份世界：她每次逛吧都抓列表，短 TTL 缓存兜住短时间重复抓。 */
 const FEED_TTL_MS = 10 * 60_000;
 const APP_HOST = 'http://c.tieba.baidu.com';
@@ -359,7 +349,7 @@ export class Tieba {
 
   /** App 接口统一通道：GET 拼签名进 query，POST 表单提交，签名覆盖一致。
    *  读接口实测不验登录（游客可逛），请求零 Cookie——BDUSS 只进需要登录
-   *  态的参数体（fetchAts 的表单）。 */
+   *  态的参数体（回帖的表单）。 */
   private async app(
     path: string,
     params: Record<string, string>,
@@ -530,27 +520,6 @@ export class Tieba {
     const hit = floors.find((floor) => floor.pid === pid);
     if (!hit?.uid || !hit.portrait) throw new TypeError('要回复的楼层不在已读范围内，请先读帖');
     return hit;
-  }
-
-  /** 被回应（@我的列表，App 表单接口）：谁接了她上次说的话。 */
-  async fetchAts(): Promise<TiebaMention[]> {
-    this.assertBlocked();
-    return this.once('ats', async () => {
-      const bduss = bdussOf(this.options.cookie());
-      if (!bduss) throw new TypeError('凭证里没有 BDUSS，无法读取被回应');
-      const { body } = await this.app(
-        '/c/u/feed/atme',
-        // _client_version 用写世代版本串：getAts 网关实证认它（与读接口不同源）
-        { BDUSS: bduss, _client_version: WRITE_VERSION, pn: '1' },
-        { post: true },
-      );
-      const data = body as { error_code?: unknown; error_msg?: unknown; at_list?: unknown[] };
-      if (Number(data.error_code) !== 0)
-        throw new Error(
-          `被回应列表被拒（${data.error_code}）：${String(data.error_msg ?? '未知原因').slice(0, 80)}`,
-        );
-      return mapAts(data.at_list ?? []);
-    });
   }
 
   /** 网页表单写通道（签到/点赞）：jar 形态 Cookie（与 tbs 同款实证），UA 与
@@ -772,29 +741,4 @@ export function mapThread(list: unknown[]): TiebaFloor[] {
     if (floors.length >= 30) break;
   }
   return floors;
-}
-
-/** 被回应映射：content 为空时退标题（App 端两种形态都见过）。 */
-export function mapAts(list: unknown[]): TiebaMention[] {
-  const out: TiebaMention[] = [];
-  for (const raw of list) {
-    const item = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-    const tid = String(item.thread_id ?? '');
-    if (!tid) continue;
-    const replyer =
-      item.replyer && typeof item.replyer === 'object'
-        ? (item.replyer as Record<string, unknown>)
-        : {};
-    const show = String(replyer.name_show ?? '').trim();
-    out.push({
-      forum: String(item.fname ?? '').trim(),
-      tid,
-      pid: String(item.post_id ?? ''),
-      who: show || String(replyer.name ?? '').trim() || '匿名',
-      content: (String(item.content ?? '').trim() || String(item.title ?? '').trim()).slice(0, 200),
-      at: Number(item.time) * 1000 || 0,
-    });
-    if (out.length >= 10) break;
-  }
-  return out;
 }

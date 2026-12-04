@@ -88,8 +88,6 @@ const tieba = new Tieba({
   cookie: () => config().tieba.bduss,
   replyEnabled: () => config().tieba.replyEnabled,
 });
-/** 被回应清单的节流缓存：材料每拍都问，接口两小时才喂一次。 */
-let mentionsCache: { at: number; items: Awaited<ReturnType<Tieba['fetchAts']>> } | undefined;
 // 画笔与搜索/向量一样恒注册，工具内部现读配置与开关——管理页中途
 // 配好画图渠道后，她下一拍就长出画笔，不用重启。
 const painter = new ImagePainter(() => ({
@@ -323,19 +321,6 @@ const material = new LifeMaterial({
   sleepStart: () => config().sleepStart,
   sleepEnd: () => config().sleepEnd,
   wall,
-  // 她的世界有人来接话（@她）：节流两小时拉一次被回应清单（App 接口
-  // 不必每拍都打），开/凭证齐才拉，失败给空数组——材料不该被它炸掉。
-  // 开关与熔断在 Tieba 内收口，这里只管节流。
-  tiebaMentions: async () => {
-    const t = config().tieba;
-    const now = Date.now();
-    if (!t.enabled || !tieba.configured) return [];
-    if (mentionsCache && now - mentionsCache.at < 2 * 3_600_000) return mentionsCache.items;
-    const items = await tieba.fetchAts().catch(() => []);
-    mentionsCache = { at: now, items };
-    return items;
-  },
-  tiebaReplyEnabled: () => config().tieba.replyEnabled,
   now: Date.now,
 });
 
