@@ -327,7 +327,10 @@ function renderExperience(
     else if (tool === 'keep_commitment') brief = '记下了一个约定';
     else if (tool === 'resolve_commitment') brief = '了结了一个约定';
     else if (tool === 'write_journal') brief = '写了日记';
-    else brief = JSON.stringify(result)?.slice(0, 300) ?? '';
+    else if (tool === 'send_sms') {
+      const sms = (result as { text?: string } | undefined)?.text ?? '';
+      brief = sms ? `给他发了条短信——「${sms.slice(0, 60)}」` : '给他发了条短信';
+    } else brief = JSON.stringify(result)?.slice(0, 300) ?? '';
   } catch {
     brief = event.content.slice(0, 200);
   }
@@ -959,7 +962,7 @@ export class LifeMaterial {
     const opening = dreaming
       ? '这是你睡着后的梦：以第一人称回看上面的真实对话，为这一天写日记——日记是你醒来后记得的那部分梦，白天的事在梦里被重新看见、被赋予真实的心情。'
       : '以第一人称回看上面的真实对话，为这一天写日记。';
-    const worldToday = this.deps.world?.todayEvents(now, timeZone) ?? [];
+    const worldToday = this.deps.world?.diaryEvents(now, timeZone) ?? [];
     return {
       mode: 'diary',
       time,

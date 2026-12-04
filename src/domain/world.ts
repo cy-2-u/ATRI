@@ -35,11 +35,19 @@ export interface WorldData {
 }
 
 /** 跨日状态：day 变了就重置当日层（事件/当日琐事数），弧层与近期琐事池
- *  跨日延续——人不会昨天说「食堂开了新窗口」今天又说一遍。 */
+ *  跨日延续——人不会昨天说「食堂开了新窗口」今天又说一遍。事件带时间戳：
+ *  日记侧按窗口过滤，心跳关掉多日时旧事不再冒充「昨天」。 */
+interface WorldEvent {
+  text: string;
+  at: number;
+}
 interface WorldState {
   day: string;
   stepped: boolean;
-  events: string[];
+  events: WorldEvent[];
+  /** 昨日事件（日切换时从 events 接过来）：凌晨的日记点在「今天」刚
+   *  开始时写昨天的日记，没有这层，昨天的事就写不进日记、永远丢失。 */
+  previous: WorldEvent[];
   /** 近期用过的琐事（跨日防重复，封顶 Pool 6 条 FIFO）。 */
   drips: string[];
   dripsToday: number;
@@ -142,6 +150,7 @@ export class WorldSim {
       day,
       stepped: false,
       events: [],
+      previous: state?.events ?? [],
       drips: state?.drips ?? [],
       dripsToday: 0,
       // 弧层跨日延续：active 与 archived 原样带过来
@@ -168,13 +177,13 @@ export class WorldSim {
         } else if (days >= 1 && this.random() < arc.weight) {
           running.stage += 1;
           running.since = now;
-          state.events.push(arc.stages[running.stage]!);
+          state.events.push({ text: arc.stages[running.stage]!, at: now });
         }
       } else if (now - (state.archived[arc.id] ?? -Infinity) > ARC_COOLDOWN_MS) {
         // 开线比推进难：概率减半。剧情线不是每天都能冒出来的。
         if (this.random() < arc.weight * 0.5) {
           state.active[arc.id] = { stage: 0, since: now };
-          state.events.push(arc.stages[0]!);
+          state.events.push({ text: arc.stages[0]!, at: now });
         }
       }
     }
@@ -185,7 +194,7 @@ export class WorldSim {
       state.drips.push(drip);
       if (state.drips.length > DRIPS_POOL) state.drips.shift();
       state.dripsToday++;
-      state.events.push(drip);
+      state.events.push({ text: drip, at: now });
     }
     this.journal.setSetting('world:state', { ...state, stepped: true });
   }
@@ -231,13 +240,17 @@ export class WorldSim {
       note: '这是你的生活（宿舍、课表、身边的人）：资料不是台词，想起来就自然说，被问起「今天过得怎么样」时有真事可说；不必每拍汇报，也不是每件事都要告诉他。',
       cast: this.data.cast,
       schedule: this.scheduleNow(now, timeZone),
-      today: state.events.slice(),
+      today: state.events.map((event) => event.text),
       arcs,
     };
   }
 
-  /** 夜里日记的素材：当天发生的世界事件（她睡着前的日子）。 */
-  todayEvents(now: number, timeZone: string): string[] {
-    return this.load(now, timeZone).events.slice();
+  /** 夜里日记的素材：昨日+今日的世界事件（日记点在凌晨时「今天」刚开始，
+   *  昨天的事从这里进来），按 36h 窗过滤——心跳关掉多日时旧事不冒充昨天。 */
+  diaryEvents(now: number, timeZone: string): string[] {
+    const state = this.load(now, timeZone);
+    return [...state.previous, ...state.events]
+      .filter((event) => now - event.at <= 36 * 3_600_000 && event.at <= now)
+      .map((event) => event.text);
   }
 }

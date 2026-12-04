@@ -244,6 +244,25 @@ const mind = new Mind(
       sign: (forum) => tieba.sign(forum),
       like: (tid, pid) => tieba.like(tid, pid),
     },
+    // 短信 = timelynotify 设备推送（ATRI_SMS_KEY 是 device_key，留空=她没有短信）。
+    notify: {
+      configured: () => Boolean(process.env.ATRI_SMS_KEY),
+      push: async (smsText: string) => {
+        const response = await fetch('https://timelynotify.oicode.cn/push', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            device_key: process.env.ATRI_SMS_KEY,
+            title: '来自亚托莉的短信',
+            body: smsText,
+            group: 'atri',
+            ttl: 3600,
+            sound: 'multiwayinvitation',
+          }),
+        });
+        if (!response.ok) throw new Error(`短信推送失败（HTTP ${response.status}）`);
+      },
+    },
   }),
   // 规则 = 生活律 + 表情目录。目录住在稳定前缀里吃供应商前缀缓存
   // （逐轮 material 里的那份按未缓存计费）；目录变动只废一次缓存。

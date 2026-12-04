@@ -313,3 +313,46 @@ test('坏时间与坏来源报错带字段名：修复轮知道改哪', async ()
     journal.close();
   }
 });
+
+test('send_sms：未配置报错、超长打回、成功落账后 4h 限频（失败尝试也计数）', async () => {
+  const journal = new Journal(':memory:');
+  try {
+    journal.receive('peer', 'one', '早');
+    const turn = journal.begin('peer', 'beat');
+    const pushed: string[] = [];
+    const tools = new Map(
+      lifeTools(journal, {
+        notify: {
+          configured: () => true,
+          push: async (text: string) => {
+            pushed.push(text);
+          },
+        },
+      }).map((t) => [t.definition.name, t]),
+    );
+    const sms = tools.get('send_sms')!;
+    // 通道未配置：明确报错，不静默吞掉。
+    const bare = new Map(lifeTools(journal, {}).map((t) => [t.definition.name, t]));
+    await assert.rejects(
+      bare.get('send_sms')!.execute({ content: '在吗' }, options(), turn),
+      /短信通道未配置/,
+    );
+    // 像真短信：超过 100 字打回。
+    await assert.rejects(sms.execute({ content: '啊'.repeat(101) }, options(), turn), /短信太长/);
+    // 成功：推送出口收到原文，返回回执。
+    const result = (await sms.execute({ content: '该吃饭了' }, options(), turn)) as {
+      ok: boolean;
+      text: string;
+    };
+    assert.deepEqual(result, { ok: true, text: '该吃饭了' });
+    assert.deepEqual(pushed, ['该吃饭了']);
+    // 模拟 mind 层落账（experienced）：4h 内第二条被拒。
+    journal.receipt(turn, 'send_sms', result, true);
+    await assert.rejects(sms.execute({ content: '又想了下你' }, options(), turn), /短信刚发过/);
+    // 失败尝试（attempted）同样计数：推送出口挂掉时不对死信道轰炸。
+    journal.receipt(turn, 'send_sms', {}, false);
+    await assert.rejects(sms.execute({ content: '还在吗' }, options(), turn), /短信刚发过/);
+  } finally {
+    journal.close();
+  }
+});

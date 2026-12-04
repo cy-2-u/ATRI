@@ -151,6 +151,25 @@ test('课表此刻：上课中/课间/今天课上完/周末四种说法', () =>
   }
 });
 
+test('凌晨日记：昨日事件经 previous 层可见，多日未动时旧事不冒充昨天', () => {
+  const { journal, root, path } = fixture();
+  try {
+    const world = new WorldSim(path, journal, () => 0.01);
+    world.step(FRI_CLASS, TZ);
+    const friday = world.diaryEvents(FRI_CLASS, TZ);
+    assert.ok(friday.length >= 1);
+    // 周六凌晨 00:30：日记点在「今天」刚开始——昨日事件必须还在素材里，
+    // 否则她昨天的日子永远写不进日记。
+    const satEarly = Date.parse('2026-12-05T00:30:00+08:00');
+    assert.deepEqual(world.diaryEvents(satEarly, TZ), friday, '日切后 previous 层兜住昨日');
+    // 心跳关掉一整周：上上周五的事不再冒充「昨天」（36h 窗过滤）。
+    assert.deepEqual(world.diaryEvents(NEXT_FRI, TZ), [], '超窗旧事不进日记素材');
+  } finally {
+    journal.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('坏数据报错带来源，数据缺失 fail fast', () => {
   const journal = new Journal(':memory:');
   const root = mkdtempSync(join(tmpdir(), 'atri-world-bad-'));

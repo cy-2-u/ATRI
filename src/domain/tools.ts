@@ -59,6 +59,11 @@ export function lifeTools(
       sign(forum: string): Promise<{ count: number }>;
       like(tid: string, pid?: string): Promise<void>;
     };
+    /** 短信（timelynotify 推送）：她换一扇门敲他。未配置时工具报人话。 */
+    notify?: {
+      configured(): boolean;
+      push(text: string): Promise<void>;
+    };
   },
 ): ToolHandler[] {
   const recollection = new Recollection(journal);
@@ -523,6 +528,46 @@ export function lifeTools(
       },
     );
   }
+  // 短信（beat 独有）：微信说了话半天没等到回音时，换一扇门敲他。
+  // 限频是安全栏不是配额——短信的稀有价值就是它的全部价值。
+  tools.push({
+    definition: {
+      name: 'send_sms',
+      description:
+        '给他发一条「短信」（手机系统通知，微信之外的一声铃）：微信里说了话但半天没等到回音、真的惦记或有正经事要说时，换短信敲一下另一扇门。像真短信那样短，一句话就够。这不是追问的工具：他没回可能是睡了或忙，4 小时内最多一条，刚发过就别再发。',
+      parameters: {
+        type: 'object',
+        properties: { content: { type: 'string', description: '短信内容，一句话' } },
+        required: ['content'],
+        additionalProperties: false,
+      },
+    },
+    async execute(args, _options, turn) {
+      const content = text(args.content, 'content');
+      if (content.length > 100) throw new TypeError('短信太长了：一句话，几十个字以内');
+      if (!deps.notify?.configured()) throw new TypeError('短信通道未配置');
+      // 4h 限频：成功与失败都计数——失败的尝试同样不该变成对死信道的轰炸。
+      const recent = journal.eventsBetween(
+        turn.peer,
+        ['experienced', 'attempted'],
+        Date.now() - 4 * 3_600_000,
+        Date.now() + 1,
+        50,
+      );
+      const sent = recent.filter((event) => {
+        try {
+          return (JSON.parse(event.content) as { tool?: string }).tool === 'send_sms';
+        } catch {
+          return false;
+        }
+      });
+      if (sent.length)
+        throw new TypeError('短信刚发过（4 小时内一条）：想说的去微信说，或者等一等');
+      await deps.notify.push(content);
+      return { ok: true, text: content };
+    },
+    mutates: true,
+  });
   if (deps.sandbox) {
     const sandbox = deps.sandbox;
     tools.push(
@@ -828,6 +873,8 @@ export const TOOL_SETS = {
     'read_wall',
     ...HAND_AND_EYE,
     ...HER_WORLD,
+    // 短信只在独处拍：聊天中发短信没有语义（他人就在眼前）。
+    'send_sms',
   ],
   reminder: [
     'search_memory',
