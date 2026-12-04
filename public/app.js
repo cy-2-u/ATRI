@@ -413,6 +413,8 @@ async function refreshChat() {
   const visible = events.filter((e) => e.kind === 'received' || e.kind === 'said');
   const sig = JSON.stringify(visible.map((e) => [e.id, e.kind, e.content]));
   if (sig === chatSnapshot) return;
+  // 空快照 = 首次打开或刚切回对话页：直接落在最下面，最新消息是第一眼。
+  const firstRender = chatSnapshot === '';
   chatSnapshot = sig;
   const list = $('chat-messages');
   const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 120;
@@ -442,7 +444,7 @@ async function refreshChat() {
       list,
       '还没有对话。她的第一句话会出现在这里——这里只读：她聊天的对象在微信那头，不在管理页里。',
     );
-  if (nearBottom) list.scrollTop = list.scrollHeight;
+  if (nearBottom || firstRender) list.scrollTop = list.scrollHeight;
 }
 
 function entryDate(at) {
