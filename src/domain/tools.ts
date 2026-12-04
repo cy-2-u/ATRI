@@ -43,8 +43,12 @@ export function lifeTools(
     wall?: Wall;
     stickers?: Stickers;
     timezone?: () => string;
-    /** 她的小世界（贴吧）：开了回帖才有手，只在世界拍可用。 */
+    /** 她的世界（贴吧）：凭 BDUSS 即可逛，像人一样随时用，无时段与配额。 */
     tiebaReply?: {
+      browse(forum: string): Promise<{
+        forum: string;
+        threads: { tid: string; title: string; excerpt: string; author: string; replies: number }[];
+      }>;
       reply(
         forum: string,
         tid: string,
@@ -54,7 +58,6 @@ export function lifeTools(
       read(tid: string): Promise<{ pid: string; floor: number; author: string; content: string }[]>;
       sign(forum: string): Promise<{ count: number }>;
       like(tid: string, pid?: string): Promise<void>;
-      forum: () => string;
     };
   },
 ): ToolHandler[] {
@@ -395,6 +398,27 @@ export function lifeTools(
     tools.push(
       {
         definition: {
+          name: 'tieba_browse',
+          description:
+            '逛小世界（贴吧）：看看某个吧现在有什么热帖。想出门逛逛就用它——吧名自由，你常去哪个就去哪个；看上哪个帖子再用 tieba_read 读完。',
+          parameters: {
+            type: 'object',
+            properties: {
+              forum: { type: 'string', description: '吧名（如「大肥鱼」）' },
+            },
+            required: ['forum'],
+            additionalProperties: false,
+          },
+        },
+        async execute(args) {
+          const forum = text(args.forum, 'forum');
+          const { threads } = await tieba.browse(forum);
+          return { forum, threads };
+        },
+        mutates: false,
+      },
+      {
+        definition: {
           name: 'tieba_read',
           description:
             '把小世界（贴吧）里的一个帖子读完——回帖前必读，也适合读完只是想想。返回最近楼层的 ID/楼层号/作者/正文。',
@@ -403,7 +427,7 @@ export function lifeTools(
             properties: {
               tid: {
                 type: 'string',
-                description: '帖子 ID（材料 threads[].tid 或 mentions[].tid）',
+                description: '帖子 ID（tieba_browse 的 threads[].tid 或材料 mentions[].tid）',
               },
             },
             required: ['tid'],
@@ -421,10 +445,14 @@ export function lifeTools(
         definition: {
           name: 'tieba_reply',
           description:
-            '在小世界（贴吧）的一个帖子下面回帖。只在世界拍、且用 tieba_read 读过、帖子真实存在时使用——那是公开的真实社区，每次发言都会被真实的人看到。可以带 pid 回复某一楼。',
+            '在小世界（贴吧）的一个帖子下面回帖——那是公开的真实社区，每次发言都会被真实的人看到，想清楚了、真的想说话再回，别频繁刷屏。先用 tieba_read 读过、帖子真实存在；可以带 pid 回应某一楼。',
           parameters: {
             type: 'object',
             properties: {
+              forum: {
+                type: 'string',
+                description: '帖子所在的吧名（tieba_browse/mentions 里带）',
+              },
               tid: { type: 'string', description: '帖子 ID（材料里的 threads[].tid）' },
               content: { type: 'string', description: '回复内容，200 字以内' },
               pid: {
@@ -433,16 +461,16 @@ export function lifeTools(
                   '要回复的楼层 ID（tieba_read 的 floors[].pid）——回应某一楼时填，缺省回主楼',
               },
             },
-            required: ['tid', 'content'],
+            required: ['forum', 'tid', 'content'],
             additionalProperties: false,
           },
         },
-        async execute(args, _options, turn) {
-          if (turn.kind !== 'world') throw new TypeError('回帖只在世界拍可用');
+        async execute(args) {
+          const forum = text(args.forum, 'forum');
           const tid = text(args.tid, 'tid');
           const content = text(args.content, 'content').slice(0, 200);
           const pid = args.pid ? text(args.pid, 'pid') : undefined;
-          const result = await tieba.reply(tieba.forum(), tid, content, pid);
+          const result = await tieba.reply(forum, tid, content, pid);
           // 降级（楼太深回成了主楼）要如实进回执：她得知道自己回应的实际落点
           return result.fallback ? { replied: true, note: result.fallback } : { replied: true };
         },
@@ -451,12 +479,18 @@ export function lifeTools(
       {
         definition: {
           name: 'tieba_sign',
-          description: '在小世界的吧里签到——吧民的日常仪式，一天一次，接口会拒绝重复签到。',
-          parameters: { type: 'object', properties: {}, required: [], additionalProperties: false },
+          description: '在小世界的吧里签到——吧民的日常仪式，接口天然一天一次，重复签会被拒。',
+          parameters: {
+            type: 'object',
+            properties: {
+              forum: { type: 'string', description: '吧名' },
+            },
+            required: ['forum'],
+            additionalProperties: false,
+          },
         },
-        async execute(_args, _options, turn) {
-          if (turn.kind !== 'world') throw new TypeError('签到只在世界拍可用');
-          const { count } = await tieba.sign(tieba.forum());
+        async execute(args) {
+          const { count } = await tieba.sign(text(args.forum, 'forum'));
           return { signed: true, count };
         },
         mutates: true,
@@ -465,7 +499,7 @@ export function lifeTools(
         definition: {
           name: 'tieba_like',
           description:
-            '给小世界里读过的一个帖子或某一楼点赞——轻轻表达「这个有意思」，比回帖门槛低。少而精，一天最多几次。',
+            '给小世界里读过的一个帖子或某一楼点赞——轻轻表达「这个有意思」，比回帖门槛低。',
           parameters: {
             type: 'object',
             properties: {
@@ -479,8 +513,7 @@ export function lifeTools(
             additionalProperties: false,
           },
         },
-        async execute(args, _options, turn) {
-          if (turn.kind !== 'world') throw new TypeError('点赞只在世界拍可用');
+        async execute(args) {
           const tid = text(args.tid, 'tid');
           const pid = args.pid ? text(args.pid, 'pid') : undefined;
           await tieba.like(tid, pid);
@@ -763,6 +796,16 @@ const HAND_AND_EYE = [
   'publish',
 ] as const;
 
+/** 她的世界（贴吧）工具组：挂在 chat/beat——像人一样，聊天时、独处时
+ *  想逛就逛，没有专门的「出门拍」。回帖的闸与熔断都在 Tieba 内收口。 */
+const HER_WORLD = [
+  'tieba_browse',
+  'tieba_read',
+  'tieba_reply',
+  'tieba_sign',
+  'tieba_like',
+] as const;
+
 export const TOOL_SETS = {
   chat: [
     'search_memory',
@@ -773,6 +816,7 @@ export const TOOL_SETS = {
     'consider',
     'read_wall',
     ...HAND_AND_EYE,
+    ...HER_WORLD,
   ],
   beat: [
     'search_memory',
@@ -783,6 +827,7 @@ export const TOOL_SETS = {
     'consider',
     'read_wall',
     ...HAND_AND_EYE,
+    ...HER_WORLD,
   ],
   reminder: [
     'search_memory',
@@ -795,16 +840,4 @@ export const TOOL_SETS = {
   ],
   diary: ['search_memory', 'read_history', 'remember', 'write_journal'],
   tidy: ['remember', 'search_memory', 'update_peer_model', 'update_topic_notes'],
-  // 世界拍：读吧帖 + 读帖 + 记感触 + （开了回帖才注册的）读与回与签到
-  // 点赞。给她的手刻意少：她的世界是读与想，不是刷与辩——但先读后回，
-  // 不盲发；轻互动（签到/点赞）是吧民姿态，配额与熔断都在 Tieba 内收口。
-  world: [
-    'search_memory',
-    'read_history',
-    'remember',
-    'tieba_read',
-    'tieba_reply',
-    'tieba_sign',
-    'tieba_like',
-  ],
 } as const;

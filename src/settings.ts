@@ -34,16 +34,14 @@ export interface WebDavConfig {
   password: string;
 }
 
-/** 她的小世界：贴吧接入。BDUSS 是登录态凭证（脱敏存储），forum 是逛的吧，
- *  hour 是每天的世界时段（她的下午闲逛点）。回帖默认关——那是公开的
- *  真实社区，开启即授权她以账号身份发言，配额兜住手速。 */
+/** 她的世界：贴吧接入。BDUSS 是登录态凭证（脱敏存储）。没有时段、吧名与
+ *  配额限制（2026-12-04 裁决：她想逛就逛，像人一样使用）——enabled 是
+ *  总开关，replyEnabled 是公开发言的闸（关着她只能读与轻互动，开即授权
+ *  她以账号身份在真实社区发言）。 */
 export interface TiebaConfig {
   bduss: string;
-  forum: string;
   enabled: boolean;
   replyEnabled: boolean;
-  replyLimit: number;
-  hour: number;
 }
 
 export interface Config {
@@ -314,27 +312,18 @@ function webdavConfig(
 
 function tiebaConfig(value: unknown, previous: TiebaConfig): TiebaConfig {
   const patch = record(value);
-  const allowed = new Set(['bduss', 'forum', 'enabled', 'replyEnabled', 'replyLimit', 'hour']);
+  // forum/replyLimit/hour 已退役（2026-12-04 裁决：她的世界没有时段与配额，
+  // 吧名是工具参数）——旧库/旧管理页提交里带着这三个键，读入静默丢弃，
+  // 其余未知键照旧拒绝。
+  const allowed = new Set(['bduss', 'enabled', 'replyEnabled', 'forum', 'replyLimit', 'hour']);
   for (const key of Object.keys(patch))
     if (!allowed.has(key)) throw new TypeError(`未知贴吧配置项：${key}`);
-  const merged = { ...previous, ...patch };
   // BDUSS 留空保持旧值（与模型密钥同一语义）；真实凭证不回显前端。
   const bduss =
     typeof patch.bduss === 'string' && patch.bduss.trim() ? patch.bduss.trim() : previous.bduss;
-  const forum = String(merged.forum ?? '').trim();
-  if (forum.length > 40) throw new TypeError('吧名过长');
-  const enabled = boolean(merged.enabled, 'tieba.enabled');
-  // 开着世界时段却没吧名，配置自相矛盾——运行时才降级 notice 太晚。
-  if (enabled && !forum) throw new TypeError('开启世界时段需要先填写吧名');
-  const replyEnabled = boolean(merged.replyEnabled, 'tieba.replyEnabled');
-  return {
-    bduss,
-    forum,
-    enabled,
-    replyEnabled,
-    replyLimit: integer(merged.replyLimit, 'tieba.replyLimit', 0, 10),
-    hour: integer(merged.hour, 'tieba.hour', 0, 23),
-  };
+  const enabled = boolean(patch.enabled ?? previous.enabled, 'tieba.enabled');
+  const replyEnabled = boolean(patch.replyEnabled ?? previous.replyEnabled, 'tieba.replyEnabled');
+  return { bduss, enabled, replyEnabled };
 }
 
 export class Settings {
@@ -419,11 +408,8 @@ export class Settings {
       },
       tieba: {
         bduss: env.TIEBA_BDUSS || '',
-        forum: env.TIEBA_FORUM || '大肥鱼',
         enabled: false,
         replyEnabled: false,
-        replyLimit: 3,
-        hour: 15,
       },
     };
     this.value = base;
@@ -541,11 +527,8 @@ export class Settings {
       ...rest,
       hasWebSearchKey: Boolean(webSearchKey),
       tieba: {
-        forum: tieba.forum,
         enabled: tieba.enabled,
         replyEnabled: tieba.replyEnabled,
-        replyLimit: tieba.replyLimit,
-        hour: tieba.hour,
         hasBduss: Boolean(tieba.bduss),
       },
       embedding: embedding

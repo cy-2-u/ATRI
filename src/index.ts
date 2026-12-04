@@ -82,15 +82,14 @@ const sandbox = new Sandbox(sandboxDir, {
   dockerWorks: () => process.env.ATRI_SANDBOX_WORKS || undefined,
 });
 const web = new TavilyWeb(() => config().webSearchKey);
-// 她的小世界（贴吧）：配置现读——管理页贴 BDUSS 后她当天就能逛。
+// 她的世界（贴吧）：配置现读——管理页贴 BDUSS 后她随时就能逛，无时段
+// 与配额，频率由她自己拿捏。
 const tieba = new Tieba({
   cookie: () => config().tieba.bduss,
-  forum: () => config().tieba.forum,
   replyEnabled: () => config().tieba.replyEnabled,
-  replyLimit: () => config().tieba.replyLimit,
-  // 配额按她的日历切日（Asia/Shanghai），不是 UTC——凌晨的点赞算今天
-  day: () => dayKeyOf(Date.now(), config().timezone),
 });
+/** 被回应清单的节流缓存：材料每拍都问，接口两小时才喂一次。 */
+let mentionsCache: { at: number; items: Awaited<ReturnType<Tieba['fetchAts']>> } | undefined;
 // 画笔与搜索/向量一样恒注册，工具内部现读配置与开关——管理页中途
 // 配好画图渠道后，她下一拍就长出画笔，不用重启。
 const painter = new ImagePainter(() => ({
@@ -237,11 +236,12 @@ const mind = new Mind(
     stickers,
     timezone: () => config().timezone,
     tiebaReply: {
+      browse: (forum) =>
+        tieba.fetchForum(forum).then((threads) => ({ forum, threads: threads.slice(0, 8) })),
       reply: (forum, tid, content, pid) => tieba.reply(forum, tid, content, pid),
       read: (tid) => tieba.fetchThread(tid, 6),
       sign: (forum) => tieba.sign(forum),
       like: (tid, pid) => tieba.like(tid, pid),
-      forum: () => config().tieba.forum,
     },
   }),
   // 规则 = 生活律 + 表情目录。目录住在稳定前缀里吃供应商前缀缓存
@@ -323,22 +323,19 @@ const material = new LifeMaterial({
   sleepStart: () => config().sleepStart,
   sleepEnd: () => config().sleepEnd,
   wall,
-  // 她的小世界：贴吧开着且配了 BDUSS 才喂材料，否则世界拍降级为
-  // 「小世界没开放」——她知道生活里有这个去处，只是今天没开门。
-  // 吧帖与被回应是独立信号源，并行各抓各的、各自降级：一个挂不该让
-  // 另一个陪葬，也省一半等待。
-  worldFeed: async () => {
+  // 她的世界有人来接话（@她）：节流两小时拉一次被回应清单（App 接口
+  // 不必每拍都打），开/凭证齐才拉，失败给空数组——材料不该被它炸掉。
+  // 开关与熔断在 Tieba 内收口，这里只管节流。
+  tiebaMentions: async () => {
     const t = config().tieba;
-    if (!t.enabled || !tieba.configured) return undefined;
-    const [feed, ats] = await Promise.allSettled([tieba.fetchForum(t.forum), tieba.fetchAts()]);
-    if (feed.status === 'rejected') throw feed.reason;
-    return {
-      forum: t.forum,
-      threads: feed.value.slice(0, 8),
-      mentions: ats.status === 'fulfilled' ? ats.value : [],
-    };
+    const now = Date.now();
+    if (!t.enabled || !tieba.configured) return [];
+    if (mentionsCache && now - mentionsCache.at < 2 * 3_600_000) return mentionsCache.items;
+    const items = await tieba.fetchAts().catch(() => []);
+    mentionsCache = { at: now, items };
+    return items;
   },
-  worldReplyEnabled: () => config().tieba.replyEnabled,
+  tiebaReplyEnabled: () => config().tieba.replyEnabled,
   now: Date.now,
 });
 
@@ -414,26 +411,6 @@ function ensureRecurringJobs(): void {
       const hour = kind === 'diary' ? c.diaryHour : (c.diaryHour + 1) % 24;
       journal.schedule(peer, kind, nextLocalHour(now, hour, c.timezone));
     }
-    // 她的世界时段：贴吧开着才排（关掉后残留排期到点跑一次降级材料，
-    // 可接受；配置常改，排期逻辑保持无状态最稳）。世界拍有时效性（被
-    // 回应要趁热回）：今天过了点却没跑成（重启丢拍，或唯一一次失败）
-    // 当日补扫，各只此一次——补扫再失败顺延明天，不做烧钱循环（同 chat
-    // 重试链的哲学）。整点是人类不存在的时刻：常规排期 ±10 分钟抖动，
-    // 别让风控看到分针规律；补扫本就不在整点，不抖。
-    if (
-      c.tieba.enabled &&
-      !jobs.some((job) => job.peer === peer && job.kind === 'world') &&
-      !journal.turnRunning(peer, 'world')
-    ) {
-      const dayStart = localMidnightOf(now, c.timezone);
-      const slot = dayStart + c.tieba.hour * 3_600_000;
-      const stats = journal.turnStatsSince(peer, 'world', dayStart);
-      const overdue =
-        slot <= now && (stats.count === 0 || (stats.count === 1 && stats.last === 'failed'));
-      const due = overdue ? now + 10 * 60_000 : nextLocalHour(now, c.tieba.hour, c.timezone);
-      const jitter = overdue ? 0 : Math.round((Math.random() * 2 - 1) * 10 * 60_000);
-      journal.schedule(peer, 'world', Math.max(due + jitter, now + 60_000));
-    }
     if (
       c.heartbeat &&
       !jobs.some((job) => job.peer === peer && job.kind === 'beat') &&
@@ -488,7 +465,6 @@ const app = createServer({
   assetsRoot: join(root, 'assets', 'stickers'),
   customStickersRoot: join(dataDir, 'custom'),
   wall,
-  tieba,
 });
 
 const port = Number(process.env.ATRI_PORT || 3000);
@@ -510,6 +486,8 @@ function startBackgroundMaintenance(): void {
   }, 10 * 60_000);
   night.unref();
   evolveCloseness(journal, Date.now(), config().timezone);
+  // world 拍已退役（她的世界完全工具化）：老库里的遗留排期清一次。
+  journal.retireJobs('world');
   ensureRecurringJobs();
   const drip = setInterval(() => {
     const client = config().embedding ? embeddings : undefined;

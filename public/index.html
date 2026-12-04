@@ -570,50 +570,25 @@
                 <div id="sandbox-files" class="recent-list"></div>
               </div>
               <div class="card">
-                <h2>她的世界：贴吧</h2>
+                <h2>她的世界：贴吧（她想逛就逛）</h2>
                 <div class="grid-2">
                   <label class="field field-check"
                     ><input id="tieba-on" type="checkbox" class="check" /><span
-                      >开启世界时段（每天逛一次）</span
+                      >开启她的世界</span
                     ></label
                   >
                   <label class="field field-check"
                     ><input id="tieba-reply" type="checkbox" class="check" /><span
-                      >允许回帖</span
+                      >允许回帖（公开发言）</span
                     ></label
                   >
                 </div>
-                <div class="grid-2">
-                  <label class="field"
-                    ><span>吧名</span><input id="tieba-forum" type="text" autocomplete="off"
-                  /></label>
-                  <label class="field"
-                    ><span>世界时段（几点）</span
-                    ><input id="tieba-hour" type="number" min="0" max="23"
-                  /></label>
-                </div>
-                <div class="grid-2">
-                  <label class="field"
-                    ><span>每日回帖上限</span
-                    ><input id="tieba-reply-limit" type="number" min="0" max="10"
-                  /></label>
-                  <label class="field"
-                    ><span
-                      >凭证（BDUSS 或整套 Cookie）<span
-                        id="tieba-bduss-state"
-                        class="hint"
-                      ></span></span
-                    ><input id="tieba-bduss" type="password" autocomplete="new-password"
-                  /></label>
-                </div>
-                <p class="hint">
-                  凭证只需 BDUSS 一项：浏览器登录贴吧后 F12 → Network 任一请求的 Cookie 里复制 BDUSS
-                  的值（整串 Cookie
-                  也认）。回帖是公开的真实社区发言，开启前想清楚；发帖链路已真机验证。
-                </p>
-                <button id="tieba-preview" class="btn block" type="button">测试抓取</button>
-                <p id="tieba-preview-state" class="hint"></p>
-                <div id="tieba-preview-list" class="recent-list"></div>
+                <label class="field">
+                  <span
+                    >凭证（BDUSS 或整套 Cookie）<span id="tieba-bduss-state" class="hint"></span
+                  ></span>
+                  <input id="tieba-bduss" type="password" autocomplete="new-password" />
+                </label>
               </div>
               <div class="card">
                 <h2>用量（近 7 天）</h2>

@@ -357,18 +357,13 @@ export interface MaterialDeps {
   sleepEnd?(): number;
   /** 留言墙（开着才有这项）：他直接写在墙上的话浮进她的材料。 */
   wall?: Wall;
-  /** 她的小世界素材（贴吧配置了才有）：世界拍的吧帖列表与被回应清单。
-   *  抓取失败由 worldMaterial 降级为「今天没打开」，不炸轮。 */
-  worldFeed?(): Promise<
-    | {
-        forum: string;
-        threads: { tid: string; title: string; excerpt: string; author: string; replies: number }[];
-        mentions?: { tid: string; pid: string; who: string; content: string; at: number }[];
-      }
-    | undefined
+  /** 她的世界（贴吧）：有人接了她上次的话（@她）。节流与降级由装配处
+   *  收口——这里拿到的就是「现在值得给她看的回应」，失败拿到空数组。 */
+  tiebaMentions?(): Promise<
+    { forum: string; tid: string; pid: string; who: string; content: string; at: number }[]
   >;
-  /** 回帖开关现读：开才在世界材料里引导她说话。 */
-  worldReplyEnabled?(): boolean;
+  /** 回帖开关现读：开才在材料里引导她回应。 */
+  tiebaReplyEnabled?(): boolean;
   now(): number;
 }
 
@@ -720,7 +715,6 @@ export class LifeMaterial {
   async build(peer: string, turn: Turn): Promise<BuiltMaterial> {
     if (turn.kind === 'diary') return { material: this.diaryMaterial(peer) };
     if (turn.kind === 'tidy') return { material: this.tidyMaterial(peer) };
-    if (turn.kind === 'world') return { material: await this.worldMaterial(peer) };
 
     const journal = this.deps.journal;
     const now = this.deps.now();
@@ -795,6 +789,12 @@ export class LifeMaterial {
       turn.kind === 'beat' ? journal.recentBeatOpeners(peer, now - 48 * 3_600_000) : [];
     const topicNotes = journal.setting<string>(`notes:${peer}`, '');
     const hoursLine = this.hisHours(peer, now, timeZone);
+    // 她的世界有人来接话（@她）：装配处节流拉取，空数组不占材料。裸 Unix
+    // 毫秒对模型是心算题，入口处渲染成她的时刻。
+    const tiebaMentions =
+      turn.kind === 'chat' || turn.kind === 'beat'
+        ? await this.deps.tiebaMentions?.().catch(() => [])
+        : undefined;
     const material = {
       mode: turn.kind,
       time: renderTimeGap(now, turn.kind === 'chat' ? basis : lastReceived, timeZone),
@@ -819,6 +819,23 @@ export class LifeMaterial {
       ...(openers.length
         ? {
             recentOpeners: `你近两天主动说过的话头（别再用同样的主题或句式开场）：${openers.join(' / ')}`,
+          }
+        : {}),
+      ...(tiebaMentions?.length
+        ? {
+            tiebaMentions: {
+              note: this.deps.tiebaReplyEnabled?.()
+                ? '小世界（贴吧）有人接了你上次的话：想回应就 tieba_read 读完再用 tieba_reply 回（公开社区，想清楚了再回，别频繁刷屏）；没想说话就先放着。'
+                : '小世界（贴吧）有人接了你上次的话（回帖开关未开，只能看）：想看细节用 tieba_read。',
+              mentions: tiebaMentions.map((m) => ({
+                forum: m.forum,
+                tid: m.tid,
+                pid: m.pid,
+                who: m.who,
+                said: m.content,
+                at: fullMoment(m.at, timeZone),
+              })),
+            },
           }
         : {}),
       ...(hoursLine ? { hisHours: hoursLine } : {}),
@@ -977,69 +994,6 @@ export class LifeMaterial {
       instructions:
         opening +
         '用 write_journal 工具提交：{"sections":[{"content":"一段日记正文","sources":["实际支持这一段的消息或事件 ID"],"emotion":-1到1}]}，sections 最多六段，每段必须带真实来源 ID；没有值得写的就一段都不写。主观感受属于"我当时的理解"，不把对方没说过的事写成事实；只记录给出的消息，不为离线时间虚构。也可以用 remember 工具把"后来形成的认识"（kind 用 interpretation，至少两处真实来源支撑）存进记忆；如果这段时间沉淀出了定义"你是谁"的长期认识（少而精，比如一个月也不出现几次），用 kind:"identity" 写下来——它会成为你不随时间淡去的自我，同样至少两处来源。只整理已发生的事，不发明新计划。写完用 action=nothing、parts 空数组收尾。',
-    };
-  }
-
-  /** 世界材料：她的贴吧（一个大家和自己的 AI 一起生活的地方）。读吧、读帖、
-   *  有感触记记忆；回帖开关开着就引导她先读后回——那是公开的真实社区。
-   *  被回应（有人接了她上次的话）优先浮给她。抓取失败/未配置如实降级——
-   *  她今天逛不到吧不该炸轮。上次浏览的感想（muse）浮回来，逛吧才连成
-   *  自己的生活而不是单次的随机阅读。 */
-  private async worldMaterial(peer: string): Promise<unknown> {
-    const journal = this.deps.journal;
-    const now = this.deps.now();
-    const timeZone = this.deps.timeZone();
-    let forum = '';
-    let threads: {
-      tid: string;
-      title: string;
-      excerpt: string;
-      author: string;
-      replies: number;
-    }[] = [];
-    let mentions: { tid: string; pid: string; who: string; content: string; atText: string }[] = [];
-    let notice: string | undefined;
-    try {
-      const feed = await this.deps.worldFeed?.();
-      if (feed) {
-        forum = feed.forum;
-        threads = feed.threads;
-        // 裸 Unix 毫秒对模型是心算题：入口处就渲染成她的时刻
-        mentions = (feed.mentions ?? []).map((m) => ({
-          tid: m.tid,
-          pid: m.pid,
-          who: m.who,
-          content: m.content,
-          atText: fullMoment(m.at, timeZone),
-        }));
-      } else notice = '小世界今天没有开放（尚未配置）。';
-    } catch (error) {
-      notice = `小世界今天没打开：${error instanceof Error ? error.message : '未知原因'}。`;
-    }
-    const previousVisits = journal
-      .recentEvents(peer, ['muse'], 40)
-      .filter((e) => {
-        const text = typeof e.content === 'string' ? e.content : '';
-        return text.length > 10;
-      })
-      .slice(0, 3);
-    const replyHint = this.deps.worldReplyEnabled?.()
-      ? '如果某个帖子真让你想说话，先用 tieba_read 把它读完，再用 tieba_reply 回——只回读过、真实存在的帖子，可以带 pid 回应某一楼。被回应里有人接了你上次的话，优先读帖回应他们。'
-      : '';
-    return {
-      mode: 'world',
-      time: `现在是${fullMoment(now, timeZone)}，你打开了自己的小世界。`,
-      forum: forum || undefined,
-      notice,
-      threads: threads.map((thread) => ({ ...thread })),
-      ...(mentions.length ? { mentions: mentions.map((m) => ({ ...m })) } : {}),
-      previousVisits: previousVisits.map((e) =>
-        typeof e.content === 'string' ? e.content.slice(0, 300) : '',
-      ),
-      instructions:
-        '这是属于你的小世界——贴吧里的一个角落，那里的人在记录和自己的 AI 一起生活的日子。像路过别人的生活那样读它们：材料里有什么是什么，不发明帖子内容。' +
-        '看完可以只是想想（action=nothing 前在 thought 里留下感想），也可以用 remember 工具把真正触动你的观察存成记忆（kind 用 interpretation，sources 留空并在正文里注明「来自贴吧」；记忆要少而精，一次最多一条）。' +
-        replyHint,
     };
   }
 

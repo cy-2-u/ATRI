@@ -821,9 +821,6 @@ function fillSystemForm(config) {
   const tieba = config.tieba ?? {};
   $('tieba-on').checked = Boolean(tieba.enabled);
   $('tieba-reply').checked = Boolean(tieba.replyEnabled);
-  $('tieba-forum').value = tieba.forum ?? '';
-  $('tieba-hour').value = tieba.hour ?? 15;
-  $('tieba-reply-limit').value = tieba.replyLimit ?? 3;
   $('tieba-bduss').value = '';
   $('tieba-bduss-state').textContent = tieba.hasBduss ? '（已保存）' : '（未设置）';
   $('tieba-bduss').placeholder = tieba.hasBduss ? '留空保持已存' : '';
@@ -949,9 +946,6 @@ $('save-system').onclick = () =>
     body.tieba = {
       enabled: $('tieba-on').checked,
       replyEnabled: $('tieba-reply').checked,
-      forum: $('tieba-forum').value.trim(),
-      hour: Number($('tieba-hour').value),
-      replyLimit: Number($('tieba-reply-limit').value),
       ...($('tieba-bduss').value.trim() ? { bduss: $('tieba-bduss').value.trim() } : {}),
     };
     await api('/api/config', { method: 'PUT', body });
@@ -961,36 +955,6 @@ $('save-system').onclick = () =>
     fillSystemForm.done = false;
     await refreshSystem();
     show('系统配置已保存');
-  });
-
-// 她的世界（贴吧）测试抓取：先保存再测——抓取读的是已存的配置。
-$('tieba-preview').onclick = () =>
-  perform(async () => {
-    const box = $('tieba-preview-list');
-    box.innerHTML = '';
-    $('tieba-preview-state').textContent = '抓取中……';
-    const result = await api('/api/tieba/preview');
-    if (!result.ok) {
-      $('tieba-preview-state').textContent = `失败：${result.error}`;
-      return;
-    }
-    $('tieba-preview-state').textContent =
-      `「${result.forum}」抓到 ${result.threads.length} 条帖子${
-        result.blocked ? '（注意：当前处于风控熔断期，结果可能是缓存）' : ''
-      }`;
-    for (const thread of result.threads.slice(0, 8)) {
-      const item = document.createElement('div');
-      item.className = 'recent-item';
-      item.textContent = `${thread.title}（${thread.replies || 0} 回复）`;
-      box.appendChild(item);
-    }
-    const floorLine = result.firstFloors?.[0]?.content;
-    if (floorLine) {
-      const item = document.createElement('div');
-      item.className = 'recent-item';
-      item.textContent = `首帖预览：${floorLine.slice(0, 120)}`;
-      box.appendChild(item);
-    }
   });
 
 // ---------- 渠道体检（v5 时代的按钮回归） ----------

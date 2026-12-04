@@ -241,13 +241,7 @@ export class Mind {
     let progressive: { dropped: Set<number>; droppedCount: number; sealed: boolean } | undefined;
     let draftsLive = false; // 本轮渐进气泡已在 outbox（工具轮需回滚）
     const resetProgressive = (): void => {
-      if (
-        sink &&
-        !repaired &&
-        turn.kind !== 'diary' &&
-        turn.kind !== 'tidy' &&
-        turn.kind !== 'world'
-      )
+      if (sink && !repaired && turn.kind !== 'diary' && turn.kind !== 'tidy')
         progressive = { dropped: new Set(), droppedCount: 0, sealed: false };
       else progressive = undefined;
     };

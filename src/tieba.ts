@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { causeCode } from './net.js';
 
-/** 贴吧接入（她的世界时段素材源）。读：App 端 JSON 接口（c.tieba.baidu.com，
- *  tiebaclient 签名）；写：tiebac 网关的 protobuf 发帖（cmd=309731，BDUSS 嵌
- *  protobuf 体，请求零 Cookie 零签名，UA aiotieba/4.8.1——2026-12-04 真机
- *  实证 errno=0；表单/带 Cookie 形态全被「页面校验未通过」拦）。tbs 走网页
- *  接口且认网页 UA（App UA 实测 is_login:0）。撞墙即熔断 8 小时：逆向接口
- *  风控第一，宁可今天不逛。
+/** 贴吧接入（她的世界：她想逛就逛的工具箱，没有时段与配额——人怎么刷
+ *  贴吧她就怎么逛，频率由她自己拿捏，提示词里只留一句别频繁刷屏）。
+ *  读：App 端 JSON 接口（c.tieba.baidu.com，tiebaclient 签名）；写：tiebac
+ *  网关的 protobuf 发帖（cmd=309731，BDUSS 嵌 protobuf 体，请求零 Cookie
+ *  零签名，UA aiotieba/4.8.1——2026-12-04 真机实证 errno=0；表单/带 Cookie
+ *  形态全被「页面校验未通过」拦）。tbs 走网页接口且认网页 UA（App UA 实测
+ *  is_login:0）。撞墙即熔断 8 小时：逆向接口风控第一，宁可今天不逛。
  *
  *  HTTP 出口统一走 curl 子进程而非 fetch：jar 语义 Cookie（网关按请求形态
  *  分级，同值手写 header 实测被归入未登录通道）fetch 做不了，curl 的 TLS
@@ -46,8 +47,7 @@ export interface TiebaMention {
   at: number;
 }
 
-/** 各时段共用一份世界：几个 peer 同日各逛各的，但吧内容同源（短 TTL 缓存
- *  兜住重复抓接口）。 */
+/** 各拍共用一份世界：她每次逛吧都抓列表，短 TTL 缓存兜住短时间重复抓。 */
 const FEED_TTL_MS = 10 * 60_000;
 const APP_HOST = 'http://c.tieba.baidu.com';
 const CLIENT_VERSION = '12.59.1.0';
@@ -63,17 +63,12 @@ const WEB_UA =
 const ADD_POST_URL = 'https://tiebac.baidu.com/c/c/post/add?cmd=309731&format=protobuf';
 /** 风控熔断时长：撞墙即 8 小时不再尝试，宁可今天不逛。 */
 const BLOCK_MS = 8 * 3_600_000;
-/** 每日点赞轻闸：低调账号不批量（签到接口天然一天一次，无需闸）。 */
-const LIKE_LIMIT = 5;
 
 export interface TiebaOptions {
   /** BDUSS 或完整 Cookie 串（含 BDUSS=）。 */
   cookie: () => string;
-  forum: () => string;
+  /** 回帖总闸（公开发言的开关）：关着她只能读与轻互动。 */
   replyEnabled: () => boolean;
-  replyLimit: () => number;
-  /** 她的「今天」（本地时区日切 YYYY-MM-DD）：配额按她的日历算，不是 UTC。 */
-  day: () => string;
 }
 
 /** tiebaclient 签名：参数按 key 排序拼接，尾部加盐取 MD5（社区公开算法）。 */
@@ -289,12 +284,6 @@ const splitHttpMark = (buf: Buffer): { code: string; raw: Buffer } => {
 export class Tieba {
   private readonly options: TiebaOptions;
   private blockedUntil = 0;
-  /** 今日已发回帖数：回复上限第二道闸（第一道是设置开关）。 */
-  private repliedDay = '';
-  private repliedCount = 0;
-  /** 今日点赞数：LIKE_LIMIT 轻闸的计数。 */
-  private likedDay = '';
-  private likedCount = 0;
   private feedCache: { forum: string; at: number; threads: TiebaThread[]; fid: string } | undefined;
   private floorCache = new Map<string, { at: number; floors: TiebaFloor[] }>();
   private tbsCache: { value: string; at: number } | undefined;
@@ -352,12 +341,6 @@ export class Tieba {
 
   get blocked(): boolean {
     return Date.now() < this.blockedUntil;
-  }
-
-  get replyQuotaLeft(): number {
-    if (!this.options.replyEnabled()) return 0;
-    if (this.repliedDay !== this.options.day()) return this.options.replyLimit();
-    return Math.max(0, this.options.replyLimit() - this.repliedCount);
   }
 
   private assertAlive(httpCode: string, raw: string): void {
@@ -457,11 +440,12 @@ export class Tieba {
     });
   }
 
-  /** 回帖（tiebac protobuf 发帖）：开关与配额双闸都在这里收口。请求零
-   *  Cookie 零签名，BDUSS 嵌 protobuf 体——表单/带 Cookie 形态全被
-   *  「页面校验未通过」拦（真机实证），别改回去。带 quotePid 时回的是
-   *  某一楼（楼中楼），楼层信息从读帖缓存定位；楼层太深定位不到时降级
-   *  回主楼并在返回值里说明（fallback 非 undefined），让她如实知道。 */
+  /** 回帖（tiebac protobuf 发帖）：开关闸在这里收口（回复频率由她自己拿
+   *  捏，提示词里带一句别频繁刷屏）。请求零 Cookie 零签名，BDUSS 嵌
+   *  protobuf 体——表单/带 Cookie 形态全被「页面校验未通过」拦（真机
+   *  实证），别改回去。带 quotePid 时回的是某一楼（楼中楼），楼层信息从
+   *  读帖缓存定位；楼层太深定位不到时降级回主楼并在返回值里说明
+   *  （fallback 非 undefined），让她如实知道。 */
   async reply(
     forum: string,
     tid: string,
@@ -469,7 +453,6 @@ export class Tieba {
     quotePid?: string,
   ): Promise<{ fallback?: string }> {
     if (!this.options.replyEnabled()) throw new TypeError('贴吧回帖未开启');
-    if (this.replyQuotaLeft <= 0) throw new Error('今日回帖配额已用完');
     if (content.length > 200) throw new TypeError('回帖内容过长');
     this.assertBlocked();
     const fid = await this.forumFid(forum);
@@ -537,11 +520,6 @@ export class Tieba {
     } finally {
       await unlink(bin).catch(() => {});
     }
-    if (this.repliedDay !== this.options.day()) {
-      this.repliedDay = this.options.day();
-      this.repliedCount = 0;
-    }
-    this.repliedCount++;
     return fallback ? { fallback } : {};
   }
 
@@ -639,16 +617,8 @@ export class Tieba {
   }
 
   /** 点赞（c/c/agree/opAgree）：楼层（带 pid）或主题帖，undo 撤赞（真机
-   *  验证与反悔用）。tbs 必填——aiotieba HEAD 缺它报 300004（真机实证）。
-   *  互动轻闸：每日 LIKE_LIMIT 次，低调账号不批量。 */
+   *  验证与反悔用）。tbs 必填——aiotieba HEAD 缺它报 300004（真机实证）。 */
   async like(tid: string, pid?: string, undo = false): Promise<void> {
-    if (!undo) {
-      if (this.likedDay !== this.options.day()) {
-        this.likedDay = this.options.day();
-        this.likedCount = 0;
-      }
-      if (this.likedCount >= LIKE_LIMIT) throw new Error('今日点赞配额已用完');
-    }
     const tbs = await this.tbs();
     const params = {
       agree_type: '2',
@@ -670,7 +640,6 @@ export class Tieba {
       throw new Error(
         `点赞被拒（${data.error_code}）：${String(data.error_msg ?? '未知原因').slice(0, 80)}`,
       );
-    if (!undo) this.likedCount++;
   }
 
   /** fid 从吧列表缓存取（列表接口自带 forum.id），没有现抓一次。 */
@@ -684,7 +653,7 @@ export class Tieba {
 
   /** tbs 令牌：签到/点赞/回帖共用的登录态门票。三个坑（都真机实测过）：
    *  认网页 UA 不认 App UA；认 jar 语义的 Cookie 不认手写 header；短时间
-   *  高频查询会被降级成 is_login:0——所以缓存 10 分钟，一次世界时段的
+   *  高频查询会被降级成 is_login:0——所以缓存 10 分钟，一次逛吧的
    *  签到+点赞只查一次。 */
 
   private async tbs(): Promise<string> {

@@ -40,7 +40,9 @@ export interface Turn {
   id: string;
   peer: string;
   version: number;
-  kind: 'chat' | 'beat' | 'reminder' | 'diary' | 'tidy' | 'world';
+  /** world 已退役（2026-12-04：她的世界完全工具化，无专门出门拍）——旧库
+   *  里的遗留 world 排期启动时由 retireJobs 清掉，不再产生新 turn。 */
+  kind: 'chat' | 'beat' | 'reminder' | 'diary' | 'tidy';
 }
 
 export interface Envelope {
@@ -1250,6 +1252,12 @@ export class Journal {
         'INSERT INTO kernel_jobs(peer,kind,due_at) VALUES(?,?,?) ON CONFLICT(peer,kind) DO UPDATE SET due_at=excluded.due_at',
       ).run(peer, kind, due);
     });
+  }
+
+  /** 退役拍型的遗留排期清理：老库升级后 kernel_jobs 里可能还躺着 world
+   *  排期，不删的话 pump 会按旧时刻把它 claim 成一个幽灵拍。 */
+  retireJobs(kind: string): void {
+    this.statement('DELETE FROM kernel_jobs WHERE kind=?').run(kind);
   }
 
   jobs(): { peer: string; kind: Turn['kind']; due_at: number }[] {
