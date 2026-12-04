@@ -1,0 +1,243 @@
+import { readFileSync } from 'node:fs';
+import type { Journal } from '../storage/journal.js';
+import { dayKeyOf, minutesOfDay } from './rhythm.js';
+
+/** 她的世界（游戏式低成本模拟）：她周围的人与校园生活。三条原则——
+ *  玩家视线外的世界不渲染（她的拍就是世界的钟，step 只在 beat 拍推进，
+ *  拍间世界不存在）；NPC 零 LLM（人物与事件全从数据模板生成，她转述时
+ *  用自己的话）；世界不另立账本（当日事件只在材料与她的日记/记忆里
+ *  存续——人本来就是这样记事的：昨天的琐事记得，上月的琐事只记得
+ *  写下来的）。状态整体住一个 settings 键：按本地日切换，无过期清扫。 */
+
+export interface WorldCast {
+  name: string;
+  role: string;
+  trait: string;
+}
+export interface WorldSlot {
+  start: string;
+  end: string;
+  what: string;
+}
+export interface WorldArc {
+  id: string;
+  title: string;
+  /** 每天推进（或开线）的概率：0.2-0.4 的弧是一学期一遇的大事，
+   *  0.4-0.6 是月度节奏。别往池里放重弧（生病/事故）除非你想要。 */
+  weight: number;
+  stages: string[];
+}
+export interface WorldData {
+  cast: WorldCast[];
+  schedule: { term: string; days: WorldSlot[][] };
+  arcs: WorldArc[];
+  drips: string[];
+}
+
+/** 跨日状态：day 变了就重置当日层（事件/当日琐事数），弧层与近期琐事池
+ *  跨日延续——人不会昨天说「食堂开了新窗口」今天又说一遍。 */
+interface WorldState {
+  day: string;
+  stepped: boolean;
+  events: string[];
+  /** 近期用过的琐事（跨日防重复，封顶 Pool 6 条 FIFO）。 */
+  drips: string[];
+  dripsToday: number;
+  active: Record<string, { stage: number; since: number }>;
+  archived: Record<string, number>;
+}
+
+const ARC_COOLDOWN_MS = 7 * 86_400_000;
+const DRIPS_PER_DAY = 2;
+/** 近期琐事池的容量：池内不出重复，容量小到「上周的事可以说」。 */
+const DRIPS_POOL = 6;
+/** 周日=0，与课表数组的下标对齐。 */
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const weekdayIndex = (at: number, timeZone: string): number =>
+  WEEKDAYS.indexOf(
+    new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(new Date(at)),
+  );
+
+const minute = (wall: string): number => {
+  const [h, m] = wall.split(':').map(Number) as [number, number];
+  return h * 60 + m;
+};
+
+function parseWorld(raw: unknown, source: string): WorldData {
+  const data = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  if (!Array.isArray(data.cast) || !data.cast.length)
+    throw new TypeError(`${source}: cast 不能为空`);
+  const cast = data.cast.map((item) => {
+    const c = item as Record<string, unknown>;
+    for (const key of ['name', 'role', 'trait'])
+      if (typeof c[key] !== 'string' || !(c[key] as string).trim())
+        throw new TypeError(`${source}: cast.${key} 必须是非空字符串`);
+    return { name: c.name as string, role: c.role as string, trait: c.trait as string };
+  });
+  const schedule = data.schedule as Record<string, unknown> | undefined;
+  if (!schedule || !Array.isArray(schedule.days) || schedule.days.length !== 7)
+    throw new TypeError(`${source}: schedule.days 必须是 7 个数组（周日到周六）`);
+  const days = schedule.days.map((day, index) => {
+    if (!Array.isArray(day)) throw new TypeError(`${source}: schedule.days[${index}] 必须是数组`);
+    return day.map((slot) => {
+      const s = slot as Record<string, unknown>;
+      for (const key of ['start', 'end', 'what'])
+        if (typeof s[key] !== 'string' || !(s[key] as string).trim())
+          throw new TypeError(`${source}: 课程段 ${key} 必须是非空字符串`);
+      return { start: s.start as string, end: s.end as string, what: s.what as string };
+    });
+  });
+  const arcs = (Array.isArray(data.arcs) ? data.arcs : []).map((item) => {
+    const arc = item as Record<string, unknown>;
+    if (typeof arc.id !== 'string' || !arc.id.trim())
+      throw new TypeError(`${source}: arcs[].id 必须是非空字符串`);
+    if (typeof arc.title !== 'string' || !arc.title.trim())
+      throw new TypeError(`${source}: arcs[].title 必须是非空字符串`);
+    if (typeof arc.weight !== 'number' || arc.weight <= 0 || arc.weight >= 1)
+      throw new TypeError(`${source}: arcs[${arc.id}].weight 必须在 0-1 之间（不含端点）`);
+    if (!Array.isArray(arc.stages) || arc.stages.length < 2)
+      throw new TypeError(`${source}: arcs[${arc.id}].stages 至少两个阶段`);
+    for (const stage of arc.stages)
+      if (typeof stage !== 'string' || !stage.trim())
+        throw new TypeError(`${source}: arcs[${arc.id}] 阶段文本必须非空`);
+    return {
+      id: arc.id as string,
+      title: arc.title as string,
+      weight: arc.weight,
+      stages: arc.stages as string[],
+    };
+  });
+  const drips = (Array.isArray(data.drips) ? data.drips : []).filter(
+    (drip): drip is string => typeof drip === 'string' && drip.trim().length > 0,
+  );
+  return { cast, schedule: { term: String(schedule.term ?? ''), days }, arcs, drips };
+}
+
+export class WorldSim {
+  private readonly data: WorldData;
+  constructor(
+    dataPath: string,
+    private readonly journal: Journal,
+    private readonly random: () => number = Math.random,
+  ) {
+    let raw: string;
+    try {
+      raw = readFileSync(dataPath, 'utf8');
+    } catch {
+      throw new TypeError(`她的世界数据读不到：${dataPath}`);
+    }
+    try {
+      this.data = parseWorld(JSON.parse(raw), dataPath);
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new TypeError(`${dataPath}: JSON 语法错误`);
+      throw error;
+    }
+  }
+
+  private load(now: number, timeZone: string): WorldState {
+    const day = dayKeyOf(now, timeZone);
+    const state = this.journal.setting<WorldState | undefined>('world:state', undefined);
+    if (state?.day === day) return state;
+    return {
+      day,
+      stepped: false,
+      events: [],
+      drips: state?.drips ?? [],
+      dripsToday: 0,
+      // 弧层跨日延续：active 与 archived 原样带过来
+      active: state?.active ?? {},
+      archived: state?.archived ?? {},
+    };
+  }
+
+  /** 世界的钟：只在 beat 拍推进（她的拍就是世界的钟）。剧情线开线/推进/
+   *  退场每天最多走一步（幂等），琐事一天最多两条。 */
+  step(now: number, timeZone: string): void {
+    const state = this.load(now, timeZone);
+    if (state.stepped) return;
+    for (const arc of this.data.arcs) {
+      const running = state.active[arc.id];
+      if (running) {
+        const days = Math.floor((now - running.since) / 86_400_000);
+        if (running.stage >= arc.stages.length - 1) {
+          // 收尾阶段满两天后自然退场：结局已在 events 里出现过，退场即忘。
+          if (days >= 2 && this.random() < 0.5) {
+            delete state.active[arc.id];
+            state.archived[arc.id] = now;
+          }
+        } else if (days >= 1 && this.random() < arc.weight) {
+          running.stage += 1;
+          running.since = now;
+          state.events.push(arc.stages[running.stage]!);
+        }
+      } else if (now - (state.archived[arc.id] ?? -Infinity) > ARC_COOLDOWN_MS) {
+        // 开线比推进难：概率减半。剧情线不是每天都能冒出来的。
+        if (this.random() < arc.weight * 0.5) {
+          state.active[arc.id] = { stage: 0, since: now };
+          state.events.push(arc.stages[0]!);
+        }
+      }
+    }
+    while (state.dripsToday < DRIPS_PER_DAY && this.random() < 0.5) {
+      const fresh = this.data.drips.filter((drip) => !state.drips.includes(drip));
+      if (!fresh.length) break;
+      const drip = fresh[Math.floor(this.random() * fresh.length)]!;
+      state.drips.push(drip);
+      if (state.drips.length > DRIPS_POOL) state.drips.shift();
+      state.dripsToday++;
+      state.events.push(drip);
+    }
+    this.journal.setSetting('world:state', { ...state, stepped: true });
+  }
+
+  /** 课表此刻：一句资料。周末/空档/下课都有真实说法。 */
+  private scheduleNow(now: number, timeZone: string): string {
+    const weekday = weekdayIndex(now, timeZone);
+    const slots = this.data.schedule.days[weekday] ?? [];
+    const at = minutesOfDay(now, timeZone);
+    const current = slots.find((slot) => at >= minute(slot.start) && at < minute(slot.end));
+    if (current) return `此刻在${current.what}（${current.start}-${current.end}）`;
+    const next = slots.find((slot) => at < minute(slot.start));
+    if (next) return `此刻没课，下一节是${next.what}（${next.start} 开始）`;
+    return weekday === 0 || weekday === 6 ? '周末没课' : '今天的课都上完了';
+  }
+
+  /** 世界材料块：chat/beat 都注入（被问「今天怎么样」时她永远有真事可说），
+   *  diary 注入当日事件清单（她夜里写日记的素材）。 */
+  block(
+    now: number,
+    timeZone: string,
+  ): {
+    note: string;
+    cast: { name: string; role: string; trait: string }[];
+    schedule: string;
+    today: string[];
+    arcs: { title: string; stage: string; days: number }[];
+  } {
+    const state = this.load(now, timeZone);
+    const arcs = Object.entries(state.active)
+      .map(([id, running]) => {
+        const arc = this.data.arcs.find((item) => item.id === id);
+        if (!arc) return undefined;
+        const days = Math.floor((now - running.since) / 86_400_000) + 1;
+        return {
+          title: arc.title,
+          stage: arc.stages[running.stage]!,
+          days,
+        };
+      })
+      .filter((arc): arc is { title: string; stage: string; days: number } => arc !== undefined);
+    return {
+      note: '这是你的生活（宿舍、课表、身边的人）：资料不是台词，想起来就自然说，被问起「今天过得怎么样」时有真事可说；不必每拍汇报，也不是每件事都要告诉他。',
+      cast: this.data.cast,
+      schedule: this.scheduleNow(now, timeZone),
+      today: state.events.slice(),
+      arcs,
+    };
+  }
+
+  /** 夜里日记的素材：当天发生的世界事件（她睡着前的日子）。 */
+  todayEvents(now: number, timeZone: string): string[] {
+    return this.load(now, timeZone).events.slice();
+  }
+}

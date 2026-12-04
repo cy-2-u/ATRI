@@ -32,6 +32,7 @@ import { ImagePainter } from './image.js';
 import { createServer } from './server.js';
 import { Wall } from './wall.js';
 import { WebDavBackup } from './backup.js';
+import { WorldSim } from './domain/world.js';
 
 /** 装配层：把内核、身体、感官与管理面接成一个可运行的进程。
  *  她的一切都在这里获得宿主：数据库、人格、心跳、夜与手眼。 */
@@ -82,6 +83,8 @@ const sandbox = new Sandbox(sandboxDir, {
   dockerWorks: () => process.env.ATRI_SANDBOX_WORKS || undefined,
 });
 const web = new TavilyWeb(() => config().webSearchKey);
+// 她的世界：数据文件在才启用（缺失/坏形状直接炸启动——她的生活不该静默变空）。
+const world = new WorldSim(join(root, 'shared', 'world', 'world.json'), journal);
 // 她的世界（贴吧）：配置现读——管理页贴 BDUSS 后她随时就能逛，无时段
 // 与配额，频率由她自己拿捏。
 const tieba = new Tieba({
@@ -321,6 +324,7 @@ const material = new LifeMaterial({
   sleepStart: () => config().sleepStart,
   sleepEnd: () => config().sleepEnd,
   wall,
+  world,
   now: Date.now,
 });
 

@@ -30,6 +30,7 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/package.json ./package.json
 COPY shared/prompts ./shared/prompts
+COPY shared/world ./shared/world
 COPY assets ./assets
 COPY public ./public
 COPY LICENSE THIRD_PARTY_NOTICES.md ./

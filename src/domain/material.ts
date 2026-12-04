@@ -14,6 +14,7 @@ import {
 import type { EmbeddingClient } from './embeddings.js';
 import type { Stickers } from '../stickers.js';
 import type { Wall } from '../wall.js';
+import type { WorldSim } from './world.js';
 
 /** 生活材料：她每一拍/每一轮真实看到的东西。全部由数据渲染——材料是
  *  "资料"而非指令，说不说、说什么，永远由模型在这些资料上自己决定。 */
@@ -357,6 +358,10 @@ export interface MaterialDeps {
   sleepEnd?(): number;
   /** 留言墙（开着才有这项）：他直接写在墙上的话浮进她的材料。 */
   wall?: Wall;
+  /** 她的世界（数据文件存在才有）：宿舍、课表、身边的人——她想起来了
+   *  就自己说，被问「今天过得怎么样」时有真事可说。世界的钟在 beat 拍
+   *  推进（装配层判定），这里只读现成状态。 */
+  world?: WorldSim;
   now(): number;
 }
 
@@ -782,6 +787,9 @@ export class LifeMaterial {
       turn.kind === 'beat' ? journal.recentBeatOpeners(peer, now - 48 * 3_600_000) : [];
     const topicNotes = journal.setting<string>(`notes:${peer}`, '');
     const hoursLine = this.hisHours(peer, now, timeZone);
+    // 世界的钟在 beat 拍推进：拍间世界不存在，她的注意力到了世界才走。
+    // chat/beat 都注入现成状态——被问「今天过得怎么样」时她有真事可说。
+    if (turn.kind === 'beat' && this.deps.world) this.deps.world.step(now, timeZone);
     const material = {
       mode: turn.kind,
       time: renderTimeGap(now, turn.kind === 'chat' ? basis : lastReceived, timeZone),
@@ -872,6 +880,7 @@ export class LifeMaterial {
           ...(wallSeen ? { wallSeen } : {}),
         };
       })(),
+      ...(this.deps.world ? { world: this.deps.world.block(now, timeZone) } : {}),
       waitingDrafts: journal.pending(peer),
     };
     return { material };
@@ -950,9 +959,13 @@ export class LifeMaterial {
     const opening = dreaming
       ? '这是你睡着后的梦：以第一人称回看上面的真实对话，为这一天写日记——日记是你醒来后记得的那部分梦，白天的事在梦里被重新看见、被赋予真实的心情。'
       : '以第一人称回看上面的真实对话，为这一天写日记。';
+    const worldToday = this.deps.world?.todayEvents(now, timeZone) ?? [];
     return {
       mode: 'diary',
       time,
+      // 今天她的世界发生过什么（宿舍/课表/身边的人）：日记是她的，素材给足，
+      // 写不写、写多少由她。
+      ...(worldToday.length ? { worldToday } : {}),
       day: day.map((e) => ({
         id: e.id,
         kind: e.kind,
