@@ -7,12 +7,21 @@ import { dayKeyOf, minutesOfDay } from './rhythm.js';
  *  拍间世界不存在）；NPC 零 LLM（人物与事件全从数据模板生成，她转述时
  *  用自己的话）；世界不另立账本（当日事件只在材料与她的日记/记忆里
  *  存续——人本来就是这样记事的：昨天的琐事记得，上月的琐事只记得
- *  写下来的）。状态整体住一个 settings 键：按本地日切换，无过期清扫。 */
+ *  写下来的）。
+ *
+ *  世界的钟不是轮回：terms 是一根真实日历轴（教学周→考试周→假期→
+ *  下学期新课表，Persona/Stardew 的共识——学期与场景查表切换，而不是
+ *  每周重复同一张脸）。scene 决定谁在场：campus 见室友与同学，home
+ *  见爸妈；campus 的弧与琐事在假期静默（空调之争没人吵），home 的弧
+ *  假期照常推进（妈妈学网购）。超出所填范围的日期 clamp 到最后一个
+ *  学期继续过——记得按时往 world.json 里补新学期。 */
 
+export type Scene = 'campus' | 'home';
 export interface WorldCast {
   name: string;
   role: string;
   trait: string;
+  where: Scene;
 }
 export interface WorldSlot {
   start: string;
@@ -26,12 +35,23 @@ export interface WorldArc {
    *  0.4-0.6 是月度节奏。别往池里放重弧（生病/事故）除非你想要。 */
   weight: number;
   stages: string[];
+  where: Scene;
+}
+/** 一段日历：教学周/考试周（campus，days 可全空）或假期（home，note 必填）。 */
+export interface WorldTerm {
+  name: string;
+  scene: Scene;
+  /** 'YYYY-MM-DD'，她的本地日期，闭区间，相邻段必须首尾相接不重叠。 */
+  start: string;
+  end: string;
+  days?: WorldSlot[][];
+  note?: string;
 }
 export interface WorldData {
   cast: WorldCast[];
-  schedule: { term: string; days: WorldSlot[][] };
+  terms: WorldTerm[];
   arcs: WorldArc[];
-  drips: string[];
+  drips: { text: string; where: Scene }[];
 }
 
 /** 跨日状态：day 变了就重置当日层（事件/当日琐事数），弧层与近期琐事池
@@ -59,6 +79,8 @@ const ARC_COOLDOWN_MS = 7 * 86_400_000;
 const DRIPS_PER_DAY = 2;
 /** 近期琐事池的容量：池内不出重复，容量小到「上周的事可以说」。 */
 const DRIPS_POOL = 6;
+const DAY_MS = 86_400_000;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** 周日=0，与课表数组的下标对齐。 */
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const weekdayIndex = (at: number, timeZone: string): number =>
@@ -71,6 +93,23 @@ const minute = (wall: string): number => {
   return h * 60 + m;
 };
 
+const sceneOf = (value: unknown, source: string, label: string): Scene => {
+  if (value !== 'campus' && value !== 'home')
+    throw new TypeError(`${source}: ${label} 必须是 campus 或 home`);
+  return value;
+};
+
+const parseSlots = (day: unknown, source: string, label: string): WorldSlot[] => {
+  if (!Array.isArray(day)) throw new TypeError(`${source}: ${label} 必须是数组`);
+  return day.map((slot, index) => {
+    const s = slot as Record<string, unknown>;
+    for (const key of ['start', 'end', 'what'])
+      if (typeof s[key] !== 'string' || !(s[key] as string).trim())
+        throw new TypeError(`${source}: ${label}[${index}].${key} 必须是非空字符串`);
+    return { start: s.start as string, end: s.end as string, what: s.what as string };
+  });
+};
+
 function parseWorld(raw: unknown, source: string): WorldData {
   const data = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   if (!Array.isArray(data.cast) || !data.cast.length)
@@ -80,21 +119,50 @@ function parseWorld(raw: unknown, source: string): WorldData {
     for (const key of ['name', 'role', 'trait'])
       if (typeof c[key] !== 'string' || !(c[key] as string).trim())
         throw new TypeError(`${source}: cast.${key} 必须是非空字符串`);
-    return { name: c.name as string, role: c.role as string, trait: c.trait as string };
+    return {
+      name: c.name as string,
+      role: c.role as string,
+      trait: c.trait as string,
+      where: sceneOf(c.where, source, `cast.${c.name}.where`),
+    };
   });
-  const schedule = data.schedule as Record<string, unknown> | undefined;
-  if (!schedule || !Array.isArray(schedule.days) || schedule.days.length !== 7)
-    throw new TypeError(`${source}: schedule.days 必须是 7 个数组（周日到周六）`);
-  const days = schedule.days.map((day, index) => {
-    if (!Array.isArray(day)) throw new TypeError(`${source}: schedule.days[${index}] 必须是数组`);
-    return day.map((slot) => {
-      const s = slot as Record<string, unknown>;
-      for (const key of ['start', 'end', 'what'])
-        if (typeof s[key] !== 'string' || !(s[key] as string).trim())
-          throw new TypeError(`${source}: 课程段 ${key} 必须是非空字符串`);
-      return { start: s.start as string, end: s.end as string, what: s.what as string };
-    });
+  // terms：一根真实的日历轴。逐段校验形状，再校验区间递增不重叠。
+  const rawTerms = Array.isArray(data.terms) ? data.terms : [];
+  if (!rawTerms.length) throw new TypeError(`${source}: terms 不能为空`);
+  const terms = rawTerms.map((item): WorldTerm => {
+    const t = item as Record<string, unknown>;
+    if (typeof t.name !== 'string' || !t.name.trim())
+      throw new TypeError(`${source}: terms[].name 必须是非空字符串`);
+    const scene = sceneOf(t.scene, source, 'terms[].scene');
+    const start = t.start as string;
+    const end = t.end as string;
+    for (const key of ['start', 'end']) {
+      if (typeof t[key] !== 'string' || !DATE_RE.test(t[key] as string))
+        throw new TypeError(`${source}: terms[].${key} 必须是 YYYY-MM-DD`);
+    }
+    if (start >= end) throw new TypeError(`${source}: terms[${t.name}] 的 start 必须早于 end`);
+    if (scene === 'campus' && t.days !== undefined) {
+      const raw = t.days as unknown[];
+      if (raw.length !== 7)
+        throw new TypeError(`${source}: terms[${t.name}].days 必须是 7 个数组（周日到周六）`);
+      return {
+        name: t.name as string,
+        scene,
+        start,
+        end,
+        days: raw.map((day, i) => parseSlots(day, source, `terms[${t.name}].days[${i}]`)),
+        // 考试周=全空课表+note：note 在这里同样要带走，空表的日子全靠它说话。
+        note: typeof t.note === 'string' && t.note.trim() ? t.note : undefined,
+      };
+    }
+    if (scene === 'campus') return { name: t.name as string, scene, start, end };
+    if (typeof t.note !== 'string' || !t.note.trim())
+      throw new TypeError(`${source}: 假期 terms[${t.name}] 必须有 note（她的假期在过什么）`);
+    return { name: t.name as string, scene, start, end, note: t.note };
   });
+  for (let i = 1; i < terms.length; i++)
+    if (terms[i]!.start <= terms[i - 1]!.end)
+      throw new TypeError(`${source}: terms[${terms[i]!.name}] 与前一段区间重叠`);
   const arcs = (Array.isArray(data.arcs) ? data.arcs : []).map((item) => {
     const arc = item as Record<string, unknown>;
     if (typeof arc.id !== 'string' || !arc.id.trim())
@@ -113,12 +181,19 @@ function parseWorld(raw: unknown, source: string): WorldData {
       title: arc.title as string,
       weight: arc.weight,
       stages: arc.stages as string[],
+      where: sceneOf(arc.where, source, `arcs.${arc.id}.where`),
     };
   });
-  const drips = (Array.isArray(data.drips) ? data.drips : []).filter(
-    (drip): drip is string => typeof drip === 'string' && drip.trim().length > 0,
-  );
-  return { cast, schedule: { term: String(schedule.term ?? ''), days }, arcs, drips };
+  const drips = (Array.isArray(data.drips) ? data.drips : []).map((item, index) => {
+    const drip = item as Record<string, unknown>;
+    if (typeof drip.text !== 'string' || !drip.text.trim())
+      throw new TypeError(`${source}: drips[${index}].text 必须是非空字符串`);
+    return {
+      text: drip.text as string,
+      where: sceneOf(drip.where, source, `drips[${index}].where`),
+    };
+  });
+  return { cast, terms, arcs, drips };
 }
 
 export class WorldSim {
@@ -159,15 +234,31 @@ export class WorldSim {
     };
   }
 
+  /** 日历轴此刻落在哪一段：闭区间字符串比较（YYYY-MM-DD 字典序=时间序）。
+   *  超出所填范围 clamp 到最后一段——世界继续走，别让她失踪。 */
+  private termOf(now: number, timeZone: string): WorldTerm {
+    const day = dayKeyOf(now, timeZone);
+    const hit = this.data.terms.find((term) => day >= term.start && day <= term.end);
+    return hit ?? this.data.terms[this.data.terms.length - 1]!;
+  }
+
+  /** 进入这段日历的第几天（她的本地日期，start 当天 = 第 1 天）。 */
+  private elapsedDays(term: WorldTerm, now: number): number {
+    return Math.floor((now - Date.parse(`${term.start}T00:00:00Z`)) / DAY_MS) + 1;
+  }
+
   /** 世界的钟：只在 beat 拍推进（她的拍就是世界的钟）。剧情线开线/推进/
-   *  退场每天最多走一步（幂等），琐事一天最多两条。 */
+   *  退场每天最多走一步（幂等），琐事一天最多两条。场景外的剧情静默：
+   *  假期里宿舍的空调之争没人吵，campus 弧不推进不退场；家里的弧照常走。 */
   step(now: number, timeZone: string): void {
     const state = this.load(now, timeZone);
     if (state.stepped) return;
+    const term = this.termOf(now, timeZone);
     for (const arc of this.data.arcs) {
+      if (arc.where !== term.scene) continue;
       const running = state.active[arc.id];
       if (running) {
-        const days = Math.floor((now - running.since) / 86_400_000);
+        const days = Math.floor((now - running.since) / DAY_MS);
         if (running.stage >= arc.stages.length - 1) {
           // 收尾阶段满两天后自然退场：结局已在 events 里出现过，退场即忘。
           if (days >= 2 && this.random() < 0.5) {
@@ -187,8 +278,11 @@ export class WorldSim {
         }
       }
     }
+    const pool = this.data.drips
+      .filter((drip) => drip.where === term.scene)
+      .map((drip) => drip.text);
     while (state.dripsToday < DRIPS_PER_DAY && this.random() < 0.5) {
-      const fresh = this.data.drips.filter((drip) => !state.drips.includes(drip));
+      const fresh = pool.filter((drip) => !state.drips.includes(drip));
       if (!fresh.length) break;
       const drip = fresh[Math.floor(this.random() * fresh.length)]!;
       state.drips.push(drip);
@@ -199,10 +293,12 @@ export class WorldSim {
     this.journal.setSetting('world:state', { ...state, stepped: true });
   }
 
-  /** 课表此刻：一句资料。周末/空档/下课都有真实说法。 */
-  private scheduleNow(now: number, timeZone: string): string {
+  /** 课表此刻：一句资料。假期说假期，考试周说考试周，教学周四态。 */
+  private scheduleNow(now: number, timeZone: string, term: WorldTerm): string {
+    if (term.scene === 'home') return term.note ?? '放假在家';
     const weekday = weekdayIndex(now, timeZone);
-    const slots = this.data.schedule.days[weekday] ?? [];
+    const slots = term.days?.[weekday] ?? [];
+    if (!slots.length && term.note) return term.note;
     const at = minutesOfDay(now, timeZone);
     const current = slots.find((slot) => at >= minute(slot.start) && at < minute(slot.end));
     if (current) return `此刻在${current.what}（${current.start}-${current.end}）`;
@@ -212,7 +308,8 @@ export class WorldSim {
   }
 
   /** 世界材料块：chat/beat 都注入（被问「今天怎么样」时她永远有真事可说），
-   *  diary 注入当日事件清单（她夜里写日记的素材）。 */
+   *  diary 注入当日事件清单（她夜里写日记的素材）。学期与在场的人随
+   *  日历走：note 告诉她现在是第几周/放假第几天、谁在身边。 */
   block(
     now: number,
     timeZone: string,
@@ -224,11 +321,21 @@ export class WorldSim {
     arcs: { title: string; stage: string; days: number }[];
   } {
     const state = this.load(now, timeZone);
+    const term = this.termOf(now, timeZone);
+    const elapsed = this.elapsedDays(term, now);
+    const teaching = term.days?.some((day) => day.length);
+    const when =
+      term.scene === 'home'
+        ? `${term.name}（放假第${elapsed}天）`
+        : teaching
+          ? `${term.name}第${Math.floor((elapsed - 1) / 7) + 1}周`
+          : term.name;
+    const life = term.scene === 'home' ? '家、家里人、假期的事' : '宿舍、课表、身边的人';
     const arcs = Object.entries(state.active)
       .map(([id, running]) => {
         const arc = this.data.arcs.find((item) => item.id === id);
-        if (!arc) return undefined;
-        const days = Math.floor((now - running.since) / 86_400_000) + 1;
+        if (!arc || arc.where !== term.scene) return undefined;
+        const days = Math.floor((now - running.since) / DAY_MS) + 1;
         return {
           title: arc.title,
           stage: arc.stages[running.stage]!,
@@ -237,9 +344,9 @@ export class WorldSim {
       })
       .filter((arc): arc is { title: string; stage: string; days: number } => arc !== undefined);
     return {
-      note: '这是你的生活（宿舍、课表、身边的人）：资料不是台词，想起来就自然说，被问起「今天过得怎么样」时有真事可说；不必每拍汇报，也不是每件事都要告诉他。',
-      cast: this.data.cast,
-      schedule: this.scheduleNow(now, timeZone),
+      note: `现在是${when}${term.note ? `：${term.note}。` : '。'}这是你的生活（${life}）：资料不是台词，想起来就自然说，被问起「今天过得怎么样」时有真事可说；不必每拍汇报，也不是每件事都要告诉他。`,
+      cast: this.data.cast.filter((person) => person.where === term.scene),
+      schedule: this.scheduleNow(now, timeZone, term),
       today: state.events.map((event) => event.text),
       arcs,
     };
