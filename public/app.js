@@ -320,10 +320,11 @@ async function refreshStatus() {
 }
 
 /** 已读指纹读取：损坏/不支持（隐身模式配额）时退化为全未读，红点多亮
- *  一次无害，轮询不能因此挂掉。 */
+ *  一次无害，轮询不能因此挂掉。localStorage 跨会话：上次看过的告警
+ *  重开页面不再报警，新告警才亮。 */
 function issuesSeen() {
   try {
-    const raw = JSON.parse(sessionStorage.getItem('issuesSeen') ?? '[]');
+    const raw = JSON.parse(localStorage.getItem('issuesSeen') ?? '[]');
     return Array.isArray(raw) ? raw.filter((item) => typeof item === 'string') : [];
   } catch {
     return [];
@@ -337,7 +338,7 @@ function drawerIssuesOpen() {
 function markIssuesSeen() {
   if (!lastIssues.length) return;
   try {
-    sessionStorage.setItem(
+    localStorage.setItem(
       'issuesSeen',
       JSON.stringify(lastIssues.map((env) => `${env.id}:${env.status}`)),
     );
