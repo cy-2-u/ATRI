@@ -34,12 +34,25 @@ export interface WebDavConfig {
   password: string;
 }
 
+/** 她的小世界：贴吧接入。BDUSS 是登录态凭证（脱敏存储），forum 是逛的吧，
+ *  hour 是每天的世界时段（她的下午闲逛点）。回帖默认关——那是公开的
+ *  真实社区，开启即授权她以账号身份发言，配额兜住手速。 */
+export interface TiebaConfig {
+  bduss: string;
+  forum: string;
+  enabled: boolean;
+  replyEnabled: boolean;
+  replyLimit: number;
+  hour: number;
+}
+
 export interface Config {
   primary: Endpoint;
   fallback?: Endpoint;
   embedding?: EmbeddingConfig;
   image?: ImageConfig;
   webdav?: WebDavConfig;
+  tieba: TiebaConfig;
   heartbeat: boolean;
   /** 黏人度种子：只在第一次启动时种进她的自我，此后由相处演化（relation.ts）。 */
   closeness: number;
@@ -89,7 +102,7 @@ function endpoint(value: unknown, previous: Endpoint): Endpoint {
   for (const key of Object.keys(patch))
     if (!allowed.has(key)) throw new TypeError(`未知渠道配置项：${key}`);
   const merged = { ...previous, ...patch };
-  if (!['openai', 'anthropic', 'gemini'].includes(String(merged.format)))
+  if (!['openai', 'responses', 'anthropic', 'gemini'].includes(String(merged.format)))
     throw new TypeError('模型协议无效');
   // 地址留空保持旧值（与密钥同一语义）；首次连旧值都没有才报人话，
   // 不让用户对着裸 Invalid URL 猜。
@@ -299,6 +312,31 @@ function webdavConfig(
   };
 }
 
+function tiebaConfig(value: unknown, previous: TiebaConfig): TiebaConfig {
+  const patch = record(value);
+  const allowed = new Set(['bduss', 'forum', 'enabled', 'replyEnabled', 'replyLimit', 'hour']);
+  for (const key of Object.keys(patch))
+    if (!allowed.has(key)) throw new TypeError(`未知贴吧配置项：${key}`);
+  const merged = { ...previous, ...patch };
+  // BDUSS 留空保持旧值（与模型密钥同一语义）；真实凭证不回显前端。
+  const bduss =
+    typeof patch.bduss === 'string' && patch.bduss.trim() ? patch.bduss.trim() : previous.bduss;
+  const forum = String(merged.forum ?? '').trim();
+  if (forum.length > 40) throw new TypeError('吧名过长');
+  const enabled = boolean(merged.enabled, 'tieba.enabled');
+  // 开着世界时段却没吧名，配置自相矛盾——运行时才降级 notice 太晚。
+  if (enabled && !forum) throw new TypeError('开启世界时段需要先填写吧名');
+  const replyEnabled = boolean(merged.replyEnabled, 'tieba.replyEnabled');
+  return {
+    bduss,
+    forum,
+    enabled,
+    replyEnabled,
+    replyLimit: integer(merged.replyLimit, 'tieba.replyLimit', 0, 10),
+    hour: integer(merged.hour, 'tieba.hour', 0, 23),
+  };
+}
+
 export class Settings {
   private value: Config;
 
@@ -379,6 +417,14 @@ export class Settings {
         memoryLimitMb: env.SANDBOX_MEMORY_MB ? Number(env.SANDBOX_MEMORY_MB) || 2048 : 2048,
         timeoutMs: 600_000,
       },
+      tieba: {
+        bduss: env.TIEBA_BDUSS || '',
+        forum: env.TIEBA_FORUM || '大肥鱼',
+        enabled: false,
+        replyEnabled: false,
+        replyLimit: 3,
+        hour: 15,
+      },
     };
     this.value = base;
     const saved = journal.setting<Record<string, unknown> | undefined>('config', undefined);
@@ -405,6 +451,7 @@ export class Settings {
       'persona',
       'webSearchKey',
       'sandbox',
+      'tieba',
     ]);
     for (const key of Object.keys(patch))
       if (!allowed.has(key)) throw new TypeError(`未知配置项：${key}`);
@@ -432,6 +479,8 @@ export class Settings {
       patch.sandbox === undefined
         ? previous.sandbox
         : sandboxConfig(patch.sandbox, previous.sandbox);
+    const tieba =
+      patch.tieba === undefined ? previous.tieba : tiebaConfig(patch.tieba, previous.tieba);
     const timezone = typeof patch.timezone === 'string' ? patch.timezone : previous.timezone;
     try {
       new Intl.DateTimeFormat('en', { timeZone: timezone }).format();
@@ -468,6 +517,7 @@ export class Settings {
       persona: persona.trim(),
       webSearchKey,
       sandbox,
+      tieba,
     };
   }
 
@@ -486,10 +536,18 @@ export class Settings {
       const { apiKey, ...safe } = value;
       return { ...safe, hasApiKey: Boolean(apiKey) };
     };
-    const { webSearchKey, embedding, image, webdav, ...rest } = this.get();
+    const { webSearchKey, embedding, image, webdav, tieba, ...rest } = this.get();
     return {
       ...rest,
       hasWebSearchKey: Boolean(webSearchKey),
+      tieba: {
+        forum: tieba.forum,
+        enabled: tieba.enabled,
+        replyEnabled: tieba.replyEnabled,
+        replyLimit: tieba.replyLimit,
+        hour: tieba.hour,
+        hasBduss: Boolean(tieba.bduss),
+      },
       embedding: embedding
         ? {
             baseUrl: embedding.baseUrl,

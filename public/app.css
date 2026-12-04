@@ -455,15 +455,6 @@ a.nav-item {
   font-size: 17px;
 }
 
-/* h3 was 14px + --text-dim while the body it introduces is 15px — subheadings
-   rendered smaller and fainter than their own content, so the drawer's three
-   sections read as footnotes. */
-.card h3 {
-  margin: 0 0 10px;
-  font-size: 15px;
-  color: var(--text);
-}
-
 .stack-tight {
   display: grid;
   gap: 12px;
@@ -827,10 +818,6 @@ input.check,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.dropdown-toggle.placeholder {
-  color: var(--text-faint);
 }
 
 .dropdown-caret {
@@ -1529,7 +1516,6 @@ input.check,
   .field textarea,
   .field-with-action > .btn,
   .dropdown-host .dropdown-toggle,
-  .model-filter,
   #model-filter {
     font-size: 16px;
   }

@@ -11,6 +11,7 @@ import { Runtime } from './runtime/runtime.js';
 import { WechatBridge } from './wechat/bridge.js';
 import { Stickers } from './stickers.js';
 import { Sandbox } from './sandbox.js';
+import { Tieba } from './tieba.js';
 import type { Wall } from './wall.js';
 import type { WebDavBackup } from './backup.js';
 
@@ -50,6 +51,8 @@ export interface ServerOptions {
   customStickersRoot: string;
   /** 留言墙（免登录公开页 /wall）：她 publish、他直接写。 */
   wall?: Wall;
+  /** 她的小世界（贴吧）：测试抓取与状态预览。 */
+  tieba?: Tieba;
   /** WebDAV 每日备份：管理页透出状态与"立即备份"。 */
   backup?: WebDavBackup;
   secureCookie?: boolean;
@@ -317,6 +320,18 @@ ${
   };
   app.post('/api/test-llm', async (request) => options.channelProbe(probeChannel(request.body)));
   app.post('/api/test-embedding', async () => options.embeddingProbe());
+  // 她的小世界（贴吧）测试抓取：BDUSS/吧名存好后点一下即可校准——逆向
+  // 接口随百度改版漂移，预览就是第一现场。失败随结果返回，不走兜底。
+  app.get('/api/tieba/preview', async () => {
+    const tieba = options.tieba;
+    if (!tieba) throw new TypeError('贴吧未接入');
+    if (!tieba.configured) return { ok: false, error: '请先贴入 BDUSS 并保存' };
+    const forum = options.settings.get().tieba.forum;
+    if (!forum) return { ok: false, error: '请先填写吧名' };
+    const threads = await tieba.fetchForum(forum);
+    const first = threads[0] ? await tieba.fetchThread(threads[0].tid, 3).catch(() => []) : [];
+    return { ok: true, forum, blocked: tieba.blocked, threads, firstFloors: first };
+  });
 
   // WebDAV 备份：状态给管理页，"立即备份"绕过每日闸门当场跑一轮。
   // 失败随 200 返回 {ok:false,error}——真实诊断就是产出，不走 500 兜底。
@@ -344,7 +359,9 @@ ${
     const endpoint = options.settings.get();
     const target = channel === 'fallback' ? endpoint.fallback : endpoint.primary;
     if (!target) throw new TypeError('请先启用并保存备用渠道');
-    if (target.format !== 'openai') throw new TypeError('模型列表拉取仅支持 OpenAI 兼容接口');
+    // /v1/models 是 OpenAI 系通用端点，openai 与 responses 同源。
+    if (target.format !== 'openai' && target.format !== 'responses')
+      throw new TypeError('模型列表拉取仅支持 OpenAI 兼容接口');
     if (!target.apiKey) throw new TypeError('请先保存模型密钥');
     const base = target.baseUrl.replace(/\/+$/, '');
     const url = /\/v\d+$/.test(base) ? `${base}/models` : `${base}/v1/models`;

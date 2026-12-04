@@ -176,6 +176,13 @@ test('TOOL_SETS 全集不变量：每个注册工具必须至少进一个白名�
         image: {} as unknown as ImagePainter,
         wall: new Wall(journal.db, root),
         stickers: { list: () => [] } as unknown as Stickers,
+        tiebaReply: {
+          reply: async () => ({}),
+          read: async () => [],
+          sign: async () => ({ count: 8 }),
+          like: async () => {},
+          forum: () => '大肥鱼',
+        },
       }).map((t) => t.definition.name),
     );
     const whitelisted = new Set<string>(Object.values(TOOL_SETS).flat());

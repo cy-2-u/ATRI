@@ -28,6 +28,29 @@ test('备用渠道密钥独立，公开配置剥离两套密钥，留空保持',
   }
 });
 
+test('贴吧配置：BDUSS 留空保持已存，公开配置脱敏，未知项拒绝', () => {
+  const { journal, settings } = fixture();
+  try {
+    settings.update({ tieba: { bduss: 'super-secret-bduss', enabled: true, forum: '大肥鱼' } });
+    assert.equal(settings.get().tieba.bduss, 'super-secret-bduss');
+    assert.equal(settings.get().tieba.enabled, true);
+    // BDUSS 不进公开配置；提交不带 bduss 字段 = 保持已存
+    const publicConfig = JSON.stringify(settings.public());
+    assert.ok(!publicConfig.includes('super-secret-bduss'));
+    assert.equal((settings.public().tieba as { hasBduss: boolean }).hasBduss, true);
+    settings.update({ tieba: { enabled: false, hour: 16 } });
+    assert.equal(settings.get().tieba.bduss, 'super-secret-bduss');
+    assert.equal(settings.get().tieba.hour, 16);
+    assert.throws(() => settings.update({ tieba: { nonsense: 1 } }), /未知贴吧配置项/);
+    assert.throws(() => settings.update({ tieba: { hour: 24 } }), /tieba\.hour/);
+    // 开着世界时段却没吧名：配置自相矛盾，直接报人话
+    settings.update({ tieba: { enabled: false, forum: '' } });
+    assert.throws(() => settings.update({ tieba: { enabled: true } }), /吧名/);
+  } finally {
+    journal.close();
+  }
+});
+
 test('NAI 子配置：密钥留空保持已存（保存不带 apiKey 不静默清密钥）', () => {
   const { journal, settings } = fixture();
   try {

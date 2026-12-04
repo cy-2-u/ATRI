@@ -80,8 +80,8 @@ export class ImagePainter {
       signal: combined,
     });
     if (!response.ok) {
-      const body = (await response.text().catch(() => '')).slice(0, 200);
-      throw new Error(`画图失败（HTTP ${response.status}）：${body}`);
+      const errorBody = (await response.text().catch(() => '')).slice(0, 200);
+      throw new Error(`画图失败（HTTP ${response.status}）：${errorBody}`);
     }
     let data: { data?: { b64_json?: string; url?: string }[] };
     try {

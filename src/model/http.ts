@@ -61,6 +61,71 @@ function openai(messages: Message[], tools: Tool[], endpoint: Endpoint): ObjectV
   };
 }
 
+/** OpenAI Responses API（/v1/responses）：system 合并进 instructions，对话
+ *  回放为 input 数组——assistant 的工具调用是 function_call 项、结果是
+ *  function_call_output 项，tools 是平铺格式（与 chat completions 的嵌套
+ *  function 不同）。纯文本用 content 字符串简写，中转兼容性最好。 */
+function responses(messages: Message[], tools: Tool[], endpoint: Endpoint): ObjectValue {
+  const instructions: string[] = [];
+  const input: ObjectValue[] = [];
+  for (const message of messages) {
+    if (message.role === 'system') {
+      instructions.push(message.content);
+      continue;
+    }
+    if (message.role === 'tool') {
+      input.push({
+        type: 'function_call_output',
+        call_id: message.callId,
+        output: message.content,
+      });
+      continue;
+    }
+    for (const call of message.calls ?? []) {
+      input.push({
+        type: 'function_call',
+        call_id: call.id,
+        name: call.name,
+        arguments: JSON.stringify(call.arguments),
+      });
+    }
+    if (message.content || message.images?.length) {
+      input.push(
+        message.images?.length
+          ? {
+              role: message.role,
+              content: [
+                ...(message.content ? [{ type: 'input_text', text: message.content }] : []),
+                ...message.images.map((image) => ({
+                  type: 'input_image',
+                  image_url: image,
+                  detail: 'auto',
+                })),
+              ],
+            }
+          : { role: message.role, content: message.content },
+      );
+    }
+  }
+  return {
+    model: endpoint.model,
+    max_output_tokens: endpoint.maxTokens,
+    ...(endpoint.temperature === undefined ? {} : { temperature: endpoint.temperature }),
+    ...(instructions.length ? { instructions: instructions.join('\n\n') } : {}),
+    input,
+    ...(tools.length
+      ? {
+          tools: tools.map((tool) => ({
+            type: 'function',
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.parameters,
+          })),
+        }
+      : {}),
+  };
+}
+
 function anthropic(messages: Message[], tools: Tool[], endpoint: Endpoint): ObjectValue {
   const output: { role: string; content: ObjectValue[] }[] = [];
   for (const message of messages.filter((message) => message.role !== 'system')) {
@@ -174,6 +239,12 @@ export function encode(
       headers: { 'x-api-key': endpoint.apiKey, 'anthropic-version': '2023-06-01' },
       body: anthropic(messages, tools, endpoint),
     };
+  if (endpoint.format === 'responses')
+    return {
+      url: `${base.endsWith('/v1') ? base : `${base}/v1`}/responses`,
+      headers: { authorization: `Bearer ${endpoint.apiKey}` },
+      body: responses(messages, tools, endpoint),
+    };
   if (endpoint.format === 'gemini')
     return {
       url: `${/\/v1(?:beta)?$/.test(base) ? base : `${base}/v1beta`}/models/${encodeURIComponent(endpoint.model)}:generateContent`,
@@ -229,6 +300,28 @@ export function decode(endpoint: Endpoint, data: ObjectValue): Completion {
     input = count(usage.promptTokenCount);
     output = count(usage.candidatesTokenCount) + count(usage.thoughtsTokenCount);
     cached = count(usage.cachedContentTokenCount);
+  } else if (endpoint.format === 'responses') {
+    // 完整响应与流式 completed 帧共用此路径：后者的外层是
+    // {type:'response.completed', response:{...}} 包裹。
+    const payload = Array.isArray(data.output) ? data : object(data.response);
+    if (!Array.isArray(payload.output))
+      throw new RequestError('Responses 响应缺少 output', 'protocol');
+    native = payload.output;
+    for (const item of array(payload.output)) {
+      if (item.type === 'message')
+        for (const part of array(item.content))
+          if (part.type === 'output_text') text += String(part.text ?? '');
+      if (item.type === 'function_call')
+        calls.push({
+          id: String(item.call_id || randomUUID()),
+          name: String(item.name ?? ''),
+          arguments: argumentsOf(item.arguments),
+        });
+    }
+    const usage = object(payload.usage);
+    input = count(usage.input_tokens);
+    output = count(usage.output_tokens);
+    cached = count(usage.input_tokens_details?.cached_tokens);
   } else {
     const message = array(data.choices)[0]?.message;
     if (!message || typeof message !== 'object')
@@ -340,6 +433,8 @@ async function readSseFrames(
       for (const part of array(candidate.content?.parts))
         if (typeof part.text === 'string' && !part.thought) delta += part.text;
     }
+    if (frame.type === 'response.output_text.delta' && typeof frame.delta === 'string')
+      delta = frame.delta;
     if (delta) onFrame(delta);
   };
   try {
@@ -417,6 +512,34 @@ function decodeStream(endpoint: Endpoint, frames: ObjectValue[]): Completion {
       message: { role: 'assistant', content: text, ...(calls.length ? { calls } : {}) },
       usage: { input, output, cached },
     };
+  }
+  // Responses SSE：锚 response.completed 帧复用非流式解析（output 与用量
+  // 一次拿全）；中转不发 completed 时退回增量拼接，用量缺省为 0。
+  if (endpoint.format === 'responses') {
+    const completed = frames.find((frame) => frame.type === 'response.completed');
+    if (completed) return decode(endpoint, completed);
+    for (const frame of frames) {
+      if (frame.type === 'response.output_text.delta' && typeof frame.delta === 'string')
+        text += frame.delta;
+      if (
+        frame.type === 'response.output_item.added' &&
+        object(frame.item).type === 'function_call'
+      )
+        pendingCalls.push({
+          id: String(object(frame.item).call_id ?? ''),
+          name: String(object(frame.item).name ?? ''),
+          raw: String(object(frame.item).arguments ?? ''),
+        });
+      if (frame.type === 'response.function_call_arguments.delta' && pendingCalls.length)
+        pendingCalls.at(-1)!.raw += String(frame.delta ?? '');
+    }
+    text = text
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .replace(/<\/?think>/gi, '')
+      .trim();
+    // 故意不 return：responses 的帧型与下面的 Anthropic 帧互斥，循环空转，
+    // 穿透进共享收尾（calls 组装、空内容校验与返回只写一次）。在这里补
+    // return 会绕过那段校验——空正文+空工具调用的应答会被静默放行。
   }
   // Anthropic 流式帧：message_start 带输入用量，message_delta 带输出用量。
   for (const frame of frames) {

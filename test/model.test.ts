@@ -287,3 +287,62 @@ test('三种协议统一用量和工具结构，拒绝空内容', () => {
   );
   assert.throws(() => decode(config, {}), RequestError);
 });
+
+test('Responses 协议：instructions 承接 system，工具与图片按 input 数组回放', () => {
+  const history: Message[] = [
+    ...messages,
+    {
+      role: 'assistant',
+      content: '',
+      calls: [{ id: 'tool-1', name: 'read', arguments: { path: 'a' } }],
+    },
+    { role: 'tool', content: '{"result":"data"}', callId: 'tool-1', name: 'read' },
+    { role: 'user', content: '看图', images: ['data:image/png;base64,aGk='] },
+  ];
+  const config = endpoint('test');
+  config.format = 'responses';
+  const request = encode(config, history, [
+    { name: 'read', description: '读文件', parameters: { type: 'object' } },
+  ]);
+  assert.equal(request.url, 'https://example.org/v1/responses');
+  assert.equal(request.body.instructions, 'stable');
+  assert.equal(request.body.tools[0].type, 'function');
+  assert.equal(request.body.tools[0].name, 'read');
+  assert.ok(!('function' in request.body.tools[0]));
+  // input 顺序：用户文本 → function_call → function_call_output → 带图用户消息
+  assert.deepEqual(request.body.input[0], { role: 'user', content: 'hello' });
+  assert.equal(request.body.input[1].type, 'function_call');
+  assert.equal(request.body.input[1].call_id, 'tool-1');
+  assert.equal(request.body.input[1].arguments, '{"path":"a"}');
+  assert.equal(request.body.input[2].type, 'function_call_output');
+  assert.equal(request.body.input[2].call_id, 'tool-1');
+  assert.deepEqual(request.body.input[3].content, [
+    { type: 'input_text', text: '看图' },
+    { type: 'input_image', image_url: 'data:image/png;base64,aGk=', detail: 'auto' },
+  ]);
+});
+
+test('Responses 协议：output 数组解析文本与工具调用，兼容 completed 包裹', () => {
+  const config = endpoint('test');
+  config.format = 'responses';
+  const direct = decode(config, {
+    output: [
+      { type: 'reasoning', summary: [] },
+      { type: 'message', content: [{ type: 'output_text', text: 'hello' }] },
+      { type: 'function_call', call_id: 'c1', name: 'read', arguments: '{"path":"a"}' },
+    ],
+    usage: { input_tokens: 12, output_tokens: 3, input_tokens_details: { cached_tokens: 8 } },
+  });
+  assert.equal(direct.message.content, 'hello');
+  assert.deepEqual(direct.usage, { input: 12, output: 3, cached: 8 });
+  assert.equal(direct.message.calls?.[0]?.name, 'read');
+  const wrapped = decode(config, {
+    type: 'response.completed',
+    response: {
+      output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
+      usage: { input_tokens: 1, output_tokens: 1 },
+    },
+  });
+  assert.equal(wrapped.message.content, 'ok');
+  assert.throws(() => decode(config, {}), RequestError);
+});

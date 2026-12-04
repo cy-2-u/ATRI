@@ -1,4 +1,4 @@
-export type Format = 'openai' | 'anthropic' | 'gemini';
+export type Format = 'openai' | 'responses' | 'anthropic' | 'gemini';
 export type Channel = 'primary' | 'fallback';
 
 export interface Endpoint {

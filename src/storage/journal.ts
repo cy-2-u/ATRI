@@ -40,7 +40,7 @@ export interface Turn {
   id: string;
   peer: string;
   version: number;
-  kind: 'chat' | 'beat' | 'reminder' | 'diary' | 'tidy';
+  kind: 'chat' | 'beat' | 'reminder' | 'diary' | 'tidy' | 'world';
 }
 
 export interface Envelope {
@@ -1282,6 +1282,19 @@ export class Journal {
       this.statement('DELETE FROM kernel_jobs WHERE peer=? AND kind=?').run(peer, kind);
       return turn;
     });
+  }
+
+  /** 某拍自 since 起跑过几次、最后一次什么状态——重启丢拍与失败补扫的
+   *  判定依据（补一次就够，不做无限烧钱循环）。 */
+  turnStatsSince(
+    peer: string,
+    kind: Turn['kind'],
+    since: number,
+  ): { count: number; last: string | undefined } {
+    const rows = this.statement(
+      'SELECT state FROM kernel_turns WHERE peer=? AND kind=? AND created_at>=? ORDER BY created_at',
+    ).all(peer, kind, since) as { state: string }[];
+    return { count: rows.length, last: rows.at(-1)?.state };
   }
 
   fail(turn: Turn, error: string): void {

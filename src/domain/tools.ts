@@ -43,6 +43,19 @@ export function lifeTools(
     wall?: Wall;
     stickers?: Stickers;
     timezone?: () => string;
+    /** 她的小世界（贴吧）：开了回帖才有手，只在世界拍可用。 */
+    tiebaReply?: {
+      reply(
+        forum: string,
+        tid: string,
+        content: string,
+        pid?: string,
+      ): Promise<{ fallback?: string }>;
+      read(tid: string): Promise<{ pid: string; floor: number; author: string; content: string }[]>;
+      sign(forum: string): Promise<{ count: number }>;
+      like(tid: string, pid?: string): Promise<void>;
+      forum: () => string;
+    };
   },
 ): ToolHandler[] {
   const recollection = new Recollection(journal);
@@ -377,6 +390,106 @@ export function lifeTools(
       mutates: true,
     },
   ];
+  if (deps.tiebaReply) {
+    const tieba = deps.tiebaReply;
+    tools.push(
+      {
+        definition: {
+          name: 'tieba_read',
+          description:
+            '把小世界（贴吧）里的一个帖子读完——回帖前必读，也适合读完只是想想。返回最近楼层的 ID/楼层号/作者/正文。',
+          parameters: {
+            type: 'object',
+            properties: {
+              tid: {
+                type: 'string',
+                description: '帖子 ID（材料 threads[].tid 或 mentions[].tid）',
+              },
+            },
+            required: ['tid'],
+            additionalProperties: false,
+          },
+        },
+        async execute(args) {
+          const tid = text(args.tid, 'tid');
+          const floors = await tieba.read(tid);
+          return { tid, floors };
+        },
+        mutates: false,
+      },
+      {
+        definition: {
+          name: 'tieba_reply',
+          description:
+            '在小世界（贴吧）的一个帖子下面回帖。只在世界拍、且用 tieba_read 读过、帖子真实存在时使用——那是公开的真实社区，每次发言都会被真实的人看到。可以带 pid 回复某一楼。',
+          parameters: {
+            type: 'object',
+            properties: {
+              tid: { type: 'string', description: '帖子 ID（材料里的 threads[].tid）' },
+              content: { type: 'string', description: '回复内容，200 字以内' },
+              pid: {
+                type: 'string',
+                description:
+                  '要回复的楼层 ID（tieba_read 的 floors[].pid）——回应某一楼时填，缺省回主楼',
+              },
+            },
+            required: ['tid', 'content'],
+            additionalProperties: false,
+          },
+        },
+        async execute(args, _options, turn) {
+          if (turn.kind !== 'world') throw new TypeError('回帖只在世界拍可用');
+          const tid = text(args.tid, 'tid');
+          const content = text(args.content, 'content').slice(0, 200);
+          const pid = args.pid ? text(args.pid, 'pid') : undefined;
+          const result = await tieba.reply(tieba.forum(), tid, content, pid);
+          // 降级（楼太深回成了主楼）要如实进回执：她得知道自己回应的实际落点
+          return result.fallback ? { replied: true, note: result.fallback } : { replied: true };
+        },
+        mutates: true,
+      },
+      {
+        definition: {
+          name: 'tieba_sign',
+          description: '在小世界的吧里签到——吧民的日常仪式，一天一次，接口会拒绝重复签到。',
+          parameters: { type: 'object', properties: {}, required: [], additionalProperties: false },
+        },
+        async execute(_args, _options, turn) {
+          if (turn.kind !== 'world') throw new TypeError('签到只在世界拍可用');
+          const { count } = await tieba.sign(tieba.forum());
+          return { signed: true, count };
+        },
+        mutates: true,
+      },
+      {
+        definition: {
+          name: 'tieba_like',
+          description:
+            '给小世界里读过的一个帖子或某一楼点赞——轻轻表达「这个有意思」，比回帖门槛低。少而精，一天最多几次。',
+          parameters: {
+            type: 'object',
+            properties: {
+              tid: { type: 'string', description: '帖子 ID' },
+              pid: {
+                type: 'string',
+                description: '楼层 ID（tieba_read 的 floors[].pid）——给某一楼点赞时填，缺省赞整帖',
+              },
+            },
+            required: ['tid'],
+            additionalProperties: false,
+          },
+        },
+        async execute(args, _options, turn) {
+          if (turn.kind !== 'world') throw new TypeError('点赞只在世界拍可用');
+          const tid = text(args.tid, 'tid');
+          const pid = args.pid ? text(args.pid, 'pid') : undefined;
+          await tieba.like(tid, pid);
+          return { liked: true };
+        },
+        mutates: true,
+      },
+    );
+  }
   if (deps.sandbox) {
     const sandbox = deps.sandbox;
     tools.push(
@@ -682,4 +795,16 @@ export const TOOL_SETS = {
   ],
   diary: ['search_memory', 'read_history', 'remember', 'write_journal'],
   tidy: ['remember', 'search_memory', 'update_peer_model', 'update_topic_notes'],
+  // 世界拍：读吧帖 + 读帖 + 记感触 + （开了回帖才注册的）读与回与签到
+  // 点赞。给她的手刻意少：她的世界是读与想，不是刷与辩——但先读后回，
+  // 不盲发；轻互动（签到/点赞）是吧民姿态，配额与熔断都在 Tieba 内收口。
+  world: [
+    'search_memory',
+    'read_history',
+    'remember',
+    'tieba_read',
+    'tieba_reply',
+    'tieba_sign',
+    'tieba_like',
+  ],
 } as const;

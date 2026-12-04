@@ -347,7 +347,7 @@ export class Runtime {
     if (!job) return;
     const turn = this.journal.claim(peer, job.kind);
     if (!turn) return;
-    const showsTyping = turn.kind !== 'diary' && turn.kind !== 'tidy';
+    const showsTyping = turn.kind !== 'diary' && turn.kind !== 'tidy' && turn.kind !== 'world';
     // true 也必须等待：火后不管的 true 走网络慢了会迟到——false 清完指示
     // 它才到，把指示重新点亮，气泡发完了"输入中"还挂着。
     if (showsTyping) await composing(true);
@@ -397,9 +397,11 @@ export class Runtime {
       const thought = await this.mind.think(
         turn,
         this.options.persona(),
-        // 夜里的 diary/tidy 自带完整材料（当日窗口/记忆清单），对话历史
-        // 对它们只是白拖的 token；对外的轮次照旧带全量对话。
-        turn.kind === 'diary' || turn.kind === 'tidy' ? [] : await this.history(turn.peer),
+        // 夜里的 diary/tidy/world 自带完整材料（当日窗口/记忆清单/吧帖），
+        // 对话历史对它们只是白拖的 token；对外的轮次照旧带全量对话。
+        turn.kind === 'diary' || turn.kind === 'tidy' || turn.kind === 'world'
+          ? []
+          : await this.history(turn.peer),
         material,
         options,
         {

@@ -353,7 +353,14 @@ function renderSelfChips(status, config) {
   const jobs = status.jobs ?? [];
   const channel = status.channel ?? {};
   // 队列的 kind 是内核术语，人读的是"心跳/日记"这样的钟点安排。
-  const jobName = { chat: '回复', beat: '心跳', diary: '日记', tidy: '整理', reminder: '提醒' };
+  const jobName = {
+    chat: '回复',
+    beat: '心跳',
+    diary: '日记',
+    tidy: '整理',
+    reminder: '提醒',
+    world: '世界',
+  };
   const parts = [
     { label: '状态', value: self.activity || '没有在做特定的事' },
     { label: '在追', value: self.pursuit || '—' },
@@ -723,6 +730,7 @@ function createDropdown(id, options) {
 }
 const FORMAT_OPTIONS = [
   { value: 'openai', label: 'OpenAI 兼容' },
+  { value: 'responses', label: 'OpenAI Responses' },
   { value: 'anthropic', label: 'Anthropic' },
   { value: 'gemini', label: 'Gemini' },
 ];
@@ -809,6 +817,16 @@ function fillSystemForm(config) {
   $('sandbox-net').checked = Boolean(sandbox.network);
   $('sandbox-size').value = sandbox.sizeLimitMb ?? 512;
   $('sandbox-memory').value = sandbox.memoryLimitMb ?? 2048;
+  // 她的世界（贴吧）：BDUSS 不回显明文，占位点表示"这里有钥匙"。
+  const tieba = config.tieba ?? {};
+  $('tieba-on').checked = Boolean(tieba.enabled);
+  $('tieba-reply').checked = Boolean(tieba.replyEnabled);
+  $('tieba-forum').value = tieba.forum ?? '';
+  $('tieba-hour').value = tieba.hour ?? 15;
+  $('tieba-reply-limit').value = tieba.replyLimit ?? 3;
+  $('tieba-bduss').value = '';
+  $('tieba-bduss-state').textContent = tieba.hasBduss ? '（已保存）' : '（未设置）';
+  $('tieba-bduss').placeholder = tieba.hasBduss ? '留空保持已存' : '';
 }
 $('fallback-on').onchange = () => {
   $('fallback-fields').hidden = !$('fallback-on').checked;
@@ -926,6 +944,16 @@ $('save-system').onclick = () =>
           : {}),
       };
     }
+    // 她的世界（贴吧）：恒提交（enabled 是常驻开关不是可 null 的可选段），
+    // BDUSS 留空 = 保持已存的。
+    body.tieba = {
+      enabled: $('tieba-on').checked,
+      replyEnabled: $('tieba-reply').checked,
+      forum: $('tieba-forum').value.trim(),
+      hour: Number($('tieba-hour').value),
+      replyLimit: Number($('tieba-reply-limit').value),
+      ...($('tieba-bduss').value.trim() ? { bduss: $('tieba-bduss').value.trim() } : {}),
+    };
     await api('/api/config', { method: 'PUT', body });
     configCache = null;
     // 保存后的重填与刚提交的值一致（协议下拉会回到"自动"），且解禁下一次
@@ -933,6 +961,36 @@ $('save-system').onclick = () =>
     fillSystemForm.done = false;
     await refreshSystem();
     show('系统配置已保存');
+  });
+
+// 她的世界（贴吧）测试抓取：先保存再测——抓取读的是已存的配置。
+$('tieba-preview').onclick = () =>
+  perform(async () => {
+    const box = $('tieba-preview-list');
+    box.innerHTML = '';
+    $('tieba-preview-state').textContent = '抓取中……';
+    const result = await api('/api/tieba/preview');
+    if (!result.ok) {
+      $('tieba-preview-state').textContent = `失败：${result.error}`;
+      return;
+    }
+    $('tieba-preview-state').textContent =
+      `「${result.forum}」抓到 ${result.threads.length} 条帖子${
+        result.blocked ? '（注意：当前处于风控熔断期，结果可能是缓存）' : ''
+      }`;
+    for (const thread of result.threads.slice(0, 8)) {
+      const item = document.createElement('div');
+      item.className = 'recent-item';
+      item.textContent = `${thread.title}（${thread.replies || 0} 回复）`;
+      box.appendChild(item);
+    }
+    const floorLine = result.firstFloors?.[0]?.content;
+    if (floorLine) {
+      const item = document.createElement('div');
+      item.className = 'recent-item';
+      item.textContent = `首帖预览：${floorLine.slice(0, 120)}`;
+      box.appendChild(item);
+    }
   });
 
 // ---------- 渠道体检（v5 时代的按钮回归） ----------
@@ -1068,7 +1126,13 @@ async function refreshSystem() {
   const sandbox = await api('/api/sandbox').catch(() => null);
   if (sandbox) {
     const state = sandbox.enabled
-      ? `${sandbox.level === 'nsjail' ? 'nsjail 命名空间隔离' : '目录模式'} · ${sandbox.network} · 已用 ${(sandbox.usage.bytes / 1024 / 1024).toFixed(1)} MB / ${sandbox.sizeLimit ? (sandbox.sizeLimit / 1024 / 1024).toFixed(0) + ' MB' : '不限'}`
+      ? `${
+          {
+            'persistent-workshop': '她的窝（常驻容器隔离）',
+            nsjail: 'nsjail 命名空间隔离',
+            directory: '目录模式',
+          }[sandbox.level] ?? sandbox.level
+        } · ${sandbox.network} · 已用 ${(sandbox.usage.bytes / 1024 / 1024).toFixed(1)} MB / ${sandbox.sizeLimit ? (sandbox.sizeLimit / 1024 / 1024).toFixed(0) + ' MB' : '不限'}`
       : '未启用——她没有手，做不了需要动手的事。';
     const sig = state + JSON.stringify(config.sandbox);
     if (sig !== sandboxSnapshot) {
