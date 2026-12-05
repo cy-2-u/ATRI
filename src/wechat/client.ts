@@ -44,6 +44,8 @@ export class WechatError extends Error {
     message: string,
     readonly uncertain: boolean,
     readonly expired = false,
+    /** 接口的拒绝码（ret/errcode 非 0 时）：-14 是「回复额度用尽」。 */
+    readonly code?: number,
   ) {
     super(message);
     this.name = 'WechatError';
@@ -170,7 +172,7 @@ export class WechatClient {
         // 拒绝码随错误走：此前一律报「微信接口拒绝请求」，主动推送被
         // 拒（ret -14）与其它拒绝在管理页和她的材料里长得一模一样，
         // 24 条失败的主动气泡被当成了偶发。
-        throw new WechatError(`微信接口拒绝请求（ret ${String(code)}）`, false, code === -14);
+        throw new WechatError(`微信接口拒绝请求（ret ${String(code)}）`, false, code === -14, code);
       return value;
     } catch (error) {
       if (error instanceof WechatError) throw error;

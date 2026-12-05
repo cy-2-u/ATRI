@@ -24,6 +24,8 @@ export interface BridgeDeps {
   sandbox?: Sandbox;
   dataDir: string;
   vision(): boolean;
+  /** 微信客户端的工厂：只给回归测试用——门的开合不能拿真账号去试。 */
+  newClient?(session: WechatSession): WechatClient;
 }
 
 export class WechatBridge {
@@ -38,6 +40,10 @@ export class WechatBridge {
   /** 共享客户端：typing_ticket 的 20h 缓存在实例里，每次 new 等于缓存
    *  永远失效（每条气泡都先取一次 ticket）。换绑/重登才重建。 */
   private shared?: { session: WechatSession; client: WechatClient };
+  /** 微信的门：他每说一句话给她十条回复额度（线上实测），用完或被拒
+   *  （ret -14）即关——主动消息发不出去，他开口才重新开。落 settings：
+   *  重启不把关着的门误当成开着的，再白撞一次。 */
+  private doorClosedAt = 0;
 
   constructor(
     private readonly journal: Journal,
@@ -46,6 +52,17 @@ export class WechatBridge {
   ) {
     this.session = journal.setting<WechatSession | undefined>('wechat:session', undefined);
     if (this.session) this.state.status = '已连接';
+    this.doorClosedAt = journal.setting<number>('wechat:doorClosedAt', 0);
+  }
+
+  get doorClosed(): boolean {
+    return this.doorClosedAt > 0;
+  }
+
+  private setDoor(closed: boolean): void {
+    if (closed === this.doorClosed) return;
+    this.doorClosedAt = closed ? Date.now() : 0;
+    this.journal.setSetting('wechat:doorClosedAt', this.doorClosedAt);
   }
 
   status() {
@@ -66,10 +83,16 @@ export class WechatBridge {
     return `wechat:${account}:${address}`;
   }
 
+  /** 客户端出口：生产是真客户端，回归测试注入替身——门的开合不能拿
+   *  真账号去试（长轮询与发送共用，漏掉一边测试就会打到真接口）。 */
+  private makeClient(session: WechatSession): WechatClient {
+    return this.deps.newClient ? this.deps.newClient(session) : new WechatClient(session);
+  }
+
   private sharedClient(): WechatClient {
     if (!this.session) throw new Error('微信账号尚未确定');
     if (!this.shared || this.shared.session !== this.session)
-      this.shared = { session: this.session, client: new WechatClient(this.session) };
+      this.shared = { session: this.session, client: this.makeClient(this.session) };
     return this.shared.client;
   }
 
@@ -189,7 +212,7 @@ export class WechatBridge {
   }
 
   private async poll(session: WechatSession, signal: AbortSignal): Promise<void> {
-    const client = new WechatClient(session);
+    const client = this.makeClient(session);
     const key = `wechat:cursor:${session.account}`;
     // 空批自适应退避：聊天进行中 250ms 保温（他连发时秒进），持续安静
     // 逐步放宽到 2s——深夜与长无人时段省下近九成空轮询；任何消息一来
@@ -256,6 +279,8 @@ export class WechatBridge {
       contact.context = message.context_token;
     this.saveContacts(contacts);
     if (!contact.approved) return;
+    // 他开口了：门重新开——新的回复额度是跟着他的消息来的。
+    this.setDoor(false);
 
     const refs = extractMediaRefs(message);
     const text =
@@ -298,6 +323,8 @@ export class WechatBridge {
       (item) => this.peer(item.address) === peer && item.approved,
     );
     if (!this.session || !contact?.context) return;
+    // 门关着就别打「输入中」：她发不出话，指示却还在闪。
+    if (this.doorClosed) return;
     await this.sharedClient().typing(contact.address, contact.context, active);
   }
 
@@ -309,6 +336,8 @@ export class WechatBridge {
       (item) => this.peer(item.address) === peer && item.approved,
     );
     if (!this.session || !contact?.context) return ['failed', '微信会话未就绪'];
+    // 门关着：一个请求都不发，如实告诉她为什么发不出去。
+    if (this.doorClosed) return ['failed', '微信的门关着：他上次说话给的回复额度用完了，等他开口'];
     const client = this.sharedClient();
     try {
       if (part.type === 'text')
@@ -330,6 +359,8 @@ export class WechatBridge {
       }
       return 'sent';
     } catch (error) {
+      // 回复额度用尽（ret -14）：门关上，直到他再开口。
+      if (error instanceof WechatError && error.code === -14) this.setDoor(true);
       this.onError(error);
       const message = error instanceof Error ? error.message : String(error);
       if (error instanceof WechatError)

@@ -19,6 +19,7 @@ import {
 } from '../src/domain/rhythm.js';
 import { Runtime } from '../src/runtime/runtime.js';
 import { lifeTools, TOOL_SETS } from '../src/domain/tools.js';
+import type { Reach } from '../src/domain/reach.js';
 import { Wall } from '../src/wall.js';
 import type { Model } from '../src/model/types.js';
 import type { Stickers } from '../src/stickers.js';
@@ -810,4 +811,243 @@ test('今天的醒来点：醒着期才返回，跨午夜窗与熬夜推迟都�
   // 追上醒来点把窗翻成 23 小时的「睡不醒」。
   const tiny = sleepWindow('2026-12-05', 60, 90, 60);
   assert.ok(tiny.startMin < tiny.endMin, `入睡点 ${tiny.startMin} 应早于醒来点 ${tiny.endMin}`);
+});
+
+const bare = (journal: Journal, now: () => number, extra: object = {}) => ({
+  journal,
+  stickers: { list: () => [] } as unknown as Stickers,
+  timeZone: () => 'Asia/Shanghai',
+  sandboxEnabled: () => false,
+  webConfigured: () => false,
+  vision: () => false,
+  now,
+  ...extra,
+});
+
+test('材料：beat 拍带着门的事实，运行时的闸与材料读同一份判定', async () => {
+  let at = Date.parse('2026-11-18T14:00:00+08:00');
+  const journal = new Journal(':memory:', () => at);
+  const turn = { id: 't', peer: 'peer', version: 0, kind: 'beat' as const };
+  const deliver = (kind: 'chat' | 'beat', count: number) => {
+    const said = journal.begin('peer', kind);
+    journal.draft(
+      said,
+      Array.from({ length: count }, (_, i) => ({ type: 'text' as const, text: `话${i}` })),
+    );
+    for (const item of journal.pending('peer')) {
+      journal.startDelivery(item.id);
+      journal.delivery(item.id, 'sent');
+    }
+  };
+  try {
+    journal.receive('peer', 'k1', '早');
+    const life = new LifeMaterial(
+      bare(journal, () => at, { smsConfigured: () => true, wechatRejected: () => false }),
+    );
+    // 他刚说的话回话已排上（chat 任务在队里）：下一轮就是它，这一拍不另
+    // 起话头——睡前留言被折到醒来后时醒来首拍的 beat 先跑，否则同一条
+    // 消息回两遍。
+    const queued = (await life.build('peer', turn)).material as { reach: Reach };
+    assert.equal(queued.reach.maySpeak, false);
+    assert.match(queued.reach.note, /回话马上就到/);
+    // 她回过了（两条）：门开着，额度够说一轮。
+    at += 60_000; // 她回话总在他之后：账面时间要往前走
+    deliver('chat', 2);
+    const open = (await life.build('peer', turn)).material as { reach: Reach };
+    assert.equal(open.reach.door, 'open');
+    assert.equal(open.reach.left, 8);
+    assert.equal(open.reach.maySpeak, true);
+    assert.equal(life.reachFor('peer', turn)?.maySpeak, true, '闸与材料是同一份判定');
+    // chat 拍没有 reach：门是他刚打开的。
+    const chat = (await life.build('peer', { ...turn, kind: 'chat' })).material as {
+      reach?: Reach;
+    };
+    assert.equal(chat.reach, undefined);
+    // 额度被她自己说光了：还剩两条，不够一轮囫囵话。
+    at += 60_000;
+    deliver('chat', 6);
+    const low = (await life.build('peer', turn)).material as { reach: Reach };
+    assert.equal(low.reach.left, 2);
+    assert.equal(low.reach.maySpeak, false);
+    assert.match(low.reach.note, /只剩 2 条/);
+    // 深夜她回过了他的话：门开着也不出声——深夜没有正事。
+    at = Date.parse('2026-11-19T01:30:00+08:00');
+    journal.receive('peer', 'k2', '睡不着');
+    at += 60_000;
+    deliver('chat', 1);
+    const night = (await life.build('peer', turn)).material as { reach: Reach };
+    assert.equal(night.reach.maySpeak, false);
+    assert.match(night.reach.note, /深夜/);
+    // 白天、被拒过：门关着，她知道短信是另一条路。
+    at = Date.parse('2026-11-19T10:00:00+08:00');
+    const shut = new LifeMaterial(
+      bare(journal, () => at, { smsConfigured: () => true, wechatRejected: () => true }),
+    );
+    const closed = (await shut.build('peer', turn)).material as { reach: Reach };
+    assert.equal(closed.reach.door, 'closed');
+    assert.equal(closed.reach.maySpeak, false);
+    assert.match(closed.reach.note, /短信/);
+    assert.equal(shut.reachFor('peer', turn)?.maySpeak, false);
+  } finally {
+    journal.close();
+  }
+});
+
+test('门关着时想说的话不丢：存成念头，他来了浮回材料', async () => {
+  const journal = new Journal(':memory:');
+  let runtime: Runtime | undefined;
+  try {
+    journal.receive('peer', 'k1', '晚安');
+    const model: Model = {
+      async complete(_messages, _tools, opts) {
+        const full = JSON.stringify({
+          action: 'speak',
+          parts: [{ type: 'text', text: '早，我做了个梦' }],
+          effects: {},
+        });
+        opts.onDelta?.(full);
+        return {
+          message: { role: 'assistant', content: full },
+          usage: { input: 1, output: 1, cached: 0 },
+        };
+      },
+    };
+    const life = new LifeMaterial(
+      bare(journal, Date.now, { smsConfigured: () => true, wechatRejected: () => true }),
+    );
+    const sent: string[] = [];
+    const chatMaterials: unknown[] = [];
+    runtime = new Runtime(journal, new Mind(model, journal), {
+      persona: () => 'p',
+      material: async (turn) => {
+        const built = await life.build(turn.peer, turn);
+        if (turn.kind === 'chat') chatMaterials.push(built.material);
+        return built.material;
+      },
+      send: (_peer, part) => {
+        sent.push(part.text ?? '');
+        return Promise.resolve('sent');
+      },
+      reach: (turn) => life.reachFor(turn.peer, turn),
+      nextBeat: () => undefined,
+      onError: () => {},
+      timeoutMs: 5000,
+      debounceMs: 0,
+      concurrency: 1,
+      pacing: false,
+      stickerSlugs: () => new Set(),
+      vision: () => false,
+      readFile: () => Promise.resolve(undefined),
+    });
+    const wait = async (done: () => boolean) => {
+      const deadline = Date.now() + 6000;
+      while (Date.now() < deadline && !done()) await delay(5);
+      assert.ok(done(), '运行时未在预期内推进');
+    };
+    runtime.start();
+    await wait(() => journal.events('peer').some((event) => event.kind === 'said'));
+    // 独处的 beat 拍：门关着，她想说的话进不了微信。
+    runtime.schedule('peer', Date.now());
+    await wait(() => journal.events('peer').some((event) => event.kind === 'muse'));
+    await wait(() => !journal.turnRunning('peer', 'beat'));
+    assert.equal(sent.length, 1, '门关着的拍一个字都没发');
+    // 他来了：这一轮对话的材料里浮出那句没说出口的话。
+    runtime.receive('peer', 'k2', '早');
+    await wait(() => chatMaterials.length >= 2);
+    const unsaid = (chatMaterials.at(-1) as { unsaid?: { items: string[] } }).unsaid;
+    assert.deepEqual(unsaid?.items, ['早，我做了个梦']);
+  } finally {
+    await runtime?.stop();
+    journal.close();
+  }
+});
+
+test('材料：今天的打算自己定——set_plan 记下后浮出，隔天作废，醒来才提一句', async () => {
+  let at = Date.parse('2026-11-18T14:00:00+08:00');
+  const now = () => at;
+  const journal = new Journal(':memory:', now);
+  const turn = { id: 't', peer: 'peer', version: 0, kind: 'beat' as const };
+  try {
+    journal.receive('peer', 'k1', '今天干嘛');
+    const life = new LifeMaterial(bare(journal, now));
+    const none = (await life.build('peer', turn)).material as { plan?: unknown };
+    assert.equal(none.plan, undefined);
+    const tools = new Map(
+      lifeTools(journal, { timezone: () => 'Asia/Shanghai' }, now).map((tool) => [
+        tool.definition.name,
+        tool,
+      ]),
+    );
+    assert.ok(TOOL_SETS.beat.includes('set_plan') && TOOL_SETS.chat.includes('set_plan'));
+    const options = { deadlineAt: Date.now() + 1000 };
+    await tools.get('set_plan')!.execute(
+      {
+        items: [
+          { at: 'afternoon', what: '去图书馆还书' },
+          { at: 'evening', what: '给他看新画的猫', done: true },
+        ],
+      },
+      options,
+      turn,
+    );
+    const planned = (await life.build('peer', turn)).material as {
+      plan?: { items: unknown[] };
+    };
+    assert.deepEqual(planned.plan?.items, [
+      { at: 'afternoon', what: '去图书馆还书' },
+      { at: 'evening', what: '给他看新画的猫', done: true },
+    ]);
+    // 隔天：昨天的打算不再是今天的。
+    at = Date.parse('2026-11-19T14:00:00+08:00');
+    assert.equal(((await life.build('peer', turn)).material as { plan?: unknown }).plan, undefined);
+    // 坏形状打回：空列表、非对象条目。
+    await assert.rejects(tools.get('set_plan')!.execute({ items: [] }, options, turn), /1–8 件/);
+    await assert.rejects(
+      tools.get('set_plan')!.execute({ items: ['看书'] }, options, turn),
+      /必须是对象/,
+    );
+    // 醒来后三小时内还没定：提一句；过了就不再催。
+    const waking = new LifeMaterial(
+      bare(journal, () => at, { sleepStart: () => 60, sleepEnd: () => 420 }),
+    );
+    const wakeAt =
+      Date.parse('2026-11-20T00:00:00+08:00') + sleepWindow('2026-11-20', 60, 420).endMin * 60_000;
+    at = wakeAt + 10 * 60_000;
+    const hint = (await waking.build('peer', turn)).material as { planHint?: string };
+    assert.match(hint.planHint ?? '', /set_plan/);
+    at = wakeAt + 4 * 3_600_000;
+    assert.equal(
+      ((await waking.build('peer', turn)).material as { planHint?: string }).planHint,
+      undefined,
+    );
+  } finally {
+    journal.close();
+  }
+});
+
+test('材料：被他的消息叫醒是事实——离醒来不到半小时的那一声就是闹钟', async () => {
+  const midnight = Date.parse('2026-11-18T00:00:00+08:00');
+  const wake = midnight + sleepWindow('2026-11-18', 60, 420).endMin * 60_000;
+  let at = wake - 20 * 60_000;
+  const journal = new Journal(':memory:', () => at);
+  try {
+    journal.receive('peer', 'k1', '醒了没');
+    at += 2 * 60_000;
+    const life = new LifeMaterial(
+      bare(journal, () => at, { sleepStart: () => 60, sleepEnd: () => 420 }),
+    );
+    const build = () =>
+      life.build('peer', { id: 't', peer: 'peer', version: 0, kind: 'chat' }) as Promise<{
+        material: { wokeBy?: string };
+      }>;
+    assert.match((await build()).material.wokeBy ?? '', /被他的消息弄醒/);
+    assert.match((await build()).material.wokeBy!, /再睡约 20 分钟/);
+    // 凌晨三点来的不是闹钟：她睡着，醒来才看到——那条走 sleepMissed。
+    at = wake - 3 * 60 * 60_000;
+    journal.receive('peer', 'k2', '睡不着');
+    at += 60_000;
+    assert.equal((await build()).material.wokeBy, undefined);
+  } finally {
+    journal.close();
+  }
 });

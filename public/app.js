@@ -508,12 +508,23 @@ async function refreshJournal() {
       ]);
       const flashes = muses.map((e) => {
         let content = e.content;
+        let unsaid = false;
         try {
-          content = JSON.parse(e.content).content;
+          const parsed = JSON.parse(e.content);
+          content = parsed.content;
+          unsaid = parsed.unsaid === true;
         } catch {
           /* 原样 */
         }
-        return { id: e.id, at: e.created_at, title: '一闪而过的念头', body: content, badge: '' };
+        return unsaid
+          ? {
+              id: e.id,
+              at: e.created_at,
+              title: '想说没说出口的话',
+              body: content,
+              badge: '门开着时带出来',
+            }
+          : { id: e.id, at: e.created_at, title: '一闪而过的念头', body: content, badge: '' };
       });
       const idle = thoughts
         .filter((t) => t.state === 'idle')

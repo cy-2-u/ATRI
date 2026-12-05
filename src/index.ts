@@ -23,7 +23,7 @@ import {
   wokeAtToday,
 } from './domain/rhythm.js';
 import { evolveCloseness, seedCloseness } from './domain/relation.js';
-import { Runtime, reactionDelay, trailingDebounce } from './runtime/runtime.js';
+import { Runtime, reactionDelay, trailingDebounce, wakeForMessage } from './runtime/runtime.js';
 import { WechatBridge } from './wechat/bridge.js';
 import { Stickers } from './stickers.js';
 import { Sandbox } from './sandbox.js';
@@ -119,6 +119,9 @@ const backup = new WebDavBackup(
 const onError = (error: unknown): void => {
   console.error('[atri]', error instanceof Error ? error.message : error);
 };
+
+// 短信 = timelynotify 设备推送（ATRI_SMS_KEY 是 device_key，留空 = 她没有短信）。
+const smsConfigured = (): boolean => Boolean(process.env.ATRI_SMS_KEY);
 
 // 渠道体检：走与真实轮次同一个 transport 与编码——手搓测试请求会让
 // "测试通过、聊天失败"在两套代码上各自成立，探针就失去意义。连通测一发
@@ -230,41 +233,45 @@ const mind = new Mind(
   journal,
   // 工具恒注册：搜索单独由 TavilyWeb 现读密钥，沙箱由 Sandbox 现读开关——
   // 启动后才配置的"眼"与"手"不再需要重启进程。
-  lifeTools(journal, {
-    sandbox,
-    web,
-    image: painter,
-    wall,
-    stickers,
-    timezone: () => config().timezone,
-    tiebaReply: {
-      browse: (forum) =>
-        tieba.fetchForum(forum).then((threads) => ({ forum, threads: threads.slice(0, 8) })),
-      reply: (forum, tid, content, pid) => tieba.reply(forum, tid, content, pid),
-      read: (tid) => tieba.fetchThread(tid, 6),
-      sign: (forum) => tieba.sign(forum),
-      like: (tid, pid) => tieba.like(tid, pid),
-    },
-    // 短信 = timelynotify 设备推送（ATRI_SMS_KEY 是 device_key，留空=她没有短信）。
-    notify: {
-      configured: () => Boolean(process.env.ATRI_SMS_KEY),
-      push: async (smsText: string) => {
-        const response = await fetch('https://timelynotify.oicode.cn/push', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            device_key: process.env.ATRI_SMS_KEY,
-            title: '来自亚托莉的短信',
-            body: smsText,
-            group: 'atri',
-            ttl: 3600,
-            sound: 'multiwayinvitation',
-          }),
-        });
-        if (!response.ok) throw new Error(`短信推送失败（HTTP ${response.status}）`);
+  lifeTools(
+    journal,
+    {
+      sandbox,
+      web,
+      image: painter,
+      wall,
+      stickers,
+      timezone: () => config().timezone,
+      tiebaReply: {
+        browse: (forum) =>
+          tieba.fetchForum(forum).then((threads) => ({ forum, threads: threads.slice(0, 8) })),
+        reply: (forum, tid, content, pid) => tieba.reply(forum, tid, content, pid),
+        read: (tid) => tieba.fetchThread(tid, 6),
+        sign: (forum) => tieba.sign(forum),
+        like: (tid, pid) => tieba.like(tid, pid),
+      },
+      // 短信 = timelynotify 设备推送（ATRI_SMS_KEY 是 device_key，留空=她没有短信）。
+      notify: {
+        configured: smsConfigured,
+        push: async (smsText: string) => {
+          const response = await fetch('https://timelynotify.oicode.cn/push', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              device_key: process.env.ATRI_SMS_KEY,
+              title: '来自亚托莉的短信',
+              body: smsText,
+              group: 'atri',
+              ttl: 3600,
+              sound: 'multiwayinvitation',
+            }),
+          });
+          if (!response.ok) throw new Error(`短信推送失败（HTTP ${response.status}）`);
+        },
       },
     },
-  }),
+    Date.now,
+  ),
   // 规则 = 生活律 + 表情目录。目录住在稳定前缀里吃供应商前缀缓存
   // （逐轮 material 里的那份按未缓存计费）；目录变动只废一次缓存。
   // 渲染必须确定性（按 slug 排序、固定格式），字节不稳缓存永远 miss。
@@ -345,6 +352,9 @@ const material = new LifeMaterial({
   sleepEnd: () => config().sleepEnd,
   wall,
   world,
+  // 微信的门：她得知道自己发不发得出去，才知道该等他还是走短信。
+  wechatRejected: () => bridge.doorClosed,
+  smsConfigured,
   now: Date.now,
 });
 
@@ -386,18 +396,23 @@ const runtime = new Runtime(journal, mind, {
   material: (turn) => material.build(turn.peer, turn).then((built) => built.material),
   send: (peer, part) => bridge.send(peer, part),
   nextBeat,
+  // 开口的闸：材料层判定此刻能不能主动开口——她看到的和她做得到的
+  // 必须是同一件事。
+  reach: (turn) => material.reachFor(turn.peer, turn),
   onComposing: (peer, active) => bridge.composing(peer, active),
   onError,
   timeoutMs: () => config().turnTimeoutMs,
-  // 睡着的她收不到消息：睡眠窗内到达的话推迟到醒来——深夜秒回是机器，
-  // 人早上才看到凌晨的消息。醒来也不必整点爬起来拿手机：加几分钟随机
-  // 的赖床。白天消息照旧只走 debounce；半句话（连词/逗号收尾）多等
-  // 两秒，下文合并进来一起答，不对着半句抢答。
+  // 睡着的她收不到消息：睡眠窗内到达的话推迟到醒来——深夜秒回是机器。
+  // 离醒来不到半小时的话，他这一声就是闹钟（见 wakeForMessage），她知道
+  // 自己是被吵醒的。白天消息照旧只走 debounce；半句话（连词/逗号收尾）
+  // 多等两秒，下文合并进来一起答，不对着半句抢答。
   incomingDue: (content: string) => {
     const c = config();
     const due = Date.now() + c.debounceMs + trailingDebounce(content);
-    const wake = nextWakeAfter(due, c.timezone, c.sleepStart, c.sleepEnd, tonightArousal());
-    return wake > due ? wake + Math.floor(Math.random() * 12 * 60_000) : due;
+    return wakeForMessage(
+      due,
+      nextWakeAfter(due, c.timezone, c.sleepStart, c.sleepEnd, tonightArousal()),
+    );
   },
   concurrency: () => config().concurrency,
   // 聊完后的安静期下限：话音刚落她又「主动想起你」不是人——至少 25 分钟。

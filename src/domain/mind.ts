@@ -56,7 +56,7 @@ const protocol = `需要工具时调用工具；工具与资料只是材料，�
 只返回 JSON（不要代码围栏）：
 {"action":"speak|muse|nothing","parts":[{"type":"text","text":"内容"}],"thought":"未表达的念头，可省略","activity":"此刻在做什么的更新，可省略","pursuit":"在追的事的更新，可省略","moodPulse":{"valence":-1到1,"energy":-1到1,"patience":-1到1,"reason":"简短原因，可省略"},"effects":{"expressed":["已表达的念头 id"],"asked":["本轮真正问到的约定 id"]}}
 
-parts 最多六条；speak 至少一条，muse/nothing 必须为空。图片用 {"type":"image","path":"真实存在的沙箱相对路径"}（先用 list_files 确认）；表情用 {"type":"sticker","slug":"资料目录里真实存在的 slug"}；文字里绝不出现 [表情：…] 这类系统标注格式。effects 只能引用资料中确实看到的对象 id，没有就省略。工具里的时间参数给带时区的 ISO 时间（如 2026-07-01T20:00:00+08:00），时区换算不用你算。moodPulse 是这一拍心里的真实起伏：判断依据是这段经历的内容与语境，如实给，没有波动就省略；reason 写给系统不是台词，绝不出现在 parts 里。activity 是"此刻在做什么"的更新，没有就省略；pursuit 只在真的想立/更新/放下时出现（放下写空字符串）。`;
+parts 最多六条；speak 至少一条，muse/nothing 必须为空。图片用 {"type":"image","path":"真实存在的沙箱相对路径"}（先用 list_files 确认）；表情用 {"type":"sticker","slug":"资料目录里真实存在的 slug"}；文字里绝不出现 [表情：…] 这类系统标注格式。effects 只能引用资料中确实看到的对象 id，没有就省略。工具里的时间参数给带时区的 ISO 时间（如 2026-07-01T20:00:00+08:00），时区换算不用你算。moodPulse 是这一拍心里的真实起伏：判断依据是这段经历的内容与语境，如实给，没有波动就省略；reason 写给系统不是台词，绝不出现在 parts 里。activity 是"此刻在做什么"的更新，没有就省略；pursuit 只在真的想立/更新/放下时出现（放下写空字符串）。mode 是 beat 或 reminder 时你在过自己的日子，action 默认 nothing 或 muse；资料 reach 的 maySpeak 不是 true 时 speak 无效（会被存成念头），想对他说的话写进 thought。`;
 
 const clampAxis = (value: unknown): number => {
   const n = Number(value);

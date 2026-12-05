@@ -1079,6 +1079,19 @@ export class Journal {
     return out;
   }
 
+  /** 自他上次说话以来她送达的气泡数，与其中单方面开口的轮数（beat 轮）：
+   *  微信的门与「别单方面刷屏」共用这份账。左联轮次表——退场了的轮次
+   *  不该让气泡从额度里消失。 */
+  outreachSince(peer: string, since: number): { bubbles: number; turns: number } {
+    const row = this.statement(
+      `SELECT COUNT(*) AS bubbles,
+              COUNT(DISTINCT CASE WHEN t.kind='beat' THEN e.turn_id END) AS turns
+       FROM kernel_events e LEFT JOIN kernel_turns t ON t.id=e.turn_id
+       WHERE e.peer=? AND e.kind='said' AND e.created_at>?`,
+    ).get(peer, since) as { bubbles: unknown; turns: unknown };
+    return { bubbles: Number(row?.bubbles ?? 0), turns: Number(row?.turns ?? 0) };
+  }
+
   /** 按 ID 精确取事件（read_history 的原文核对通道），保持传入顺序，
    *  不存在的 ID 静默跳过。 */
   eventsByIds(
@@ -1164,7 +1177,7 @@ export class Journal {
    *  聊天全被它挤出调度。10 分钟与心跳节拍同量级：催而不轰炸。 */
   private static readonly REMINDER_COOLDOWN = 600_000;
 
-  private refreshReminder(peer: string): void {
+  private refreshReminder(peer: string, cooldownMs = Journal.REMINDER_COOLDOWN): void {
     const now = this.now();
     const due = this.commitments(peer)
       .filter((item) => item.state === 'open' && item.dueAt > 0 && !item.askedAt)
@@ -1179,7 +1192,7 @@ export class Journal {
       next = earliest;
     } else {
       // 有已到期的约定：冷却防风暴（同一条不许十几秒一拍地催）。
-      const cooled = Math.max(now + Journal.REMINDER_COOLDOWN, 0);
+      const cooled = Math.max(now + cooldownMs, 0);
       const future = Math.min(...due.filter((item) => item > now));
       next = Number.isFinite(future) ? Math.min(cooled, future) : cooled;
     }
@@ -1194,9 +1207,10 @@ export class Journal {
 
   /** 提醒拍结束后重算：问过的退场，没问到的保持到期状态（不会因为一次
    *  安静的提醒拍就永远失去下一次提醒机会）。睡眠窗折叠全靠构造器注入
-   *  的 foldReminder 单一通道。 */
-  rearmReminders(peer: string): void {
-    this.transaction(() => this.refreshReminder(peer));
+   *  的 foldReminder 单一通道。cooldownMs 给到时覆盖默认冷却——门关着
+   *  的话她够不着他，十分钟一拍地想同一件事只是烧钱。 */
+  rearmReminders(peer: string, cooldownMs?: number): void {
+    this.transaction(() => this.refreshReminder(peer, cooldownMs));
   }
 
   keepCommitment(

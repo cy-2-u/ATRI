@@ -26,6 +26,9 @@ export interface RuntimeOptions {
   /** 聊完后的安静期下限：无论节拍怎么算，聊完至少这么久她才可能主动
    *  开口。缺省 0（测试直连只看节拍本身）。 */
   quietMs?: number | (() => number);
+  /** 开口的闸（beat/reminder 拍）：材料层按事实判定此刻能不能主动开口。
+   *  缺省不管——测试直连只看模型自己。 */
+  reach?(turn: Turn): { maySpeak: boolean; door: 'open' | 'closed' } | undefined;
   /** 气泡间隔的行走时间：第 2 条起按长度停顿，像在打字。 */
   pacing: boolean | (() => boolean);
   /** 开口反应时长：思考产出首个气泡后到发送前停顿的一小段（她"想了
@@ -120,6 +123,20 @@ export const TRAILING =
   /[,，、;；:：…]$|然后$|就是$|不过$|但是$|可是$|因为$|所以$|而且$|或者$|还是$|再说$|毕竟$/;
 export const trailingDebounce = (text: string): number =>
   TRAILING.test(text.trimEnd()) ? 2000 : 0;
+
+/** 离醒来不到这么久时，他的消息就是闹钟。 */
+const WAKE_BY_MESSAGE_MS = 30 * 60_000;
+
+/** 睡着时收到的消息什么时候处理。wake 是 due 之后的醒来点（due 不在
+ *  睡眠窗里时 wake === due，照常处理）。离醒来还远：等醒来，再加几分钟
+ *  随机的赖床——人早上才看到凌晨的消息，也不必整点爬起来拿手机。离醒来
+ *  不到半小时：他这一声就是闹钟，人是被消息弄醒的，不再给赖床。 */
+export function wakeForMessage(due: number, wake: number, random: () => number = Math.random) {
+  if (wake <= due) return due;
+  return wake - due <= WAKE_BY_MESSAGE_MS
+    ? due + Math.floor(random() * 3 * 60_000)
+    : wake + Math.floor(random() * 12 * 60_000);
+}
 
 export class Runtime {
   private readonly active = new Map<
@@ -257,19 +274,26 @@ export class Runtime {
   }
 
   private async work(peer: string, signal: AbortSignal): Promise<void> {
-    // "输入中"的生命周期 = 从她开始想到气泡说出口：思考（含主动拍）一
-    // 开始就显示——想的时候就是在打字（v3 语义）；气泡到达前清除；多气
-    // 泡之间重新显示并按长度停顿。夜里独处的 diary/tidy 不显示。
+    // "输入中"的生命周期 = 从她开始打字到气泡说出口：对话轮一开始想就
+    // 显示（想的时候就是在打字）；独处的轮（beat/reminder）等真有气泡要
+    // 发了才亮——她多数时候只是想过日子，亮了又没话是一眼能看穿的
+    // 机器味。气泡到达前清除；多气泡之间重新显示并按长度停顿。
     // 打字请求带 8 秒硬顶：fetch 偶发挂起时不守 timeout，一条卡住的指示
     // 请求曾把整条思考链冻在 active 里，她对谁都再也不回。
-    const composing = (active: boolean): Promise<void> =>
-      Promise.race([
+    let typingOn = false;
+    // 认领到任务之后才知道这一轮要不要指示（开头的残件清理不经指示）。
+    let showsTyping = false;
+    let typingEager = false;
+    const composing = async (active: boolean): Promise<void> => {
+      typingOn = active;
+      await Promise.race([
         Promise.resolve(this.options.onComposing?.(peer, active)).then(
           () => undefined,
           () => undefined,
         ),
         pause0(8000),
       ]);
+    };
     const pacingOn =
       typeof this.options.pacing === 'function' ? this.options.pacing() : this.options.pacing;
     // work 内部延迟统一走注入钟（有 clock 才注入；生产留空走真钟）。
@@ -290,7 +314,9 @@ export class Runtime {
       if (first && this.options.reactionMs) {
         // 首气泡的开口反应（她"想了一下"才说）：与思考并行时这是免费的
         // 停顿——生成还在进行，不串行加时；等 think 收口后才走到这里
-        // （全量路径）就是一小段人类节奏的延迟。
+        // （全量路径）就是一小段人类节奏的延迟。独处的轮到这里才点亮
+        // 「输入中」：亮起的这几秒后面一定跟着一句话。
+        if (showsTyping && !typingEager) await composing(true);
         await pause(Math.max(0, this.options.reactionMs(peer)), signal);
         if (signal.aborted || this.stopped) return false;
       }
@@ -350,10 +376,11 @@ export class Runtime {
     if (!job) return;
     const turn = this.journal.claim(peer, job.kind);
     if (!turn) return;
-    const showsTyping = turn.kind !== 'diary' && turn.kind !== 'tidy';
+    showsTyping = turn.kind !== 'diary' && turn.kind !== 'tidy';
+    typingEager = showsTyping && turn.kind === 'chat';
     // true 也必须等待：火后不管的 true 走网络慢了会迟到——false 清完指示
     // 它才到，把指示重新点亮，气泡发完了"输入中"还挂着。
-    if (showsTyping) await composing(true);
+    if (typingEager) await composing(true);
     const pumpPromise = pump();
     try {
       await this.think(turn, signal);
@@ -364,9 +391,9 @@ export class Runtime {
       pumping = false;
       await pumpPromise.catch(() => undefined);
       await drain();
-      // 没有就绪气泡（决定不说/失败/被打断）时把指示收掉，别让"输入中"
-      // 挂死；有气泡则刚被 drain 发完，指示已在发送前清过。
-      if (showsTyping && !this.journal.pending(peer).length) await composing(false);
+      // 指示还亮着才收：决定不说/失败/被打断时别让"输入中"挂死；刚被
+      // drain 发完的，指示已在发送前清过，不再多发一次取消请求。
+      if (typingOn) await composing(false);
       // 气泡都送达后再推迟心跳（安静期）：此刻账面上她已接完话。
       if (!this.stopped && (turn.kind === 'chat' || turn.kind === 'reminder'))
         this.deferBeat(turn.peer);
@@ -396,11 +423,12 @@ export class Runtime {
       deadlineAt: Date.now() + numeric(this.options.timeoutMs),
       sessionId: turn.peer,
     };
+    // 开口的闸：不能开口的拍，渐进气泡一个都不入队（sink 拒收即停渐进）。
+    const gate = this.options.reach?.(turn);
+    const speakable = gate?.maySpeak !== false;
     try {
       const material = await this.options.material(turn);
-      // 渐进投递：气泡闭合即入队，与思考并行发出。sink.draft 返回 false
-      // （轮次被新消息作废）时 Mind 自行降级为纯全量路径。
-      const thought = await this.mind.think(
+      let thought = await this.mind.think(
         turn,
         this.options.persona(),
         // 夜里的 diary/tidy 自带完整材料（当日窗口/记忆清单），对话历史对
@@ -408,11 +436,30 @@ export class Runtime {
         turn.kind === 'diary' || turn.kind === 'tidy' ? [] : await this.history(turn.peer),
         material,
         options,
-        {
-          draft: (ordinal, part) => this.journal.draftOne(turn, ordinal, part),
-        },
+        speakable
+          ? { draft: (ordinal, part) => this.journal.draftOne(turn, ordinal, part) }
+          : { draft: () => false },
       );
       signal.throwIfAborted();
+      // 门关着她还是给了话：不丢，存成「想说没说出口」的念头——门开了
+      // 或者他来了，材料会把它带回来。说过了的效果（expressed/asked）
+      // 不算数：她没说出口。
+      const held = !speakable && thought.action === 'speak';
+      if (held)
+        thought = {
+          ...thought,
+          action: 'muse',
+          parts: [],
+          effects: {},
+          thought:
+            [
+              thought.thought,
+              thought.parts.flatMap((part) => (part.type === 'text' ? [part.text ?? ''] : [])),
+            ]
+              .flat()
+              .filter(Boolean)
+              .join('\n') || '想说点什么，没说出口',
+        };
       // 渐进已收口的轮次（finishDraft 已绑效果）跳过全量 draft；
       // 表情白名单的静默过滤只走全量路径（渐进轻校验已做）。
       if (this.journal.turnState(turn.id) === 'running') {
@@ -431,7 +478,10 @@ export class Runtime {
         this.settleSelf(turn.peer, thought);
       }
       if (thought.thought)
-        this.journal.appendEvent(turn.peer, turn.id, 'muse', { content: thought.thought });
+        this.journal.appendEvent(turn.peer, turn.id, 'muse', {
+          content: thought.thought,
+          ...(held ? { unsaid: true } : {}),
+        });
     } catch (error) {
       // 被打断（他插话/停机）不是渠道故障：interrupted 终态、不落 failure
       // ——failure 计数是 chat 重试的烧钱闸门，打断也计数会让重试资格
@@ -465,7 +515,8 @@ export class Runtime {
           const next = this.options.nextBeat(turn.peer);
           if (next !== undefined) this.journal.schedule(turn.peer, 'beat', next);
         } else if (turn.kind === 'reminder') {
-          this.journal.rearmReminders(turn.peer);
+          // 门关着的提醒拍够不着他：一小时后再想，别十分钟一拍地烧。
+          this.journal.rearmReminders(turn.peer, gate?.door === 'closed' ? 3_600_000 : undefined);
         }
       }
     }

@@ -4,7 +4,7 @@ import { setImmediate as yieldTurn, setTimeout as delay } from 'node:timers/prom
 import { Mind } from '../src/domain/mind.js';
 import type { Model } from '../src/model/types.js';
 import { Journal } from '../src/storage/journal.js';
-import { Runtime, type RuntimeOptions } from '../src/runtime/runtime.js';
+import { Runtime, wakeForMessage, type RuntimeOptions } from '../src/runtime/runtime.js';
 import type { Message } from '../src/model/types.js';
 
 async function until(condition: () => boolean): Promise<void> {
@@ -411,6 +411,158 @@ test('渐进气泡还在发送时不算聊完：安静期从最后一条送达�
     assert.ok(askedAt[0]! >= sentAt.at(-1)!, '推迟必须等气泡全部送达之后');
     const beat = env.journal.jobs().find((job) => job.peer === 'peer' && job.kind === 'beat')!;
     assert.ok(beat.due_at >= sentAt.at(-1)! + quietMs);
+  } finally {
+    await env.close();
+  }
+});
+
+test('门关着的拍不说话：气泡不入队，想说的话存成念头等门开', async () => {
+  // 心跳让她活着，不是催她开口：材料判定这一拍说不上话，模型照样给了
+  // 两条气泡——一个字都不能发出去，但话不丢。
+  const streamed: Model = {
+    async complete(_messages, _tools, opts) {
+      const full = JSON.stringify({
+        action: 'speak',
+        parts: [
+          { type: 'text', text: '早' },
+          { type: 'text', text: '想你了' },
+        ],
+        effects: {},
+      });
+      opts.onDelta?.(full);
+      return {
+        message: { role: 'assistant', content: full },
+        usage: { input: 1, output: 1, cached: 0 },
+      };
+    },
+  };
+  const env = setup(streamed, async () => 'sent', {
+    reach: (turn) =>
+      turn.peer === 'shut' ? { maySpeak: false, door: 'closed' as const } : undefined,
+  });
+  try {
+    env.runtime.start();
+    env.runtime.receive('shut', 'k1', '睡了吗');
+    env.runtime.receive('open', 'k1', '睡了吗');
+    await until(
+      () =>
+        env.journal.events('shut').some((event) => event.kind === 'muse') &&
+        env.journal.events('open').filter((event) => event.kind === 'said').length >= 2,
+    );
+    await delay(40);
+    // 门开着：照常说。
+    assert.equal(env.journal.events('open').filter((event) => event.kind === 'said').length, 2);
+    // 门关着：一条都没发，两条气泡的话并成一条「想说没说出口」的念头。
+    assert.equal(
+      env.journal.events('shut').some((event) => event.kind === 'said'),
+      false,
+    );
+    assert.deepEqual(env.journal.pending('shut'), []);
+    const muse = env.journal.events('shut').find((event) => event.kind === 'muse')!;
+    assert.deepEqual(JSON.parse(muse.content), { content: '早\n想你了', unsaid: true });
+  } finally {
+    await env.close();
+  }
+});
+
+test('门关着的提醒拍够不着他：一小时后再想，不是十分钟一拍', async () => {
+  const env = setup(reply, async () => 'sent', {
+    reach: () => ({ maySpeak: false, door: 'closed' as const }),
+  });
+  try {
+    env.runtime.start();
+    env.journal.receive('peer', '1', '到点提醒我背单词');
+    env.journal.keepCommitment('peer', {
+      content: '提醒背单词',
+      kind: 'reminder',
+      sources: [env.journal.events('peer')[0]!.id],
+      dueAt: Date.now() - 1000,
+      recurring: 'none',
+    });
+    env.journal.schedule('peer', 'reminder', Date.now());
+    env.runtime.receive('peer', '2', '在吗'); // 唤醒调度：chat 与 reminder 都到期
+    await until(() => {
+      const job = env.journal.jobs().find((item) => item.kind === 'reminder');
+      return job !== undefined && job.due_at - Date.now() > 50 * 60_000;
+    });
+  } finally {
+    await env.close();
+  }
+});
+
+test('睡着时收到的消息：离醒来还远就等醒来再赖一会儿，不到半小时就是闹钟', () => {
+  const due = 1_000_000_000;
+  const minute = 60_000;
+  // 不在睡眠窗里：照常处理。
+  assert.equal(
+    wakeForMessage(due, due, () => 0.99),
+    due,
+  );
+  // 凌晨来、离醒来还远：等醒来，再赖 0–12 分钟。
+  assert.equal(
+    wakeForMessage(due, due + 3 * 60 * minute, () => 0),
+    due + 180 * minute,
+  );
+  const snooze = wakeForMessage(due, due + 3 * 60 * minute, () => 0.99);
+  assert.ok(snooze > due + 180 * minute && snooze < due + 192 * minute);
+  // 离醒来不到半小时：他这一声就是闹钟，两三分钟内醒，不再赖床。
+  assert.equal(
+    wakeForMessage(due, due + 29 * minute, () => 0),
+    due,
+  );
+  const stirred = wakeForMessage(due, due + 20 * minute, () => 0.99);
+  assert.ok(stirred > due && stirred < due + 3 * minute);
+});
+
+test('「输入中」跟着话走：安静的独处拍不亮，对话轮一想就亮', async () => {
+  // 每个心跳拍一开始就点亮「输入中」，多数拍却什么都不说——他看到的是
+  // 一天十几次「对方正在输入…」然后没有下文。
+  const typing: [string, boolean][] = [];
+  let round = 0;
+  const model: Model = {
+    async complete() {
+      round++;
+      const content =
+        round === 3
+          ? '{"action":"speak","parts":[{"type":"text","text":"在呢"}],"effects":{}}'
+          : '{"action":"muse","parts":[],"thought":"想喝茶","effects":{}}';
+      return {
+        message: { role: 'assistant', content },
+        usage: { input: 1, output: 1, cached: 0 },
+      };
+    },
+  };
+  const env = setup(model, async () => 'sent', {
+    onComposing: (peer, active) => {
+      typing.push([peer, active]);
+      return Promise.resolve();
+    },
+    reactionMs: () => 5,
+  });
+  try {
+    env.runtime.start();
+    // 安静的 beat：一个指示请求都没有。
+    env.runtime.schedule('peer', Date.now());
+    await until(() => env.journal.events('peer').some((event) => event.kind === 'muse'));
+    await delay(30);
+    assert.deepEqual(typing, []);
+    // 对话轮：一想就亮，没话也收掉。
+    env.runtime.receive('peer', 'k1', '在吗');
+    await until(() => typing.length >= 2);
+    await delay(30);
+    assert.deepEqual(typing, [
+      ['peer', true],
+      ['peer', false],
+    ]);
+    // 要说话的 beat：气泡发出前才亮，亮了后面一定跟着一句话。
+    typing.length = 0;
+    env.runtime.schedule('peer', Date.now());
+    await until(() => env.journal.events('peer').some((event) => event.kind === 'said'));
+    await delay(30);
+    assert.deepEqual(typing, [
+      ['peer', true],
+      ['peer', false],
+    ]);
   } finally {
     await env.close();
   }

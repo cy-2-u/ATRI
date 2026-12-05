@@ -345,6 +345,61 @@ test('过程数据退场：终态轮次连投递件与效果行一起走，未�
   }
 });
 
+test('自他上次说话以来的账：气泡数与单方面开口的轮数分着数', () => {
+  // 微信的额度按气泡算，「别单方面刷屏」按轮算——同一份账两个口径。
+  const env = fixture();
+  try {
+    env.journal.receive('peer', '1', '在吗');
+    env.advance(); // 她回话总在他之后：账面时间要往前走
+    const since = env.journal.self().lastReceivedAt;
+    const say = (kind: 'chat' | 'beat', texts: string[]) => {
+      const turn = env.journal.begin('peer', kind);
+      env.journal.draft(
+        turn,
+        texts.map((text) => ({ type: 'text' as const, text })),
+      );
+      for (const item of env.journal.pending('peer')) {
+        env.journal.startDelivery(item.id);
+        env.journal.delivery(item.id, 'sent');
+      }
+    };
+    say('chat', ['在', '怎么啦']);
+    say('beat', ['对了']);
+    say('beat', ['还有一件事', '哈哈哈']);
+    assert.deepEqual(env.journal.outreachSince('peer', since), { bubbles: 5, turns: 2 });
+    // 他再开口：账从头算。
+    env.journal.receive('peer', '2', '没事');
+    assert.deepEqual(env.journal.outreachSince('peer', env.journal.self().lastReceivedAt), {
+      bubbles: 0,
+      turns: 0,
+    });
+  } finally {
+    env.close();
+  }
+});
+
+test('提醒拍的冷却可加长：门关着够不着他，一小时后再想', () => {
+  const env = fixture();
+  try {
+    env.journal.receive('peer', '1', '明天提醒我背单词');
+    env.journal.keepCommitment('peer', {
+      content: '提醒背单词',
+      kind: 'reminder',
+      sources: [env.journal.events('peer')[0]!.id],
+      dueAt: 500, // 已到期
+      recurring: 'none',
+    });
+    env.advance(); // now = 2000
+    const due = () => env.journal.jobs().find((job) => job.kind === 'reminder')!.due_at;
+    env.journal.rearmReminders('peer');
+    assert.equal(due(), 2000 + 600_000);
+    env.journal.rearmReminders('peer', 3_600_000);
+    assert.equal(due(), 2000 + 3_600_000);
+  } finally {
+    env.close();
+  }
+});
+
 test('用量流水超龄退场', () => {
   const env = fixture();
   try {

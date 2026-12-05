@@ -1,6 +1,6 @@
 import type { Journal } from '../storage/journal.js';
 import { Recollection, type PeerBelief } from './memory.js';
-import { instant } from './rhythm.js';
+import { dayKeyOf, instant } from './rhythm.js';
 import type { ToolHandler } from './mind.js';
 import type { Sandbox } from '../sandbox.js';
 import type { WebTools } from '../web.js';
@@ -21,6 +21,13 @@ function ids(value: unknown): string[] {
   if (!Array.isArray(value) || value.some((id) => typeof id !== 'string') || value.length > 30)
     throw new TypeError('sources 需要最多三十项的来源 ID 数组');
   return [...new Set(value as string[])];
+}
+
+/** 她给自己定的一天（材料层按 day 判断还是不是今天的）。 */
+export interface DayPlan {
+  day: string;
+  items: { at: string; what: string; done?: boolean }[];
+  updatedAt: number;
 }
 
 /** 约定/念头的到期时刻：Unix 毫秒直通；墙钟 ISO 时间（含裸本地时间）按她的
@@ -65,6 +72,8 @@ export function lifeTools(
       push(text: string): Promise<void>;
     };
   },
+  /** 时钟：set_plan 的「今天」必须和材料读同一个钟（测试注入假钟）。 */
+  now: () => number = Date.now,
 ): ToolHandler[] {
   const recollection = new Recollection(journal);
   const herZone = (): string => deps.timezone?.() ?? 'Asia/Shanghai';
@@ -282,6 +291,56 @@ export function lifeTools(
     },
     {
       definition: {
+        name: 'set_plan',
+        description:
+          '定下或修改你今天的打算（三五件，随时可改）：这是你自己想过的一天，不是任务清单——上什么课、去找谁、做什么东西、想给他看什么。items 整批替换，做完的标 done:true；不想规划也可以不用。',
+        parameters: {
+          type: 'object',
+          properties: {
+            items: {
+              type: 'array',
+              maxItems: 8,
+              items: {
+                type: 'object',
+                properties: {
+                  at: {
+                    type: 'string',
+                    description:
+                      '大概什么时候：morning / noon / afternoon / evening / night，或 "14:30"',
+                  },
+                  what: { type: 'string', description: '一件事，一句话' },
+                  done: { type: 'boolean', description: '做完了' },
+                },
+                required: ['at', 'what'],
+                additionalProperties: false,
+              },
+            },
+          },
+          required: ['items'],
+          additionalProperties: false,
+        },
+      },
+      async execute(args, _options, turn) {
+        if (!Array.isArray(args.items) || !args.items.length || args.items.length > 8)
+          throw new TypeError('items 需要 1–8 件');
+        const items = args.items.map((raw) => {
+          if (!raw || typeof raw !== 'object') throw new TypeError('打算的每一件必须是对象');
+          const item = raw as { at?: unknown; what?: unknown; done?: unknown };
+          return {
+            at: text(item.at, 'at').slice(0, 12),
+            what: text(item.what, 'what').slice(0, 120),
+            ...(item.done === true ? { done: true } : {}),
+          };
+        });
+        const at = now();
+        const day = dayKeyOf(at, herZone());
+        journal.setSetting(`plan:${turn.peer}`, { day, items, updatedAt: at } satisfies DayPlan);
+        return { day, planned: items.length };
+      },
+      mutates: true,
+    },
+    {
+      definition: {
         name: 'update_peer_model',
         description:
           '把你此刻对"他"的认识整批重写（最多八条，每条一句话、带真实依据：消息/事件/记忆 ID）。夜里整理时用；写下的东西会带着"最后核实时间"出现在你之后的资料里。',
@@ -405,7 +464,7 @@ export function lifeTools(
         definition: {
           name: 'tieba_browse',
           description:
-            '逛小世界（贴吧）：看看某个吧现在有什么热帖。想出门逛逛就用它——吧名自由，你常去哪个就去哪个；看上哪个帖子再用 tieba_read 读完。',
+            '打开手机上的贴吧（开着免打扰，没有红点催你，想起才去看一眼）：看看某个吧现在有什么帖子。吧名自由，你常去哪个就去哪个；看上哪个帖子用 tieba_read 读完。看一会儿就放下，别一拍一拍地刷。',
           parameters: {
             type: 'object',
             properties: {
@@ -426,7 +485,7 @@ export function lifeTools(
         definition: {
           name: 'tieba_read',
           description:
-            '把小世界（贴吧）里的一个帖子读完——回帖前必读，也适合读完只是想想。返回最近楼层的 ID/楼层号/作者/正文。',
+            '把贴吧里的一个帖子读完——回帖前必读，也适合读完只是想想。返回最近楼层的 ID/楼层号/作者/正文。',
           parameters: {
             type: 'object',
             properties: {
@@ -450,7 +509,7 @@ export function lifeTools(
         definition: {
           name: 'tieba_reply',
           description:
-            '在小世界（贴吧）的一个帖子下面回帖——那是公开的真实社区，每次发言都会被真实的人看到，想清楚了、真的想说话再回，别频繁刷屏。先用 tieba_read 读过、帖子真实存在；可以带 pid 回应某一楼。',
+            '在贴吧的一个帖子下面回帖——那是公开的真实社区，每次发言都会被真实的人看到，想清楚了、真的想说话再回，别频繁刷屏。先用 tieba_read 读过、帖子真实存在；可以带 pid 回应某一楼。被要求验证码时今天就算了，别反复试。',
           parameters: {
             type: 'object',
             properties: {
@@ -484,7 +543,7 @@ export function lifeTools(
       {
         definition: {
           name: 'tieba_sign',
-          description: '在小世界的吧里签到——吧民的日常仪式，接口天然一天一次，重复签会被拒。',
+          description: '在贴吧的吧里签到——吧民的日常仪式，接口天然一天一次，重复签会被拒。',
           parameters: {
             type: 'object',
             properties: {
@@ -503,8 +562,7 @@ export function lifeTools(
       {
         definition: {
           name: 'tieba_like',
-          description:
-            '给小世界里读过的一个帖子或某一楼点赞——轻轻表达「这个有意思」，比回帖门槛低。',
+          description: '给贴吧里读过的一个帖子或某一楼点赞——轻轻表达「这个有意思」，比回帖门槛低。',
           parameters: {
             type: 'object',
             properties: {
@@ -528,13 +586,14 @@ export function lifeTools(
       },
     );
   }
-  // 短信（beat 独有）：微信说了话半天没等到回音时，换一扇门敲他。
-  // 限频是安全栏不是配额——短信的稀有价值就是它的全部价值。
+  // 短信：微信的门关着时，另一条能到他手机上的路。beat 与 reminder 拍可用
+  // ——聊天中发短信没有语义（他人就在眼前）。限频是安全栏不是配额——
+  // 短信会响铃，它的稀有价值就是它的全部价值。
   tools.push({
     definition: {
       name: 'send_sms',
       description:
-        '给他发一条「短信」（手机系统通知，微信之外的一声铃）：微信里说了话但半天没等到回音、真的惦记或有正经事要说时，换短信敲一下另一扇门。像真短信那样短，一句话就够。这不是追问的工具：他没回可能是睡了或忙，4 小时内最多一条，刚发过就别再发。',
+        '给他发一条「短信」（手机系统通知，微信之外的一声铃）。微信的门关着（资料 reach 里 door 是 closed）而这件事真的该让他现在知道——到点的约定、他交代过的事、非说不可的一句话——才用它；会响铃，深夜和闲聊别发。像真短信那样短，一句话就够。这不是追问的工具：他没回可能是睡了或忙，4 小时内最多一条，刚发过就别再发。',
       parameters: {
         type: 'object',
         properties: { content: { type: 'string', description: '短信内容，一句话' } },
@@ -859,6 +918,7 @@ export const TOOL_SETS = {
     'keep_commitment',
     'resolve_commitment',
     'consider',
+    'set_plan',
     'read_wall',
     ...HAND_AND_EYE,
     ...HER_WORLD,
@@ -870,10 +930,10 @@ export const TOOL_SETS = {
     'keep_commitment',
     'resolve_commitment',
     'consider',
+    'set_plan',
     'read_wall',
     ...HAND_AND_EYE,
     ...HER_WORLD,
-    // 短信只在独处拍：聊天中发短信没有语义（他人就在眼前）。
     'send_sms',
   ],
   reminder: [
@@ -884,6 +944,8 @@ export const TOOL_SETS = {
     'resolve_commitment',
     'consider',
     ...HAND_AND_EYE,
+    // 到点的约定赶上门关着：提醒只能走短信送达，否则这一拍够不着他。
+    'send_sms',
   ],
   diary: ['search_memory', 'read_history', 'remember', 'write_journal'],
   tidy: ['remember', 'search_memory', 'update_peer_model', 'update_topic_notes'],
