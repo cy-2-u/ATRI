@@ -537,6 +537,32 @@ async function refreshJournal() {
         }));
       return [...idle, ...flashes].sort((a, b) => b.at - a.at);
     }
+    if (journalSub === 'phone') {
+      // 她手机上和别人（室友、同学、家人）的往来：谁发来的、她回了谁。
+      const events = await api('/api/events?kinds=dm');
+      return events
+        .map((e) => {
+          let who = '',
+            text = e.content,
+            mine = false;
+          try {
+            const parsed = JSON.parse(e.content);
+            who = parsed.who;
+            text = parsed.text;
+            mine = parsed.dir === 'out';
+          } catch {
+            /* 原样 */
+          }
+          return {
+            id: e.id,
+            at: e.created_at,
+            title: mine ? `她 → ${who}` : `${who} → 她`,
+            body: text,
+            badge: '',
+          };
+        })
+        .sort((a, b) => b.at - a.at);
+    }
     const commitments = await api('/api/commitments');
     return commitments
       .map((c) => ({
@@ -562,6 +588,7 @@ async function refreshJournal() {
         diary: '夜深时她会自己写日记。',
         memories: '还没有记下的东西。',
         thoughts: '她此刻没有存着的念头。',
+        phone: '她的手机还很安静：室友、同学、家人的消息会出现在这里。',
         commitments: '没有挂着的约定。',
       }[journalSub],
     );

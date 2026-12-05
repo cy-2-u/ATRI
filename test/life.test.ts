@@ -8,17 +8,19 @@ import { Journal } from '../src/storage/journal.js';
 import { Mind, parseThought, type ToolHandler } from '../src/domain/mind.js';
 import { LifeMaterial, silenceBasis } from '../src/domain/material.js';
 import {
+  clockToday,
   inSleepMinutes,
   jitteredSleepWindow,
   localMidnightOf,
   minutesOfDay,
   nextWakeAfter,
+  planWake,
   sleepDayKeyOf,
   sleepWindow,
   wokeAtToday,
 } from '../src/domain/rhythm.js';
 import { Runtime } from '../src/runtime/runtime.js';
-import { lifeTools, TOOL_SETS } from '../src/domain/tools.js';
+import { lifeTools, TOOL_SETS, type DayPlan } from '../src/domain/tools.js';
 import type { Reach } from '../src/domain/reach.js';
 import { Wall } from '../src/wall.js';
 import type { Model } from '../src/model/types.js';
@@ -1049,6 +1051,50 @@ test('材料：被他的消息叫醒是事实——离醒来不到半小时的�
     journal.receive('peer', 'k2', '睡不着');
     at += 60_000;
     assert.equal((await build()).material.wokeBy, undefined);
+  } finally {
+    journal.close();
+  }
+});
+
+test('打算定了钟点的：下一拍提前到那个钟点（只提前不推后），太近、做完、非钟点、别的日子都不动', async () => {
+  const now = Date.parse('2026-12-05T14:00:00+08:00');
+  const at = (clock: string) => Date.parse(`2026-12-05T${clock}:00+08:00`);
+  const plan: DayPlan = {
+    day: '2026-12-05',
+    updatedAt: now,
+    items: [
+      { at: '14:30', what: '去图书馆' },
+      { at: 'evening', what: '散步' },
+      { at: '21:00', what: '给妈妈打电话', done: true },
+      { at: '25:00', what: '坏钟点' },
+    ],
+  };
+  const due = now + 60 * 60_000;
+  assert.equal(planWake(due, plan, now, 'Asia/Shanghai'), at('14:30'));
+  // 钟点比自然下一拍还晚：不推后。
+  assert.equal(planWake(now + 10 * 60_000, plan, now, 'Asia/Shanghai'), now + 10 * 60_000);
+  // 离现在不到十分钟：不为它再醒一拍。
+  assert.equal(planWake(due, { ...plan, items: [{ at: '14:05' }] }, now, 'Asia/Shanghai'), due);
+  assert.equal(planWake(due, { ...plan, day: '2026-12-04' }, now, 'Asia/Shanghai'), due);
+  assert.equal(planWake(due, undefined, now, 'Asia/Shanghai'), due);
+  assert.equal(clockToday('14:30 左右', now, 'Asia/Shanghai'), at('14:30'));
+  assert.equal(clockToday('下午两点半', now, 'Asia/Shanghai'), undefined);
+  // 材料里钟点刚到的那件说出来；过了那一阵就只是过去的打算。
+  let seen = at('14:31');
+  const journal = new Journal(':memory:', () => seen);
+  try {
+    journal.setSetting('plan:peer', plan);
+    const life = new LifeMaterial(bare(journal, () => seen));
+    const build = () =>
+      life.build('peer', { id: 't', peer: 'peer', version: 0, kind: 'beat' }) as Promise<{
+        material: { plan?: { items: { at: string }[] } };
+      }>;
+    assert.deepEqual(
+      (await build()).material.plan?.items.map((item) => item.at),
+      ['14:30，到点了', 'evening', '21:00', '25:00'],
+    );
+    seen = at('15:30');
+    assert.equal((await build()).material.plan?.items[0]?.at, '14:30');
   } finally {
     journal.close();
   }

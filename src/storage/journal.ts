@@ -545,13 +545,13 @@ export class Journal {
   }
 
   /** 通用事件写入（日记段等模型产出的持久记录）。 */
-  appendEvent(peer: string, turnId: string, kind: string, content: unknown): string {
+  appendEvent(peer: string, turnId: string | null, kind: string, content: unknown): string {
     return this.transaction(() => {
       this.statement('INSERT OR IGNORE INTO kernel_peers(id) VALUES(?)').run(peer);
       const id = shortId();
       this.statement(
         'INSERT INTO kernel_events(id,peer,turn_id,kind,content,created_at) VALUES(?,?,?,?,?,?)',
-      ).run(id, peer, turnId, kind, JSON.stringify(content), this.now());
+      ).run(id, peer, turnId ?? null, kind, JSON.stringify(content), this.now());
       return id;
     });
   }

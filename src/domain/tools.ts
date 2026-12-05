@@ -1,4 +1,5 @@
 import type { Journal } from '../storage/journal.js';
+import { chatLine } from './companions.js';
 import { Recollection, type PeerBelief } from './memory.js';
 import { dayKeyOf, instant } from './rhythm.js';
 import type { ToolHandler } from './mind.js';
@@ -71,6 +72,8 @@ export function lifeTools(
       configured(): boolean;
       push(text: string): Promise<void>;
     };
+    /** 她手机里的人（朋友、家人）：message_friend 的收件人名单。 */
+    companions?: { people(): { name: string; role: string }[] };
   },
   /** 时钟：set_plan 的「今天」必须和材料读同一个钟（测试注入假钟）。 */
   now: () => number = Date.now,
@@ -127,6 +130,15 @@ export function lifeTools(
       },
       async execute(args, _options, turn) {
         const render = (row: { id: string; kind: string; content: string; created_at: number }) => {
+          // 朋友的消息不是「他/你」二分的对话：带名字原样给回。
+          const line = row.kind === 'dm' ? chatLine(row) : undefined;
+          if (line)
+            return {
+              id: row.id,
+              who: line.dir === 'out' ? `你→${line.who}` : line.who,
+              text: line.text,
+              at: row.created_at,
+            };
           let text = row.content;
           try {
             const part = JSON.parse(row.content) as {
@@ -629,6 +641,38 @@ export function lifeTools(
     },
     mutates: true,
   });
+  // 给朋友发微信：只往她自己的手机里写一行（dm 事件），不惊动任何人；
+  // 朋友回不回是他们那边的事（Companions）。
+  const friends = deps.companions?.people();
+  if (friends?.length)
+    tools.push({
+      definition: {
+        name: 'message_friend',
+        description: '给朋友发微信：回他们发来的，或主动找谁说说话。朋友有自己的事，不一定马上回。',
+        parameters: {
+          type: 'object',
+          properties: {
+            to: {
+              type: 'string',
+              enum: friends.map((person) => person.name),
+              description: '发给谁',
+            },
+            text: { type: 'string', description: '消息正文，一两句' },
+          },
+          required: ['to', 'text'],
+          additionalProperties: false,
+        },
+      },
+      async execute(args, _options, turn) {
+        const who = text(args.to, 'to');
+        if (!friends.some((person) => person.name === who))
+          throw new TypeError('这个人不在你的手机里');
+        const content = text(args.text, 'text').slice(0, 300);
+        journal.appendEvent(turn.peer, turn.id, 'dm', { dir: 'out', who, text: content });
+        return { ok: true, to: who, text: content };
+      },
+      mutates: true,
+    });
   if (deps.sandbox) {
     const sandbox = deps.sandbox;
     tools.push(
@@ -924,6 +968,7 @@ export const TOOL_SETS = {
     'read_wall',
     ...HAND_AND_EYE,
     ...HER_WORLD,
+    'message_friend',
   ],
   beat: [
     'search_memory',
@@ -936,6 +981,7 @@ export const TOOL_SETS = {
     'read_wall',
     ...HAND_AND_EYE,
     ...HER_WORLD,
+    'message_friend',
     'send_sms',
   ],
   reminder: [
@@ -947,6 +993,7 @@ export const TOOL_SETS = {
     'consider',
     ...HAND_AND_EYE,
     // 到点的约定赶上门关着：提醒只能走短信送达，否则这一拍够不着他。
+    'message_friend',
     'send_sms',
   ],
   diary: ['search_memory', 'read_history', 'remember', 'write_journal'],

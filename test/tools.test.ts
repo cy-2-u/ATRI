@@ -183,6 +183,7 @@ test('TOOL_SETS 全集不变量：每个注册工具必须至少进一个白名�
           sign: async () => ({ count: 8 }),
           like: async () => {},
         },
+        companions: { people: () => [{ name: '林小雨', role: '室友' }] },
       }).map((t) => t.definition.name),
     );
     const whitelisted = new Set<string>(Object.values(TOOL_SETS).flat());

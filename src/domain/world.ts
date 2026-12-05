@@ -4,10 +4,10 @@ import { dayKeyOf, minutesOfDay } from './rhythm.js';
 
 /** 她的世界（游戏式低成本模拟）：她周围的人与校园生活。三条原则——
  *  玩家视线外的世界不渲染（她的拍就是世界的钟，step 只在 beat 拍推进，
- *  拍间世界不存在）；NPC 零 LLM（人物与事件全从数据模板生成，她转述时
- *  用自己的话）；世界不另立账本（当日事件只在材料与她的日记/记忆里
+ *  拍间世界不存在）；世界不另立账本（当日事件只在材料与她的日记/记忆里
  *  存续——人本来就是这样记事的：昨天的琐事记得，上月的琐事只记得
- *  写下来的）。
+ *  写下来的）。剧情与琐事从数据模板生成；只有「朋友发来的消息」走一次
+ *  小调用（见 companions.ts）——模板说不出一个人的口气。
  *
  *  世界的钟不是轮回：terms 是一根真实日历轴（教学周→考试周→假期→
  *  下学期新课表，Persona/Stardew 的共识——学期与场景查表切换，而不是
@@ -17,12 +17,23 @@ import { dayKeyOf, minutesOfDay } from './rhythm.js';
  *  学期继续过——记得按时往 world.json 里补新学期。 */
 
 export type Scene = 'campus' | 'home';
+/** 会给她发消息的人（chat 存在才算）：style 是说话方式，initiate 是一拍里
+ *  主动找她的概率，reply 是她回话后朋友回她的概率（缺省 0.75——已读不回
+ *  也是常态）。 */
+export interface WorldChat {
+  style: string;
+  initiate?: number;
+  reply?: number;
+}
 export interface WorldCast {
   name: string;
   role: string;
   trait: string;
   where: Scene;
+  chat?: WorldChat;
 }
+/** 会给她发消息的人（chat 配置齐全的 cast 成员）。 */
+export type WorldFriend = WorldCast & { chat: WorldChat };
 export interface WorldSlot {
   start: string;
   end: string;
@@ -119,11 +130,23 @@ function parseWorld(raw: unknown, source: string): WorldData {
     for (const key of ['name', 'role', 'trait'])
       if (typeof c[key] !== 'string' || !(c[key] as string).trim())
         throw new TypeError(`${source}: cast.${key} 必须是非空字符串`);
+    const chat = c.chat as Record<string, unknown> | undefined;
+    if (chat !== undefined && (typeof chat?.style !== 'string' || !chat.style.trim()))
+      throw new TypeError(`${source}: cast.${c.name}.chat.style 必须是非空字符串`);
     return {
       name: c.name as string,
       role: c.role as string,
       trait: c.trait as string,
       where: sceneOf(c.where, source, `cast.${c.name}.where`),
+      ...(chat
+        ? {
+            chat: {
+              style: chat.style as string,
+              ...(typeof chat.initiate === 'number' ? { initiate: chat.initiate } : {}),
+              ...(typeof chat.reply === 'number' ? { reply: chat.reply } : {}),
+            },
+          }
+        : {}),
     };
   });
   // terms：一根真实的日历轴。逐段校验形状，再校验区间递增不重叠。
@@ -346,11 +369,19 @@ export class WorldSim {
       // 怎么用这份资料（被问今天过得怎么样时有真事可说、不必每拍汇报）
       // 在系统提示里说一次，这里只给此刻的事实。
       note: `现在是${when}${term.note ? `：${term.note}` : ''}。`,
-      cast: this.data.cast.filter((person) => person.where === term.scene),
+      // 人在场就够：chat 里的文风与概率是给 Companions 的，不进她的材料。
+      cast: this.data.cast
+        .filter((person) => person.where === term.scene)
+        .map(({ name, role, trait }) => ({ name, role, trait })),
       schedule: this.scheduleNow(now, timeZone, term),
       today: state.events.map((event) => event.text),
       arcs,
     };
+  }
+
+  /** 会给她发消息的人（不在同一个场景也能发：放假了室友照样会找她聊）。 */
+  chatty(): WorldFriend[] {
+    return this.data.cast.filter((person): person is WorldFriend => Boolean(person.chat));
   }
 
   /** 夜里日记的素材：昨日+今日的世界事件（日记点在凌晨时「今天」刚开始，

@@ -418,7 +418,9 @@ ${
       .split(',')
       .map((kind) => kind.trim())
       .filter((kind) =>
-        ['received', 'said', 'diary', 'muse', 'failure', 'experienced', 'attempted'].includes(kind),
+        ['received', 'said', 'diary', 'muse', 'failure', 'experienced', 'attempted', 'dm'].includes(
+          kind,
+        ),
       );
     const limit = Number((request.query as { limit?: string } | undefined)?.limit ?? 500);
     return options.journal.events(

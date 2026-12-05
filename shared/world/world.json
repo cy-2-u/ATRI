@@ -5,27 +5,44 @@
       "name": "林小雨",
       "role": "室友",
       "trait": "爱凑热闹，藏不住话，有什么新鲜事第一个嚷嚷",
+      "chat": {
+        "style": "语速快，爱用感叹号，什么事都先「啊啊啊」，八卦和吃的最多",
+        "initiate": 0.1
+      },
       "where": "campus"
     },
     {
       "name": "陈默",
       "role": "室友",
       "trait": "安静，常戴耳机，会画画，偶尔蹦出一句冷幽默",
+      "chat": { "style": "话少，经常只回几个字，偶尔一句冷幽默", "initiate": 0.04, "reply": 0.6 },
       "where": "campus"
     },
     {
       "name": "周言",
       "role": "同学",
       "trait": "高数课邻座，借笔记认识的，人靠谱话不多",
+      "chat": { "style": "客气靠谱，说事说清楚，学习和课程相关的最多", "initiate": 0.05 },
       "where": "campus"
     },
     {
       "name": "妈妈",
       "role": "家人",
       "trait": "爱唠叨，每周打电话，关心都落在具体小事上",
+      "chat": {
+        "style": "唠叨，关心落在吃没吃饭、穿没穿暖、钱够不够上",
+        "initiate": 0.08,
+        "reply": 0.9
+      },
       "where": "home"
     },
-    { "name": "爸爸", "role": "家人", "trait": "话少，电话里就几句，但句句都是事", "where": "home" }
+    {
+      "name": "爸爸",
+      "role": "家人",
+      "trait": "话少，电话里就几句，但句句都是事",
+      "chat": { "style": "话短，就事论事，常常只发一句", "initiate": 0.02, "reply": 0.5 },
+      "where": "home"
+    }
   ],
   "terms": [
     {

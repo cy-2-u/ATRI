@@ -124,6 +124,37 @@ export function localMidnightOf(at: number, timeZone: string): number {
   return at - minutesOfDay(at, timeZone) * 60000;
 }
 
+/** 打算里的钟点（开头的 "14:30"）换成她时区里当天的毫秒；不是钟点就不算。 */
+export function clockToday(text: string, now: number, timeZone: string): number | undefined {
+  const match = /^\s*(\d{1,2}):(\d{2})(?!\d)/.exec(text);
+  if (!match) return undefined;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour > 23 || minute > 59) return undefined;
+  return localMidnightOf(now, timeZone) + (hour * 60 + minute) * 60000;
+}
+
+/** 离现在太近的钟点不值得专门再醒一拍：刚过完一拍几分钟又醒，是闹钟不是想起。 */
+const PLAN_WAKE_GAP_MS = 10 * 60_000;
+
+/** 她给打算定了钟点的，到点那一拍别睡过头：下一拍不晚于最近的那个钟点
+ *  （只提前不推后——只是让一拍落在她想过要做事的时刻）。 */
+export function planWake(
+  due: number,
+  plan: { day: string; items: { at: string; done?: boolean }[] } | undefined,
+  now: number,
+  timeZone: string,
+): number {
+  if (plan?.day !== dayKeyOf(now, timeZone)) return due;
+  let next = due;
+  for (const item of plan.items) {
+    if (item.done) continue;
+    const at = clockToday(item.at, now, timeZone);
+    if (at !== undefined && at >= now + PLAN_WAKE_GAP_MS && at < next) next = at;
+  }
+  return next;
+}
+
 /** 当天睡眠窗口的生理抖动：按本地日期哈希把入睡时刻平移 ±45 分钟，
  *  醒来时刻随长度守恒平移。同一天内稳定，跨天缓慢变化——她不会每天
  *  在同一分钟睡着。只抖入睡点、窗口长度不变：两端独立抖会把短窗

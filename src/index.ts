@@ -11,7 +11,7 @@ import { httpTransport } from './model/http.js';
 import type { Endpoint } from './model/types.js';
 import { Mind } from './domain/mind.js';
 import { LifeMaterial } from './domain/material.js';
-import { lifeTools, TOOL_SETS } from './domain/tools.js';
+import { lifeTools, TOOL_SETS, type DayPlan } from './domain/tools.js';
 import { EmbeddingClient, dripBackfill } from './domain/embeddings.js';
 import { beatDelay } from './domain/state.js';
 import {
@@ -19,6 +19,7 @@ import {
   eveningArousalMinutes,
   localMidnightOf,
   nextWakeAfter,
+  planWake,
   sleepDayKeyOf,
   wokeAtToday,
 } from './domain/rhythm.js';
@@ -34,6 +35,7 @@ import { createServer } from './server.js';
 import { Wall } from './wall.js';
 import { WebDavBackup } from './backup.js';
 import { WorldSim } from './domain/world.js';
+import { Companions } from './domain/companions.js';
 
 /** 装配层：把内核、身体、感官与管理面接成一个可运行的进程。
  *  她的一切都在这里获得宿主：数据库、人格、心跳、夜与手眼。 */
@@ -223,6 +225,13 @@ const router = new ModelRouter(() => settings.routes(), httpTransport, {
   },
 });
 
+// 会给她发消息的人：室友、同学、家人。她独处的拍里才翻手机。
+const companions = new Companions(journal, world, router, {
+  now: Date.now,
+  timeZone: () => config().timezone,
+  random: Math.random,
+});
+
 const mind = new Mind(
   router,
   journal,
@@ -264,6 +273,7 @@ const mind = new Mind(
           if (!response.ok) throw new Error(`短信推送失败（HTTP ${response.status}）`);
         },
       },
+      companions,
     },
     Date.now,
   ),
@@ -350,6 +360,7 @@ const material = new LifeMaterial({
   // 微信的门：她得知道自己发不发得出去，才知道该等他还是走短信。
   wechatRejected: () => bridge.doorClosed,
   smsConfigured,
+  companions,
   now: Date.now,
 });
 
@@ -361,22 +372,26 @@ const bridge = new WechatBridge(journal, onError, {
 });
 
 // 下一拍：人格节拍 + 抖动 + 睡眠窗。心跳关掉就不再排拍。
-const nextBeat = (): number | undefined => {
+const nextBeat = (peer: string): number | undefined => {
   const c = config();
   if (!c.heartbeat) return undefined;
   const now = Date.now();
   const arousal = tonightArousal();
   const self = journal.self();
   // 无聊/想念从今天醒来那一刻起算：一觉睡醒不是「六个小时没人刺激」。
-  const due =
+  const due = planWake(
     now +
-    beatDelay(
-      self,
-      now,
-      self.closeness,
-      Math.random(),
-      wokeAtToday(now, c.timezone, c.sleepStart, c.sleepEnd, arousal),
-    );
+      beatDelay(
+        self,
+        now,
+        self.closeness,
+        Math.random(),
+        wokeAtToday(now, c.timezone, c.sleepStart, c.sleepEnd, arousal),
+      ),
+    journal.setting<DayPlan | undefined>(`plan:${peer}`, undefined),
+    now,
+    c.timezone,
+  );
   return nextWakeAfter(due, c.timezone, c.sleepStart, c.sleepEnd, arousal);
 };
 
@@ -448,7 +463,7 @@ function ensureRecurringJobs(): void {
       !jobs.some((job) => job.peer === peer && job.kind === 'beat') &&
       !journal.turnRunning(peer, 'beat')
     ) {
-      const due = nextBeat();
+      const due = nextBeat(peer);
       if (due !== undefined) runtime.schedule(peer, due);
     }
   }

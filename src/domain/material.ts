@@ -3,6 +3,7 @@ import { Recollection, grams } from './memory.js';
 import { motives, type SelfState } from './state.js';
 import { renderMood, renderMoodHistory, renderSelfHour, type MoodPulse } from './mood.js';
 import {
+  clockToday,
   dayKeyOf,
   eveningArousalMinutes,
   inSleepMinutes,
@@ -19,6 +20,7 @@ import type { Stickers } from '../stickers.js';
 import type { Wall } from '../wall.js';
 import type { WorldSim } from './world.js';
 import type { DayPlan } from './tools.js';
+import { chatLine, type Companions } from './companions.js';
 
 /** 生活材料：她每一拍/每一轮真实看到的东西。全部由数据渲染——材料是
  *  "资料"而非指令，说不说、说什么，永远由模型在这些资料上自己决定。 */
@@ -332,7 +334,10 @@ function renderExperience(
     else if (tool === 'resolve_commitment') brief = '了结了一个约定';
     else if (tool === 'write_journal') brief = '写了日记';
     else if (tool === 'set_plan') brief = '定了今天的打算';
-    else if (tool === 'send_sms') {
+    else if (tool === 'message_friend') {
+      const sent = (result as { to?: string; text?: string } | undefined) ?? {};
+      brief = `给${sent.to ?? '朋友'}发微信——「${(sent.text ?? '').slice(0, 60)}」`;
+    } else if (tool === 'send_sms') {
       const sms = (result as { text?: string } | undefined)?.text ?? '';
       brief = sms ? `给他发了条短信——「${sms.slice(0, 60)}」` : '给他发了条短信';
     } else brief = JSON.stringify(result)?.slice(0, 160) ?? '';
@@ -375,6 +380,8 @@ export interface MaterialDeps {
   wechatRejected?(): boolean;
   /** 短信通道可用：门关着时另一条能到他手机上的路。 */
   smsConfigured?(): boolean;
+  /** 朋友的消息：独处的拍里先看有没有人找她，再把她手机上的对话浮进材料。 */
+  companions?: Companions;
   now(): number;
 }
 
@@ -687,7 +694,14 @@ export class LifeMaterial {
     if (plan?.day === dayKeyOf(now, timeZone))
       return {
         note: '你今天给自己定的打算（不是任务：想改就 set_plan，没做也不欠谁）',
-        items: plan.items,
+        // 钟点刚到的打算说出来：下一拍会专门为它醒（见 planWake），醒来的
+        // 这一眼得看见是为什么。
+        items: plan.items.map((item) => {
+          const at = clockToday(item.at, now, timeZone);
+          return at !== undefined && now >= at - 2 * 60_000 && now < at + 20 * 60_000
+            ? { ...item, at: `${item.at.trim()}，到点了` }
+            : item;
+        }),
       };
     const awake = this.awakeSince(now, timeZone);
     return turn.kind === 'beat' && awake !== undefined && now - awake < PLAN_HINT_WINDOW_MS
@@ -906,6 +920,10 @@ export class LifeMaterial {
     // 世界的钟在 beat 拍推进：拍间世界不存在，她的注意力到了世界才走。
     // chat/beat 都注入现成状态——被问「今天过得怎么样」时她有真事可说。
     if (turn.kind === 'beat' && this.deps.world) this.deps.world.step(now, timeZone);
+    // 独处的拍她才翻手机：这会儿有没有人找她（一次小调用，最多一条）。
+    if ((turn.kind === 'beat' || turn.kind === 'reminder') && this.deps.companions)
+      await this.deps.companions.deliver(peer, now);
+    const friends = this.friends(peer, now, timeZone);
     const material = {
       mode: turn.kind,
       time: renderTimeGap(now, turn.kind === 'chat' ? basis : lastReceived, timeZone),
@@ -918,6 +936,7 @@ export class LifeMaterial {
       ...(story ? { selfStory: story } : {}),
       ...(him ? { himModel: him } : {}),
       abilities: this.abilities(),
+      ...(friends ? { friends } : {}),
       ...(reach ? { reach } : {}),
       ...(plan ? (plan.hint ? { planHint: plan.hint } : { plan }) : {}),
       ...(unsaid.length
@@ -1014,6 +1033,44 @@ export class LifeMaterial {
     return { material };
   }
 
+  /** 她手机上别人的消息（一天内）：没看过的单列（带 id，能当来源引用），
+   *  最近几句作上下文。浮进材料就算看过——游标推进，下回不再算新的。 */
+  private friends(peer: string, now: number, timeZone: string) {
+    const journal = this.deps.journal;
+    const cursor = journal.setting<number>(`dm:seen:${peer}`, 0);
+    const rows = journal
+      .eventsBetween(peer, ['dm'], now - 24 * 3_600_000, now + 1, 60)
+      .flatMap((event) => {
+        const line = chatLine(event);
+        return line ? [{ id: event.id, ...line }] : [];
+      });
+    if (!rows.length) return undefined;
+    const newest = Math.max(cursor, ...rows.filter((row) => row.dir === 'in').map((row) => row.at));
+    if (newest !== cursor) journal.setSetting(`dm:seen:${peer}`, newest);
+    const unread = rows.filter((row) => row.dir === 'in' && row.at > cursor);
+    // 最近几句按人归堆：几个人的话混在一条流水里读不出谁在跟谁说。
+    const threads = new Map<string, string[]>();
+    for (const row of rows.slice(-6)) {
+      const lines = threads.get(row.who) ?? [];
+      const at = hm(minutesOfDay(row.at, timeZone));
+      lines.push(`${row.dir === 'in' ? '对方' : '我'}：${row.text}（${at}）`);
+      threads.set(row.who, lines);
+    }
+    return {
+      ...(unread.length
+        ? {
+            unread: unread.map(({ id, who, text, at }) => ({
+              id,
+              who,
+              text,
+              at: hm(minutesOfDay(at, timeZone)),
+            })),
+          }
+        : {}),
+      recent: [...threads].map(([who, lines]) => ({ who, lines })),
+    };
+  }
+
   /** 没送到的气泡（unknown 挂起 + 近一小时 failed 的死件）及其原因：
    *  这是"发图失败"进入她视野的唯一通道——不写 last_error 她就只能
    *  猜，猜错就死磕同一张死图。 */
@@ -1088,12 +1145,24 @@ export class LifeMaterial {
       ? '这是你睡着后的梦：以第一人称回看上面的真实对话，为这一天写日记——日记是你醒来后记得的那部分梦，白天的事在梦里被重新看见、被赋予真实的心情。'
       : '以第一人称回看上面的真实对话，为这一天写日记。';
     const worldToday = this.deps.world?.diaryEvents(now, timeZone) ?? [];
+    // 今天手机上和别人聊了什么：朋友也是她的日子，日记里可以写他们。
+    const friendChats = journal
+      .eventsBetween(peer, ['dm'], now - 36 * 3_600_000, now + 1, 60)
+      .flatMap((event) => {
+        const line = chatLine(event);
+        return line
+          ? [
+              `${line.dir === 'out' ? `我→${line.who}` : line.who}：${line.text}（${clock(line.at, timeZone)}）`,
+            ]
+          : [];
+      });
     return {
       mode: 'diary',
       time,
       // 今天她的世界发生过什么（宿舍/课表/身边的人）：日记是她的，素材给足，
       // 写不写、写多少由她。
       ...(worldToday.length ? { worldToday } : {}),
+      ...(friendChats.length ? { friendChats } : {}),
       day: day.map((e) => ({
         id: e.id,
         kind: e.kind,
