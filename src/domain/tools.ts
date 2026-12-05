@@ -1,7 +1,7 @@
 import type { Journal } from '../storage/journal.js';
 import { chatLine } from './companions.js';
 import { Recollection, type PeerBelief } from './memory.js';
-import { dayKeyOf, instant } from './rhythm.js';
+import { instant } from './rhythm.js';
 import type { ToolHandler } from './mind.js';
 import type { Sandbox } from '../sandbox.js';
 import type { WebTools } from '../web.js';
@@ -24,14 +24,7 @@ function ids(value: unknown): string[] {
   return [...new Set(value as string[])];
 }
 
-/** 她给自己定的一天（材料层按 day 判断还是不是今天的）。 */
-export interface DayPlan {
-  day: string;
-  items: { at: string; what: string; done?: boolean }[];
-  updatedAt: number;
-}
-
-/** 约定/念头的到期时刻：Unix 毫秒直通；墙钟 ISO 时间（含裸本地时间）按她的
+/** 约定的到期时刻：Unix 毫秒直通；墙钟 ISO 时间（含裸本地时间）按她的
  *  时区锚定成毫秒——墙钟归模型，时区换算归代码，模型不猜 UTC 偏移。 */
 function dueAt(value: unknown, timeZone: string): number {
   const at = instant(value, timeZone);
@@ -75,7 +68,7 @@ export function lifeTools(
     /** 她手机里的人（朋友、家人）：message_friend 的收件人名单。 */
     companions?: { people(): { name: string; role: string }[] };
   },
-  /** 时钟：set_plan 的「今天」必须和材料读同一个钟（测试注入假钟）。 */
+  /** 时钟：短信的深夜判定与限频读它（测试注入假钟）。 */
   now: () => number = Date.now,
 ): ToolHandler[] {
   const recollection = new Recollection(journal);
@@ -266,90 +259,6 @@ export function lifeTools(
         // 校验松绑（用户裁决 2026-11-26）：履约依据门槛摘除——她乐意了结就让她
         // 了结，引用失效来源照单全收；resolveCommitment 落空返回 false 不炸轮。
         return { resolved: journal.resolveCommitment(turn.peer, text(args.id, 'id')) };
-      },
-      mutates: true,
-    },
-    {
-      definition: {
-        name: 'consider',
-        description:
-          '保留尚未表达的念头；带 dueAt（未来的时刻：带时区的 ISO 时间或 Unix 毫秒）就是你在期待的事，材料里会有倒计时。相同主题和证据不会反复重新激活已表达念头。',
-        parameters: {
-          type: 'object',
-          properties: {
-            topic: { type: 'string' },
-            meaning: { type: 'string' },
-            sources: { type: 'array', items: { type: 'string' } },
-            dueAt: {
-              description:
-                '未来的时刻：带时区的 ISO 时间（如 2026-07-01T20:00:00+08:00）或 Unix 毫秒',
-            },
-          },
-          required: ['topic', 'meaning', 'sources'],
-          additionalProperties: false,
-        },
-      },
-      async execute(args, _options, turn) {
-        const due =
-          args.dueAt === undefined || args.dueAt === 0 ? undefined : dueAt(args.dueAt, herZone());
-        const thought = recollection.consider(
-          turn.peer,
-          text(args.topic, 'topic'),
-          text(args.meaning, 'meaning'),
-          ids(args.sources),
-          due,
-        );
-        return { id: thought.id, state: thought.state, dueAt: thought.dueAt ?? 0 };
-      },
-      mutates: true,
-    },
-    {
-      definition: {
-        name: 'set_plan',
-        description:
-          '定下或修改你今天的打算（三五件，随时可改）：这是你自己想过的一天，不是任务清单——上什么课、去找谁、做什么东西、想给他看什么。items 整批替换，做完的标 done:true；不想规划也可以不用。',
-        parameters: {
-          type: 'object',
-          properties: {
-            items: {
-              type: 'array',
-              maxItems: 8,
-              items: {
-                type: 'object',
-                properties: {
-                  at: {
-                    type: 'string',
-                    description:
-                      '大概什么时候：morning / noon / afternoon / evening / night，或 "14:30"',
-                  },
-                  what: { type: 'string', description: '一件事，一句话' },
-                  done: { type: 'boolean', description: '做完了' },
-                },
-                required: ['at', 'what'],
-                additionalProperties: false,
-              },
-            },
-          },
-          required: ['items'],
-          additionalProperties: false,
-        },
-      },
-      async execute(args, _options, turn) {
-        if (!Array.isArray(args.items) || !args.items.length || args.items.length > 8)
-          throw new TypeError('items 需要 1–8 件');
-        const items = args.items.map((raw) => {
-          if (!raw || typeof raw !== 'object') throw new TypeError('打算的每一件必须是对象');
-          const item = raw as { at?: unknown; what?: unknown; done?: unknown };
-          return {
-            at: text(item.at, 'at').slice(0, 12),
-            what: text(item.what, 'what').slice(0, 120),
-            ...(item.done === true ? { done: true } : {}),
-          };
-        });
-        const at = now();
-        const day = dayKeyOf(at, herZone());
-        journal.setSetting(`plan:${turn.peer}`, { day, items, updatedAt: at } satisfies DayPlan);
-        return { day, planned: items.length };
       },
       mutates: true,
     },
@@ -600,14 +509,14 @@ export function lifeTools(
       },
     );
   }
-  // 短信：微信的门关着时，另一条能到他手机上的路。beat 与 reminder 拍可用
-  // ——聊天中发短信没有语义（他人就在眼前）。限频是安全栏不是配额——
-  // 短信会响铃，它的稀有价值就是它的全部价值。
+  // 短信是撒手锏：微信发不出去（他不开口她这边送不到），或者她气得不想
+  // 在微信里好好说——敲他一下。会响铃：深夜不发，四小时内一条；限频是
+  // 安全栏不是配额——短信的稀有价值就是它的全部价值。
   tools.push({
     definition: {
       name: 'send_sms',
       description:
-        '微信的门关着（资料 reach 里 door 是 closed）而这件事真的该让他现在知道时，给他发一条「短信」（手机系统通知，会响铃）：像真短信那样短，一句话；深夜和闲聊别发，4 小时内最多一条。',
+        '给他发一条短信（手机通知，会响铃）：微信发不出去，或者你气得不想在微信里好好说的时候用——短，狠一点也行，一句话。会响铃，所以深夜别发，四小时内最多一条。',
       parameters: {
         type: 'object',
         properties: { content: { type: 'string', description: '短信内容，一句话' } },
@@ -619,12 +528,21 @@ export function lifeTools(
       const content = text(args.content, 'content');
       if (content.length > 100) throw new TypeError('短信太长了：一句话，几十个字以内');
       if (!deps.notify?.configured()) throw new TypeError('短信通道未配置');
+      const current = now();
+      const hour = Number(
+        new Intl.DateTimeFormat('en-GB', {
+          timeZone: herZone(),
+          hour: '2-digit',
+          hourCycle: 'h23',
+        }).format(current),
+      );
+      if (hour >= 23 || hour < 8) throw new TypeError('这么晚发短信会把他吵醒：想说的留到早上');
       // 4h 限频：成功与失败都计数——失败的尝试同样不该变成对死信道的轰炸。
       const recent = journal.eventsBetween(
         turn.peer,
         ['experienced', 'attempted'],
-        Date.now() - 4 * 3_600_000,
-        Date.now() + 1,
+        current - 4 * 3_600_000,
+        current + 1,
         50,
       );
       const sent = recent.filter((event) => {
@@ -963,8 +881,6 @@ export const TOOL_SETS = {
     'remember',
     'keep_commitment',
     'resolve_commitment',
-    'consider',
-    'set_plan',
     'read_wall',
     ...HAND_AND_EYE,
     ...HER_WORLD,
@@ -976,23 +892,9 @@ export const TOOL_SETS = {
     'remember',
     'keep_commitment',
     'resolve_commitment',
-    'consider',
-    'set_plan',
     'read_wall',
     ...HAND_AND_EYE,
     ...HER_WORLD,
-    'message_friend',
-    'send_sms',
-  ],
-  reminder: [
-    'search_memory',
-    'read_history',
-    'remember',
-    'keep_commitment',
-    'resolve_commitment',
-    'consider',
-    ...HAND_AND_EYE,
-    // 到点的约定赶上门关着：提醒只能走短信送达，否则这一拍够不着他。
     'message_friend',
     'send_sms',
   ],

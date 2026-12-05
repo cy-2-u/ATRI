@@ -4,7 +4,7 @@ import { Journal } from '../src/storage/journal.js';
 import { Recollection } from '../src/domain/memory.js';
 import { LifeMaterial } from '../src/domain/material.js';
 import { lifeTools } from '../src/domain/tools.js';
-import { renderSelfHour } from '../src/domain/mood.js';
+import { feel, renderSelfHour } from '../src/domain/heart.js';
 import { evolveCloseness, seedCloseness } from '../src/domain/relation.js';
 import { beatDelay, initialSelf, type SelfState } from '../src/domain/state.js';
 import {
@@ -268,25 +268,32 @@ test('update_peer_model 只在整理拍；失效依据静默剔除后照存（�
   }
 });
 
-// ---------- 期待：带 dueAt 的念头 ----------
+// ---------- 心事：带 dueAt 的惦记 ----------
 
-test('期待是带未来时刻的念头：过去时拒绝，材料里出现倒计时', async () => {
+test('心事带时刻：材料里写着还剩多久，没到点的与不带时间的各有各的写法', async () => {
   const journal = new Journal(':memory:');
   try {
     journal.receive('peer', 'r1', '周五我们去水族馆吧');
-    const recollection = new Recollection(journal);
-    const source = journal.events('peer')[0]!.id;
     const now = Date.now();
-    assert.throws(
-      () => recollection.consider('peer', '看展', '盼着去', [source], now - 1000),
-      /未来时刻/,
-    );
-    recollection.consider('peer', '看展', '他约了周五去水族馆', [source], now + 3 * 86400000);
+    journal.appendEvent('peer', null, 'muse', {
+      content: '他约了周五去水族馆',
+      dueAt: now + 3 * 86_400_000,
+    });
+    journal.appendEvent('peer', null, 'muse', { content: '想问他吃药了没' });
+    journal.appendEvent('peer', null, 'muse', {
+      content: '晚饭去吃那家新的',
+      dueAt: now + 20 * 60_000,
+    });
     const life = materialDeps(journal, () => now);
     const built = (await life.build('peer', { id: 't', peer: 'peer', version: 0, kind: 'chat' }))
-      .material as { thoughts: { due?: string }[] };
-    assert.equal(built.thoughts.length, 1);
-    assert.match(built.thoughts[0]!.due ?? '', /还有 3 天/);
+      .material as { worries: { text: string; due?: string }[] };
+    assert.deepEqual(
+      built.worries.map((item) => item.text),
+      ['他约了周五去水族馆', '想问他吃药了没', '晚饭去吃那家新的'],
+    );
+    assert.match(built.worries[0]!.due ?? '', /还有 3 天/);
+    assert.equal(built.worries[1]!.due, undefined);
+    assert.match(built.worries[2]!.due ?? '', /就快到点了/);
   } finally {
     journal.close();
   }
@@ -341,50 +348,38 @@ test('他反复用的词会出现在材料里，功能词不进清单', async ()
   }
 });
 
-// ---------- 情绪粒度：她的 reason 原文浮回来 ----------
+// ---------- 心里的情绪：她的原话浮回来，留到该散的时候 ----------
 
-test('心情轨迹用她自己的原话，带陈旧度，旧的不翻出来', async () => {
-  const journal = new Journal(':memory:');
+test('心里的情绪带她的原话浮回来：到点散掉，冲着他的负面互相顶替', async () => {
+  let now = Date.now();
+  const journal = new Journal(':memory:', () => now);
   try {
-    const now = Date.now();
-    journal.setMood('peer', {
-      valence: -0.4,
-      energy: -0.1,
-      patience: 0,
-      reason: '被晾了半天有点委屈',
-      at: now - 2 * 3600000,
-    });
-    journal.setMood('peer', {
-      valence: 0.5,
-      energy: 0.3,
-      patience: 0,
-      reason: '他把写好的东西发我了',
-      at: now - 3600000,
-    });
-    // 旧情绪先写；最新一拍是负面：同一段心情的 reason 由脉冲行带
-    // "（因为…）"，轨迹不再复述同一句。
-    journal.setMood('peer', {
-      valence: 0,
-      energy: 0,
-      patience: 0,
-      reason: '早上的旧情绪不该翻出来',
-      at: now - 20 * 3600000,
-    });
-    journal.setMood('peer', {
-      valence: -0.5,
-      energy: -0.1,
-      patience: 0,
-      reason: '等到现在也没回，有点失落',
-      at: now - 1800000,
-    });
-    assert.equal(journal.moodHistory('peer').length, 4);
+    journal.setFeelings('peer', feel([], 'pout', 0.7, '被晾了半天有点委屈', now - 10 * 60_000));
     const life = materialDeps(journal, () => now);
-    const built = (await life.build('peer', { id: 't', peer: 'peer', version: 0, kind: 'chat' }))
-      .material as { body: string };
-    assert.ok(built.body.includes('被晾了半天有点委屈'));
-    assert.ok(built.body.includes('他把写好的东西发我了'));
-    assert.ok(!built.body.includes('早上的旧情绪'));
-    assert.equal(built.body.split('等到现在也没回，有点失落').length - 1, 1);
+    const bodyOf = async () =>
+      (
+        (await life.build('peer', { id: 't', peer: 'peer', version: 0, kind: 'chat' }))
+          .material as { body: string }
+      ).body;
+    const body = await bodyOf();
+    assert.ok(body.includes('被晾了半天有点委屈'));
+    assert.match(body, /已经 10 分钟了，通常再过 30 分钟左右就散/);
+    // 赌气的期限（40 分钟）过了：散了，读的时候顺手清账。
+    now += 31 * 60_000;
+    assert.ok(!(await bodyOf()).includes('被晾了半天'));
+    assert.deepEqual(journal.feelings('peer'), []);
+    // 新的负面顶替旧的：气着气着转成委屈是一件事，不是两件。
+    journal.setFeelings('peer', feel([], 'angry', 0.6, '他说我烦', now));
+    journal.setFeelings('peer', feel(journal.feelings('peer'), 'hurt', 0.5, '他没道歉', now));
+    assert.deepEqual(
+      journal.feelings('peer').map((item) => [item.kind, item.because]),
+      [['hurt', '他没道歉']],
+    );
+    assert.ok((await bodyOf()).includes('他没道歉'));
+    assert.ok(!(await bodyOf()).includes('他说我烦'));
+    // 哄好了：清空。
+    journal.setFeelings('peer', []);
+    assert.deepEqual(journal.feelings('peer'), []);
   } finally {
     journal.close();
   }

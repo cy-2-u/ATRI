@@ -299,7 +299,7 @@ test('工具：message_friend 给手机里的人写一行 dm，不认识的名�
       new Map(lifeTools(h.journal, {}).map((t) => [t.definition.name, t])).get('message_friend'),
       undefined,
     );
-    for (const kind of ['chat', 'beat', 'reminder'] as const)
+    for (const kind of ['chat', 'beat'] as const)
       assert.ok(TOOL_SETS[kind].includes('message_friend'), `${kind} 拍能回朋友`);
     h.journal.fail(turn, '收口');
     // read_history 按 id 取回：带名字，不归入「他/你」。

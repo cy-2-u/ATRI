@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { shortId } from '../ids.js';
 import { Journal } from '../storage/journal.js';
 import { projectMemory, rehearseMemory, type MemoryStrength } from './state.js';
@@ -26,20 +25,6 @@ export interface MemoryInput {
   supersedes?: string[];
 }
 
-export interface ThoughtEntry {
-  id: string;
-  topic: string;
-  meaning: string;
-  sources: string[];
-  evidence: string;
-  /** 期待中的事带一个未来时刻：材料里呈现倒计时，靠近时自然想提。 */
-  dueAt?: number;
-  state: 'idle' | 'expressed';
-  createdAt: number;
-  updatedAt: number;
-}
-
-/** 她对"他"的心智模型：一小束当前信念，整批修订、整体带最后核实时间。 */
 export interface PeerBelief {
   text: string;
   basis: string[];
@@ -225,39 +210,6 @@ export class Recollection {
       .filter((hit) => hit.relevance > 0 && hit.detail > 0.35)
       .sort((a, b) => b.relevance - a.relevance || b.at - a.at)
       .slice(0, Math.max(0, Math.min(10, Math.floor(limit))));
-  }
-
-  consider(
-    peer: string,
-    topic: string,
-    meaning: string,
-    sourceIds: string[],
-    dueAt?: number,
-  ): ThoughtEntry {
-    if (!topic.trim() || topic.length > 100 || !meaning.trim() || meaning.length > 1000)
-      throw new TypeError('念头主题和含义无效');
-    if (dueAt !== undefined && (!Number.isFinite(dueAt) || dueAt <= this.now()))
-      throw new TypeError('期待的时间必须是未来时刻');
-    // 校验松绑（用户裁决 2026-11-26）：来源存在性/白名单门槛摘除——
-    // 语义违规照单全收，不炸整轮；只留格式防崩与未来时刻约束。
-    const sources = [...new Set(sourceIds)].sort();
-    const evidence = createHash('sha256').update(JSON.stringify(sources)).digest('hex');
-    const previous = this.journal.thoughts(peer).find((thought) => thought.topic === topic.trim());
-    if (previous?.evidence === evidence) return previous;
-    const now = this.now();
-    const thought: ThoughtEntry = {
-      id: previous?.id ?? shortId(),
-      topic: topic.trim(),
-      meaning: meaning.trim(),
-      sources,
-      evidence,
-      ...(dueAt !== undefined ? { dueAt } : previous?.dueAt ? { dueAt: previous.dueAt } : {}),
-      state: 'idle',
-      createdAt: previous?.createdAt ?? now,
-      updatedAt: now,
-    };
-    this.journal.saveThought(peer, thought);
-    return thought;
   }
 }
 

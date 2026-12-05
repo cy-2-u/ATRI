@@ -9,7 +9,7 @@ const output = (content: string): Completion => ({
   message: { role: 'assistant', content },
   usage: { input: 1, output: 1, cached: 0 },
 });
-const silent = '{"action":"nothing","parts":[],"effects":{}}';
+const silent = '{"action":"nothing","parts":[]}';
 
 test('聊天与心跳使用同一稳定前缀，当前自身状态放在动态材料中', async () => {
   const journal = new Journal(':memory:');
@@ -221,7 +221,7 @@ test('mutates 幂等：同轮同参回放缓存不重跑，纯读每次真跑', 
         };
       }
       // 工具回执后：收口。
-      return output('{"action":"speak","parts":[{"type":"text","text":"画好了"}],"effects":{}}');
+      return output('{"action":"speak","parts":[{"type":"text","text":"画好了"}]}');
     },
   };
   try {
@@ -362,7 +362,7 @@ test('mutates 幂等：中断恢复的 unknown 回放带 uncertain，禁止盲�
             calls: [{ id: 'draw1', name: 'draw', arguments: args }],
           },
         };
-      return output('{"action":"speak","parts":[{"type":"text","text":"知道了"}],"effects":{}}');
+      return output('{"action":"speak","parts":[{"type":"text","text":"知道了"}]}');
     },
   };
   try {

@@ -2,6 +2,8 @@ import type { Message, RequestOptions } from '../model/types.js';
 import { Mind, type Thought } from '../domain/mind.js';
 import { Journal, type Bubble, type Turn } from '../storage/journal.js';
 import { evolveSelf } from '../domain/state.js';
+import { feel } from '../domain/heart.js';
+import { instant as instantOf } from '../domain/rhythm.js';
 import { Wakeup, type TimerClock } from './wakeup.js';
 
 export interface RuntimeOptions {
@@ -14,6 +16,9 @@ export interface RuntimeOptions {
     part: Bubble,
   ): Promise<'sent' | 'unknown' | 'failed' | ['failed' | 'unknown', string]>;
   nextBeat(peer: string): number | undefined;
+  /** 到点的约定把她叫去的下一拍（已折过睡眠窗）：聊完后的安静期压不过
+   *  一句「十分钟后叫我」。缺省不管——测试直连只看节拍本身。 */
+  dueBeat?(peer: string): number | undefined;
   onComposing?(peer: string, active: boolean): Promise<void>;
   onError(error: unknown): void;
   timeoutMs: number | (() => number);
@@ -26,10 +31,12 @@ export interface RuntimeOptions {
   /** 聊完后的安静期下限：无论节拍怎么算，聊完至少这么久她才可能主动
    *  开口。缺省 0（测试直连只看节拍本身）。 */
   quietMs?: number | (() => number);
-  /** 开口的闸（beat/reminder 拍）：材料层按事实判定此刻能不能主动开口。
-   *  left 是平台还放行几条，超出的话入队也只会被拒。缺省不管——测试
-   *  直连只看模型自己。 */
-  reach?(turn: Turn): { maySpeak: boolean; door: 'open' | 'closed'; left?: number } | undefined;
+  /** 物理墙（装配层给）：平台还放行几条，超出的话入队也只会被拒；hold
+   *  表示这一拍的话发不出去（他的话正等着回话轮接、额度已撞墙）——说了
+   *  的话存成心事。缺省不管——测试直连只看模型自己。 */
+  limit?(turn: Turn): { left: number; hold?: boolean } | undefined;
+  /** 她的时区：心事到点时刻的换算。 */
+  timeZone?(): string;
   /** 气泡间隔的行走时间：第 2 条起按长度停顿，像在打字。 */
   pacing: boolean | (() => boolean);
   /** 开口反应时长（beta reactionMs 语义）：思考产出首个气泡后到发送前停顿的
@@ -278,7 +285,7 @@ export class Runtime {
 
   private async work(peer: string, signal: AbortSignal): Promise<void> {
     // "输入中"的生命周期 = 从她开始打字到气泡说出口：对话轮一开始想就
-    // 显示（想的时候就是在打字）；独处的轮（beat/reminder）等真有气泡要
+    // 显示（想的时候就是在打字）；独处的拍等真有气泡要发了才亮——她多数
     // 发了才亮——她多数时候只是想过日子，亮了又没话是一眼能看穿的
     // 机器味。气泡到达前清除；多气泡之间重新显示并按长度停顿。
     // 打字请求带 8 秒硬顶：fetch 偶发挂起时不守 timeout，一条卡住的指示
@@ -380,16 +387,13 @@ export class Runtime {
       // drain 发完的，指示已在发送前清过，不再多发一次取消请求。
       if (typingOn) await composing(false);
       // 气泡都送达后再推迟心跳（安静期）：此刻账面上她已接完话。
-      if (!this.stopped && (turn.kind === 'chat' || turn.kind === 'reminder'))
-        this.deferBeat(turn.peer);
+      if (!this.stopped && turn.kind === 'chat') this.deferBeat(turn.peer);
     }
   }
 
-  /** 思考产出落库：心情、在做、在追先记账（她此刻的状态），然后草稿。
-   *  表达效果（念头退场、约定已问）由 journal.draft 绑定气泡与证据。 */
-  private settleSelf(peer: string, thought: Thought): void {
-    const now = Date.now();
-    if (thought.moodPulse) this.journal.setMood(peer, { ...thought.moodPulse, at: now });
+  /** 思考产出落库：在做、在追、心里的情绪、了结的心事先记账（她此刻的
+   *  状态），然后才是话。 */
+  private settle(peer: string, thought: Thought, now: number): void {
     if (thought.activity !== undefined)
       this.journal.setSetting(
         'self',
@@ -400,6 +404,21 @@ export class Runtime {
         'self',
         evolveSelf(this.journal.self(), now, { kind: 'pursuit', value: thought.pursuit }),
       );
+    // 情绪留到该散的时候：calm 清空，新的负面情绪顶替旧的。
+    if (thought.calm) this.journal.setFeelings(peer, []);
+    else if (thought.feel)
+      this.journal.setFeelings(
+        peer,
+        feel(
+          this.journal.feelings(peer),
+          thought.feel.kind,
+          thought.feel.intensity,
+          thought.feel.because,
+          now,
+        ),
+      );
+    if (thought.settled) this.journal.settle(peer, thought.settled);
+    if (thought.asked) this.journal.markAsked(peer, thought.asked);
   }
 
   private async think(turn: Turn, signal: AbortSignal): Promise<void> {
@@ -407,9 +426,11 @@ export class Runtime {
       signal,
       deadlineAt: Date.now() + numeric(this.options.timeoutMs),
     };
-    // 开口的闸：不能开口的拍，模型给了话也不入队（存成念头，见下）。
-    const gate = this.options.reach?.(turn);
-    const speakable = gate?.maySpeak !== false;
+    // 物理墙：他的话正等着回话轮接、或平台额度已经撞墙——这一拍的话发
+    //  不出去。墙只管"发得出发不出"，想不想说是她的事（材料里的 heart）。
+    const wall = this.options.limit?.(turn);
+    const room = wall?.left ?? Infinity;
+    const held = wall?.hold === true || room <= 0;
     try {
       const material = await this.options.material(turn);
       let thought = await this.mind.think(
@@ -422,22 +443,18 @@ export class Runtime {
         options,
       );
       signal.throwIfAborted();
-      // 门关着她还是给了话：不丢，存成「想说没说出口」的念头——门开了
-      // 或者他来了，材料会把它带回来。说过了的效果（expressed/asked）
-      // 不算数：她没说出口。
-      const held = !speakable && thought.action === 'speak';
-      if (held)
+      // 发不出去她还是给了话：不丢，存成「想说没说出口」的心事——他来了、
+      // 发得出了，材料会把它带回来。
+      if (held && thought.action === 'speak')
         thought = {
           ...thought,
           action: 'muse',
           parts: [],
-          effects: {},
           thought:
             [
               thought.thought,
-              thought.parts.flatMap((part) => (part.type === 'text' ? [part.text ?? ''] : [])),
+              ...thought.parts.flatMap((part) => (part.type === 'text' ? [part.text ?? ''] : [])),
             ]
-              .flat()
               .filter(Boolean)
               .join('\n') || '想说点什么，没说出口',
         };
@@ -445,8 +462,7 @@ export class Runtime {
       // draft 落在自己的轮次上：他此刻插话把这一轮作废了，气泡就不入队。
       const slugs = this.options.stickerSlugs();
       // 平台的额度是硬墙：她说得比剩余额度多，多出去的入队也只会被拒
-      // （还会把门焊死）——截在这里，材料里的 reach 一直告诉她还剩几条。
-      const room = gate?.left ?? Infinity;
+      // （还会把墙撞死）——截在这里。
       const parts = thought.parts
         .filter((part) => part.type !== 'sticker' || slugs.has(part.slug ?? ''))
         .slice(0, room);
@@ -454,16 +470,24 @@ export class Runtime {
         this.journal.fail(turn, '表情不在目录中，气泡全部失效');
         return;
       }
-      this.settleSelf(turn.peer, thought);
-      this.journal.draft(turn, parts, thought.effects);
-      // 门关着的拍里写下的念头都是「想说没说出口」——她自己收住的和被闸
-      // 拦下的同样算：提示词让她把话攒进 thought，带回来的承诺对两条路
-      // 都得兑现，不能只奖励违规的那条。
-      if (thought.thought)
+      const now = Date.now();
+      this.settle(turn.peer, thought, now);
+      this.journal.draft(turn, parts);
+      // 心事：没说出口的话、惦记的事（到点的时刻换算成毫秒，换不动的就当没有）。
+      if (thought.thought) {
+        let dueAt: number | undefined;
+        if (thought.dueAt)
+          try {
+            dueAt = instantOf(thought.dueAt, this.options.timeZone?.());
+          } catch {
+            dueAt = undefined;
+          }
         this.journal.appendEvent(turn.peer, turn.id, 'muse', {
           content: thought.thought,
-          ...(!speakable ? { unsaid: true } : {}),
+          ...(dueAt !== undefined ? { dueAt } : {}),
+          ...(held ? { unsaid: true } : {}),
         });
+      }
     } catch (error) {
       // 被打断（他插话/停机）不是渠道故障：interrupted 终态、不落 failure
       // ——failure 计数是 chat 重试的烧钱闸门，打断也计数会让重试资格
@@ -489,35 +513,37 @@ export class Runtime {
           this.journal.schedule(turn.peer, 'chat', Date.now() + 60_000);
       }
     } finally {
-      if (!this.stopped) {
-        // 心跳节拍与提醒的重排：beat 由人格参数决定下一拍，reminder 重算
-        // 到期约定（问过的退场，没问到的保持到期状态）。聊天后的心跳
-        // 推迟不在这里——见 work() 末尾的 deferBeat。
-        if (turn.kind === 'beat') {
-          const next = this.options.nextBeat(turn.peer);
-          if (next !== undefined) this.journal.schedule(turn.peer, 'beat', next);
-        } else if (turn.kind === 'reminder') {
-          // 门关着的提醒拍够不着他：一小时后再想，别十分钟一拍地烧。
-          this.journal.rearmReminders(turn.peer, gate?.door === 'closed' ? 3_600_000 : undefined);
-        }
+      // 心跳续排：beat 由人格参数决定下一拍（到点的约定会把下一拍提前）。
+      // 聊天后的心跳推迟不在这里——见 work() 末尾的 deferBeat。
+      if (!this.stopped && turn.kind === 'beat') {
+        const next = this.options.nextBeat(turn.peer);
+        if (next !== undefined) this.journal.schedule(turn.peer, 'beat', next);
       }
     }
   }
 
-  /** 聊天/提醒把心跳往后推（「安静期」语义）：心跳的触发条件是「一个节奏
+  /** 聊天把心跳往后推（「安静期」语义）：心跳的触发条件是「一个节奏
    *  没说话」而不是「距上次心跳一个节奏」——话音刚落她又「主动想起你」
    *  不是人。必须在气泡全部送达之后调用：只要还有一条没送到，账面上
    *  lastReceived 就晚于 lastDelivered，nextBeat 走 5 分钟警觉窗，算出来的
    *  时刻比现有 beat 还早，「只推迟不提前」就让推迟整个落空（实录：15 次
    *  聊完 2~20 分钟她又开口）。quietMs 是安静期下限：无论节拍怎么算，聊完
-   *  至少这么久她才可能主动开口。 */
+   *  至少这么久她才可能主动开口。唯一的例外是到点的约定：那是他点的
+   *  钟或她应下的事，安静期不压它。 */
   private deferBeat(peer: string): void {
     const beat = this.journal.jobs().find((job) => job.peer === peer && job.kind === 'beat');
     if (!beat) return;
     const next = this.options.nextBeat(peer);
     if (next === undefined) return;
     const floor = Date.now() + numeric(this.options.quietMs ?? 0);
-    this.journal.schedule(peer, 'beat', Math.max(beat.due_at, next, floor));
+    const due = this.options.dueBeat?.(peer);
+    this.journal.schedule(
+      peer,
+      'beat',
+      due === undefined
+        ? Math.max(beat.due_at, next, floor)
+        : Math.min(Math.max(beat.due_at, next, floor), due),
+    );
   }
 
   async stop(): Promise<void> {

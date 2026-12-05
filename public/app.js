@@ -350,7 +350,7 @@ function markIssuesSeen() {
 function renderSelfChips(status, config) {
   const chips = $('self-chips');
   const self = status.self ?? {};
-  const mood = status.mood;
+  const feelings = status.feelings ?? [];
   const jobs = status.jobs ?? [];
   const channel = status.channel ?? {};
   // 队列的 kind 是内核术语，人读的是"心跳/日记"这样的钟点安排。
@@ -359,17 +359,11 @@ function renderSelfChips(status, config) {
     beat: '心跳',
     diary: '日记',
     tidy: '整理',
-    reminder: '提醒',
-    world: '世界',
   };
   const parts = [
     { label: '状态', value: self.activity || '没有在做特定的事' },
     { label: '在追', value: self.pursuit || '—' },
-    {
-      label: '心情',
-      value: mood ? `愉悦 ${mood.valence.toFixed(2)} · 精力 ${mood.energy.toFixed(2)}` : '平静',
-      sub: mood?.reason,
-    },
+    { label: '心情', value: feelings.length ? feelings.join('；') : '平静' },
     {
       label: '心跳',
       value: config.heartbeat ? `开 · 黏人度 ${Math.round((self.closeness ?? 0.5) * 100)}` : '关',
@@ -409,7 +403,7 @@ function renderSelfChips(status, config) {
 }
 
 async function refreshChat() {
-  // 只拉对话本身：全量 events 会把日记、念头、failure 的内容每 4 秒拖一遍。
+  // 只拉对话本身：全量 events 会把日记、心事、failure 的内容每 4 秒拖一遍。
   const events = await api('/api/events?kinds=received,said');
   const visible = events.filter((e) => e.kind === 'received' || e.kind === 'said');
   const sig = JSON.stringify(visible.map((e) => [e.id, e.kind, e.content]));
@@ -502,40 +496,17 @@ async function refreshJournal() {
         }));
     }
     if (journalSub === 'thoughts') {
-      const [thoughts, muses] = await Promise.all([
-        api('/api/thoughts'),
-        api('/api/events?kinds=muse'),
-      ]);
-      const flashes = muses.map((e) => {
-        let content = e.content;
-        let unsaid = false;
-        try {
-          const parsed = JSON.parse(e.content);
-          content = parsed.content;
-          unsaid = parsed.unsaid === true;
-        } catch {
-          /* 原样 */
-        }
-        return unsaid
-          ? {
-              id: e.id,
-              at: e.created_at,
-              title: '想说没说出口的话',
-              body: content,
-              badge: '门开着时带出来',
-            }
-          : { id: e.id, at: e.created_at, title: '一闪而过的念头', body: content, badge: '' };
-      });
-      const idle = thoughts
-        .filter((t) => t.state === 'idle')
-        .map((t) => ({
-          id: t.id,
-          at: t.updatedAt,
-          title: `想找他：${t.topic}`,
-          body: t.meaning,
-          badge: '等一个开口的时机',
-        }));
-      return [...idle, ...flashes].sort((a, b) => b.at - a.at);
+      // 心事 = 没说出口的话、惦记的事（说出来了或放下了的不再浮回来）。
+      const worries = await api('/api/worries');
+      return worries
+        .map((w) => ({
+          id: w.id,
+          at: w.at,
+          title: w.unsaid ? '想说没说出口的话' : '心事',
+          body: w.content + (w.dueAt ? ` · 到点 ${timeText(w.dueAt)}` : ''),
+          badge: w.unsaid ? '等他开口' : '',
+        }))
+        .sort((a, b) => b.at - a.at);
     }
     const commitments = await api('/api/commitments');
     return commitments
@@ -561,7 +532,7 @@ async function refreshJournal() {
       {
         diary: '夜深时她会自己写日记。',
         memories: '还没有记下的东西。',
-        thoughts: '她此刻没有存着的念头。',
+        thoughts: '她此刻没有挂着的心事。',
         commitments: '没有挂着的约定。',
       }[journalSub],
     );

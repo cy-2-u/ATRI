@@ -1,9 +1,9 @@
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { shortId } from '../ids.js';
-import type { Memory, PeerModel, ThoughtEntry } from '../domain/memory.js';
+import type { Memory, PeerModel } from '../domain/memory.js';
 import { evolveSelf, initialSelf, projectSelf, type SelfState } from '../domain/state.js';
 import { nextOccurrence, type Commitment } from '../domain/commitment.js';
-import type { MoodPulse } from '../domain/mood.js';
+import { liveFeelings, type Feeling } from '../domain/heart.js';
 
 export interface Bubble {
   type: 'text' | 'sticker' | 'image';
@@ -40,9 +40,8 @@ export interface Turn {
   id: string;
   peer: string;
   version: number;
-  /** world 已退役（2026-12-04：她的世界完全工具化，无专门出门拍）——旧库
-   *  里的遗留 world 排期启动时由 retireJobs 清掉，不再产生新 turn。 */
-  kind: 'chat' | 'beat' | 'reminder' | 'diary' | 'tidy';
+  /** 到点的约定不是单独的拍：它把最近的一拍提前（见 nextDue）。 */
+  kind: 'chat' | 'beat' | 'diary' | 'tidy';
 }
 
 export interface Envelope {
@@ -107,19 +106,11 @@ export function createSchema(sql: DatabaseSync): void {
         delivered_at INTEGER, UNIQUE(turn_id,ordinal)
       );
       CREATE INDEX IF NOT EXISTS kernel_outbox_ready ON kernel_outbox(peer,status,created_at);
-      CREATE TABLE IF NOT EXISTS kernel_effects (
-        turn_id TEXT PRIMARY KEY REFERENCES kernel_turns(id), value TEXT NOT NULL,
-        ordinal INTEGER NOT NULL, committed_at INTEGER
-      );
       CREATE TABLE IF NOT EXISTS kernel_memories (
         id TEXT PRIMARY KEY, peer TEXT NOT NULL REFERENCES kernel_peers(id),
         status TEXT NOT NULL, value TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS kernel_memories_peer ON kernel_memories(peer,status);
-      CREATE TABLE IF NOT EXISTS kernel_thoughts (
-        id TEXT PRIMARY KEY, peer TEXT NOT NULL REFERENCES kernel_peers(id),
-        topic TEXT NOT NULL, value TEXT NOT NULL, UNIQUE(peer,topic)
-      );
       CREATE TABLE IF NOT EXISTS kernel_commitments (
         id TEXT PRIMARY KEY, peer TEXT NOT NULL REFERENCES kernel_peers(id), value TEXT NOT NULL
       );
@@ -174,14 +165,48 @@ export class Journal {
   constructor(
     path: string,
     private readonly now: () => number = Date.now,
-    /** 提醒排期的身体折叠（睡眠窗）：内核不懂时区，装配层注入——提醒
-     *  无论是「未来精确触发」还是「过期冷却重排」都不该在睡眠窗里把她
-     *  拽起来。此前 floor 只护过期分支，未来到期的提醒凌晨照样炸响
-     *  （2026-12-01 审查 F1）。 */
-    private readonly foldReminder?: (at: number) => number,
   ) {
     this.sql = new DatabaseSync(path);
     createSchema(this.sql);
+  }
+
+  /** 旧库升级（幂等）：从前的「念头/期待」表并进 muse 事件（心事只有一种）；
+   *  表达效果快照、到点提醒的独立排期、三轴心情随之退场。 */
+  upgrade(): void {
+    const tables = new Set(
+      (
+        this.sql.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as {
+          name: string;
+        }[]
+      ).map((row) => row.name),
+    );
+    if (tables.has('kernel_thoughts')) {
+      const legacy = this.sql
+        .prepare('SELECT peer,value FROM kernel_thoughts')
+        .all() as unknown as { peer: string; value: string }[];
+      // 先把还活着的期待写成心事，再拆旧表：中途崩溃顶多重写一遍。
+      for (const row of legacy) {
+        const thought = JSON.parse(row.value) as {
+          topic?: string;
+          meaning?: string;
+          dueAt?: number;
+          state?: string;
+        };
+        if (thought.state !== 'idle' || !thought.topic || !thought.meaning) continue;
+        this.appendEvent(row.peer, null, 'muse', {
+          content: `${thought.topic}：${thought.meaning}`,
+          ...(thought.dueAt ? { dueAt: thought.dueAt } : {}),
+        });
+      }
+      this.sql.exec('DROP TABLE kernel_thoughts');
+    }
+    this.transaction(() => {
+      this.sql.exec('DROP TABLE IF EXISTS kernel_effects');
+      this.sql.exec("DELETE FROM kernel_jobs WHERE kind IN ('reminder','world')");
+      this.sql.exec(
+        "DELETE FROM kernel_settings WHERE key LIKE 'mood:%' OR key LIKE 'mood-history:%' OR key LIKE 'plan:%'",
+      );
+    });
   }
 
   private statement(sql: string): StatementSync {
@@ -259,18 +284,8 @@ export class Journal {
     });
   }
 
-  draft(
-    turn: Turn,
-    parts: Bubble[],
-    effects: Record<string, unknown> = {},
-    effectOrdinal = parts.length - 1,
-  ): boolean {
+  draft(turn: Turn, parts: Bubble[]): boolean {
     if (parts.length > 6) throw new TypeError('单轮气泡超过上限');
-    if (
-      parts.length &&
-      (!Number.isInteger(effectOrdinal) || effectOrdinal < 0 || effectOrdinal >= parts.length)
-    )
-      throw new TypeError('表达效果必须绑定本轮气泡');
     for (const part of parts) {
       if (
         part.type === 'text'
@@ -290,12 +305,6 @@ export class Journal {
           "INSERT INTO kernel_outbox(id,turn_id,peer,ordinal,part,status,created_at) VALUES(?,?,?,?,?,'pending',?)",
         ).run(shortId(), turn.id, turn.peer, ordinal, JSON.stringify(part), this.now());
       });
-      if (parts.length)
-        this.statement('INSERT INTO kernel_effects(turn_id,value,ordinal) VALUES(?,?,?)').run(
-          turn.id,
-          this.effectRow(turn.peer, effects),
-          effectOrdinal,
-        );
       this.statement('UPDATE kernel_turns SET state=? WHERE id=?').run(
         parts.length ? 'ready' : 'done',
         turn.id,
@@ -315,35 +324,6 @@ export class Journal {
       row.version === row.current &&
       Number(row.version) === turn.version,
     );
-  }
-
-  /** 表达效果落库的那一行。校验松绑（用户裁决 2026-11-26：她乐意说个假
-   *  的就让她说，不拦）：expressed/asked 引用失效对象不再打回整轮——坏
-   *  引用静默剔除，快照只记真实存在的对象。 */
-  private effectRow(peer: string, effects: Record<string, unknown>): string {
-    const thoughts = this.thoughts(peer);
-    const commitments = this.commitments(peer);
-    const expressed = Array.isArray(effects.expressed)
-      ? (effects.expressed as unknown[]).filter(
-          (id) =>
-            typeof id === 'string' &&
-            thoughts.some((thought) => thought.id === id && thought.state === 'idle'),
-        )
-      : [];
-    const asked = Array.isArray(effects.asked)
-      ? (effects.asked as unknown[]).filter(
-          (id) =>
-            typeof id === 'string' &&
-            commitments.some((item) => item.id === id && item.state === 'open' && !item.askedAt),
-        )
-      : [];
-    const snapshots = thoughts
-      .filter((thought) => expressed.includes(thought.id))
-      .map((thought) => ({ id: thought.id, evidence: thought.evidence }));
-    const askedSnapshots = commitments
-      .filter((item) => asked.includes(item.id))
-      .map((item) => ({ id: item.id, dueAt: item.dueAt }));
-    return JSON.stringify({ effects, snapshots, askedSnapshots });
   }
 
   pending(peer: string): Envelope[] {
@@ -413,7 +393,6 @@ export class Journal {
           "INSERT INTO kernel_events(id,peer,turn_id,kind,content,created_at) VALUES(?,?,?,'said',?,?)",
         ).run(id, String(row.peer), String(row.turn_id), String(row.part), this.now());
         this.setSetting('self', evolveSelf(this.self(), this.now(), { kind: 'delivered' }));
-        this.commitEffects(String(row.turn_id), String(row.peer), Number(row.ordinal));
       }
       const unresolved = this.statement(
         "SELECT id FROM kernel_outbox WHERE turn_id=? AND status IN ('pending','sending','unknown')",
@@ -427,43 +406,25 @@ export class Journal {
     });
   }
 
-  /** 效果对账提交：气泡送达（status='sent'）时把该气泡绑定的表达效果落账
-   *  ——expressed 快照转 expressed、asked 约定盖 askedAt、提醒冷却重置。
-   *  runtime 的发送循环只管发送，账面动作收拢在这一个入口。 */
-  private commitEffects(turnId: string, peer: string, ordinal: number): void {
-    const effect = this.statement(
-      'SELECT value FROM kernel_effects WHERE turn_id=? AND ordinal=?',
-    ).get(turnId, ordinal);
-    if (!effect) return;
-    this.statement(
-      'UPDATE kernel_effects SET committed_at=COALESCE(committed_at,?) WHERE turn_id=? AND ordinal=?',
-    ).run(this.now(), turnId, ordinal);
-    const value = JSON.parse(String(effect.value)) as {
-      snapshots: { id: string; evidence: string }[];
-      askedSnapshots: { id: string; dueAt: number }[];
-    };
-    for (const thought of this.thoughts(peer))
-      if (
-        thought.state === 'idle' &&
-        value.snapshots.some(
-          (snapshot) => snapshot.id === thought.id && snapshot.evidence === thought.evidence,
-        )
-      )
-        this.saveThought(peer, { ...thought, state: 'expressed', updatedAt: this.now() });
+  /** 这一轮真的问出口的约定盖 askedAt：问过的别追问。坏 id 静默跳过。 */
+  markAsked(peer: string, ids: string[]): void {
+    const wanted = new Set(ids);
     for (const item of this.commitments(peer))
-      if (
-        item.state === 'open' &&
-        !item.askedAt &&
-        value.askedSnapshots.some(
-          (snapshot) => snapshot.id === item.id && snapshot.dueAt === item.dueAt,
-        )
-      )
+      if (item.state === 'open' && !item.askedAt && wanted.has(item.id))
         this.statement('UPDATE kernel_commitments SET value=? WHERE id=? AND peer=?').run(
           JSON.stringify({ ...item, askedAt: this.now() }),
           item.id,
           peer,
         );
-    this.refreshReminder(peer);
+  }
+
+  /** 最近一个该把她叫醒去问的约定时刻（还没问过的）：没有就 undefined。
+   *  到点的约定不是单独的拍——它把最近的一拍提前到这里。 */
+  nextDue(peer: string): number | undefined {
+    const due = this.commitments(peer)
+      .filter((item) => item.state === 'open' && item.dueAt > this.now() && !item.askedAt)
+      .map((item) => item.dueAt);
+    return due.length ? Math.min(...due) : undefined;
   }
 
   /** 悬置过久的 unknown 发送按失败收场：unknown 封住投递通道（blocked），
@@ -560,27 +521,16 @@ export class Journal {
     return projectSelf(this.setting<SelfState>('self', initialSelf(this.now())), this.now());
   }
 
-  mood(peer: string): MoodPulse | undefined {
-    return this.setting<MoodPulse | undefined>(`mood:${peer}`, undefined);
+  /** 还在她心里的情绪：过期的当场散掉（读时收敛，不需要定时器）。 */
+  feelings(peer: string): Feeling[] {
+    const stored = this.setting<Feeling[]>(`feel:${peer}`, []);
+    const alive = liveFeelings(stored, this.now());
+    if (alive.length !== stored.length) this.setSetting(`feel:${peer}`, alive);
+    return alive;
   }
 
-  setMood(peer: string, mood: MoodPulse): void {
-    this.setSetting(`mood:${peer}`, mood);
-    // 心情轨迹：她自己的 reason 原文是情绪粒度的载体，留着让它浮回材料。
-    const history = this.moodHistory(peer);
-    const last = history.at(-1);
-    const duplicate = last && last.reason === mood.reason && mood.at - last.at < 10 * 60000;
-    if (!duplicate) {
-      history.push(mood);
-      this.setSetting(
-        `mood-history:${peer}`,
-        history.slice(-24).filter((entry) => mood.at - entry.at < 48 * 3600000),
-      );
-    }
-  }
-
-  moodHistory(peer: string): MoodPulse[] {
-    return this.setting<MoodPulse[]>(`mood-history:${peer}`, []);
+  setFeelings(peer: string, active: Feeling[]): void {
+    this.setSetting(`feel:${peer}`, active);
   }
 
   /** 她对"他"的心智模型：夜间整理时由她亲手修订的当前信念集，带最后
@@ -889,21 +839,54 @@ export class Journal {
     return out;
   }
 
-  /** 终态念头（已表达/已放下）超龄退场：材料与检索不再拖着永远不会
-   *  回来的尸体。idle 的一律保留——那是还活着的期待。 */
-  pruneThoughts(olderThanMs: number): number {
-    const cutoff = this.now() - olderThanMs;
-    let removed = 0;
-    for (const peer of this.peers())
-      for (const thought of this.thoughts(peer))
-        if (thought.state !== 'idle' && thought.updatedAt < cutoff) {
-          this.statement('DELETE FROM kernel_thoughts WHERE peer=? AND topic=?').run(
-            peer,
-            thought.topic,
-          );
-          removed++;
+  /** 心事：最近一周的 muse（没说出口的话、惦记的事），最近四条。说出来
+   *  了或放下了的（settled）不再浮回来。 */
+  worries(
+    peer: string,
+  ): { id: string; content: string; dueAt?: number; unsaid?: boolean; at: number }[] {
+    const now = this.now();
+    const settled = new Set(this.setting<string[]>(`settled:${peer}`, []));
+    return this.eventsBetween(peer, ['muse'], now - 7 * 86_400_000, now + 1, 60)
+      .flatMap((event) => {
+        try {
+          const parsed = JSON.parse(event.content) as {
+            content?: unknown;
+            dueAt?: unknown;
+            unsaid?: unknown;
+          };
+          return typeof parsed.content === 'string' &&
+            parsed.content.trim() &&
+            !settled.has(event.id)
+            ? [
+                {
+                  id: event.id,
+                  content: parsed.content.trim(),
+                  ...(typeof parsed.dueAt === 'number' ? { dueAt: parsed.dueAt } : {}),
+                  ...(parsed.unsaid === true ? { unsaid: true } : {}),
+                  at: event.created_at,
+                },
+              ]
+            : [];
+        } catch {
+          return [];
         }
-    return removed;
+      })
+      .slice(-4);
+  }
+
+  /** 心事了结：只认最近一周里真实存在的 muse id，随它们一起过期。 */
+  settle(peer: string, ids: string[]): void {
+    const now = this.now();
+    const recent = new Set(
+      this.eventsBetween(peer, ['muse'], now - 7 * 86_400_000, now + 1, 200).map(
+        (event) => event.id,
+      ),
+    );
+    this.setSetting(`settled:${peer}`, [
+      ...new Set(
+        [...this.setting<string[]>(`settled:${peer}`, []), ...ids].filter((id) => recent.has(id)),
+      ),
+    ]);
   }
 
   /** 用量流水超龄退场：查询窗口本来只有 90 天，行没有理由比它活得更久。 */
@@ -921,7 +904,6 @@ export class Journal {
   pruneTerminal(olderThanMs: number): number {
     return this.transaction(() => {
       const cutoff = this.now() - olderThanMs;
-      this.statement(`DELETE FROM kernel_effects WHERE turn_id IN (${STALE_TURN})`).run(cutoff);
       this.statement(`DELETE FROM kernel_outbox WHERE turn_id IN (${STALE_TURN})`).run(cutoff);
       return Number(
         this.statement(`DELETE FROM kernel_turns WHERE id IN (${STALE_TURN})`).run(cutoff).changes,
@@ -971,13 +953,13 @@ export class Journal {
   /** 自他上次说话以来她送达的气泡数，与其中单方面开口的轮数（beat 轮）：
    *  微信的门与「别单方面刷屏」共用这份账。左联轮次表——退场了的轮次
    *  不该让气泡从额度里消失。 */
-  outreachSince(peer: string, since: number): { bubbles: number; turns: number } {
+  outreachSince(peer: string, since: number, until = Infinity): { bubbles: number; turns: number } {
     const row = this.statement(
       `SELECT COUNT(*) AS bubbles,
               COUNT(DISTINCT CASE WHEN t.kind='beat' THEN e.turn_id END) AS turns
        FROM kernel_events e LEFT JOIN kernel_turns t ON t.id=e.turn_id
-       WHERE e.peer=? AND e.kind='said' AND e.created_at>?`,
-    ).get(peer, since) as { bubbles: unknown; turns: unknown };
+       WHERE e.peer=? AND e.kind='said' AND e.created_at>? AND e.created_at<?`,
+    ).get(peer, since, until) as { bubbles: unknown; turns: unknown };
     return { bubbles: Number(row?.bubbles ?? 0), turns: Number(row?.turns ?? 0) };
   }
 
@@ -1040,66 +1022,10 @@ export class Journal {
     });
   }
 
-  thoughts(peer: string): ThoughtEntry[] {
-    return this.statement('SELECT value FROM kernel_thoughts WHERE peer=?')
-      .all(peer)
-      .map((row) => JSON.parse(String(row.value)) as ThoughtEntry);
-  }
-
-  saveThought(peer: string, thought: ThoughtEntry): void {
-    const owner = this.statement('SELECT peer FROM kernel_thoughts WHERE id=?').get(thought.id);
-    if (owner && owner.peer !== peer) throw new Error('不能修改其他联系人的念头');
-    this.statement(
-      'INSERT INTO kernel_thoughts(id,peer,topic,value) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
-    ).run(thought.id, peer, thought.topic, JSON.stringify(thought));
-  }
-
   commitments(peer: string): Commitment[] {
     return this.statement('SELECT value FROM kernel_commitments WHERE peer=?')
       .all(peer)
       .map((row) => JSON.parse(String(row.value)) as Commitment);
-  }
-
-  /** 同一约定的两次提醒拍之间的最小间隔：模型没处理（没问）的到期约定
-   *  若立刻重排，会变成十几秒一拍的思考风暴——2026-11-22 实锤：一条
-   *  dueAt 写错到昨天的约定烧掉一整夜 9000 万 input token，心跳/日记/
-   *  聊天全被它挤出调度。10 分钟与心跳节拍同量级：催而不轰炸。 */
-  private static readonly REMINDER_COOLDOWN = 600_000;
-
-  private refreshReminder(peer: string, cooldownMs = Journal.REMINDER_COOLDOWN): void {
-    const now = this.now();
-    const due = this.commitments(peer)
-      .filter((item) => item.state === 'open' && item.dueAt > 0 && !item.askedAt)
-      .map((item) => item.dueAt);
-    if (!due.length) {
-      this.statement("DELETE FROM kernel_jobs WHERE peer=? AND kind='reminder'").run(peer);
-      return;
-    }
-    const earliest = Math.min(...due);
-    let next: number;
-    if (earliest > now) {
-      next = earliest;
-    } else {
-      // 有已到期的约定：冷却防风暴（同一条不许十几秒一拍地催）。
-      const cooled = Math.max(now + cooldownMs, 0);
-      const future = Math.min(...due.filter((item) => item > now));
-      next = Number.isFinite(future) ? Math.min(cooled, future) : cooled;
-    }
-    // 身体折叠统一在出口：任何排进睡眠窗的提醒拍都推到她醒来——未来
-    // 精确触发与过期冷却两条路一样（折叠前的 floor 通道已由它全权
-    // 接管：fold 幂等，nextWakeAfter 返回的醒来时刻不在窗内）。
-    next = this.foldReminder ? this.foldReminder(next) : next;
-    this.statement(
-      "INSERT INTO kernel_jobs(peer,kind,due_at) VALUES(?,'reminder',?) ON CONFLICT(peer,kind) DO UPDATE SET due_at=excluded.due_at",
-    ).run(peer, next);
-  }
-
-  /** 提醒拍结束后重算：问过的退场，没问到的保持到期状态（不会因为一次
-   *  安静的提醒拍就永远失去下一次提醒机会）。睡眠窗折叠全靠构造器注入
-   *  的 foldReminder 单一通道。cooldownMs 给到时覆盖默认冷却——门关着
-   *  的话她够不着他，十分钟一拍地想同一件事只是烧钱。 */
-  rearmReminders(peer: string, cooldownMs?: number): void {
-    this.transaction(() => this.refreshReminder(peer, cooldownMs));
   }
 
   keepCommitment(
@@ -1141,7 +1067,6 @@ export class Journal {
       this.statement(
         'INSERT INTO kernel_commitments(id,peer,value) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
       ).run(value.id, peer, JSON.stringify(value));
-      this.refreshReminder(peer);
       return value;
     });
   }
@@ -1161,18 +1086,8 @@ export class Journal {
         id,
         peer,
       );
-      this.refreshReminder(peer);
       return true;
     });
-  }
-
-  committedEffects(turn: string): Record<string, unknown> | undefined {
-    const row = this.statement(
-      'SELECT value FROM kernel_effects WHERE turn_id=? AND committed_at IS NOT NULL',
-    ).get(turn);
-    return row
-      ? (JSON.parse(String(row.value)) as { effects: Record<string, unknown> }).effects
-      : undefined;
   }
 
   schedule(peer: string, kind: Turn['kind'], dueAt: number): void {
@@ -1186,10 +1101,16 @@ export class Journal {
     });
   }
 
-  /** 退役拍型的遗留排期清理：老库升级后 kernel_jobs 里可能还躺着 world
-   *  排期，不删的话调度会按旧时刻把它 claim 成一个幽灵拍。 */
-  retireJobs(kind: string): void {
-    this.statement('DELETE FROM kernel_jobs WHERE kind=?').run(kind);
+  /** 只提前不推后：已有的排期比这晚才改（到点的约定把最近的一拍拉过来，
+   *  没有排期就种一拍）。 */
+  pullEarlier(peer: string, kind: Turn['kind'], dueAt: number): void {
+    if (!Number.isFinite(dueAt)) throw new TypeError('任务时间必须有限');
+    this.transaction(() => {
+      this.statement('INSERT OR IGNORE INTO kernel_peers(id) VALUES(?)').run(peer);
+      this.statement(
+        'INSERT INTO kernel_jobs(peer,kind,due_at) VALUES(?,?,?) ON CONFLICT(peer,kind) DO UPDATE SET due_at=MIN(due_at,excluded.due_at)',
+      ).run(peer, kind, Math.round(dueAt));
+    });
   }
 
   jobs(): { peer: string; kind: Turn['kind']; due_at: number }[] {
@@ -1297,7 +1218,6 @@ export class Journal {
       for (const table of [
         'kernel_events',
         'kernel_memories',
-        'kernel_thoughts',
         'kernel_commitments',
         'kernel_jobs',
         'kernel_turns',
@@ -1307,22 +1227,16 @@ export class Journal {
           `UPDATE OR REPLACE ${table} SET peer = ?1 || substr(peer, ?2) WHERE substr(peer, 1, ?3) = ?4`,
         ).run(fresh, old.length + 1, old.length, old);
       }
-      // 以 peer 为键的设置：mood 是瞬态（衰减自愈），旧账号的值直接退场，
-      // 新账号已长出的现值保留；其余 per-peer 键（心情轨迹、心智模型、
-      // 话题笔记及其游标、今日打算）整体照搬——它们是她的资产，换绑不能丢。
-      // 旧账号的联系人册与同步游标随账号退场——账号换了，它们不再被任何
-      // 路径读到。
+      // 以 peer 为键的设置整体照搬，撞名时旧账号的优先（与表一致：她的历史
+      // 不可丢）——了结的心事、心智模型、话题笔记及其游标、朋友消息的
+      // 已读游标都是她的资产，换绑不能丢。心里的情绪是几分钟的瞬态：
+      // 新账号此刻的感受留着，旧账号的不搬。旧账号的联系人册与同步游标
+      // 随账号退场——账号换了，它们不再被任何路径读到。
+      for (const key of [`wechat:contacts:${oldAccount}`, `wechat:cursor:${oldAccount}`])
+        this.statement('DELETE FROM kernel_settings WHERE key=?').run(key);
+      this.statement('DELETE FROM kernel_settings WHERE key LIKE ?').run(`feel:${old}%`);
       this.statement(
-        "DELETE FROM kernel_settings WHERE key LIKE 'mood:%' AND instr(key, ?1) > 0",
-      ).run(old);
-      this.statement('DELETE FROM kernel_settings WHERE key = ?').run(
-        `wechat:contacts:${oldAccount}`,
-      );
-      this.statement('DELETE FROM kernel_settings WHERE key = ?').run(
-        `wechat:cursor:${oldAccount}`,
-      );
-      this.statement(
-        "UPDATE kernel_settings SET key = replace(key, ?1, ?2) WHERE instr(key, ?1) > 0 AND (key LIKE 'mood-history:%' OR key LIKE 'peer-model:%' OR key LIKE 'notes:%' OR key LIKE 'plan:%')",
+        "UPDATE OR REPLACE kernel_settings SET key = replace(key, ?1, ?2) WHERE instr(key, ?1) > 0 AND (key LIKE 'settled:%' OR key LIKE 'peer-model:%' OR key LIKE 'notes:%' OR key LIKE 'dm:seen:%')",
       ).run(old, fresh);
       this.statement('DELETE FROM kernel_peers WHERE id LIKE ?').run(`${old}%`);
     });
@@ -1331,8 +1245,9 @@ export class Journal {
   recover(): void {
     this.transaction(() => {
       this.statement("UPDATE kernel_outbox SET status='unknown' WHERE status='sending'").run();
+      // 被崩溃打断的轮次原样重排；旧库里的 reminder 拍已并入心跳。
       this.statement(
-        "INSERT INTO kernel_jobs(peer,kind,due_at) SELECT peer,kind,? FROM kernel_turns WHERE state='running' ON CONFLICT(peer,kind) DO NOTHING",
+        "INSERT INTO kernel_jobs(peer,kind,due_at) SELECT peer,CASE kind WHEN 'reminder' THEN 'beat' ELSE kind END,? FROM kernel_turns WHERE state='running' ON CONFLICT(peer,kind) DO NOTHING",
       ).run(this.now());
       this.statement("UPDATE kernel_turns SET state='interrupted' WHERE state='running'").run();
       // 崩溃时 running 中的 mutates 工具副作用不可知：改判 unknown，

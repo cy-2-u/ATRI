@@ -52,7 +52,7 @@ test('心跳开场指纹：beat 产出的气泡可查，chat 产出的不混入'
     journal.receive('peer', 'one', '早');
     // said 事件在投递成功时落库：模拟完整链路。
     const deliver = (turn: ReturnType<typeof journal.begin>) => {
-      journal.draft(turn, [{ type: 'text', text: `开场:${turn.kind}` }], {});
+      journal.draft(turn, [{ type: 'text', text: `开场:${turn.kind}` }]);
       const envelope = journal.pending('peer')[0]!;
       journal.startDelivery(envelope.id);
       journal.delivery(envelope.id, 'sent');
@@ -136,7 +136,7 @@ test('日记召回：词面命中、情绪随行、detail 分级渲染', async (
       options(),
       turn,
     );
-    journal.draft(turn, [], {});
+    journal.draft(turn, []);
     const chatTurn = journal.begin('peer', 'chat');
     const hits = (await tools
       .get('search_memory')!
@@ -254,15 +254,6 @@ test('到期时间锚定她的时区：裸本地时间、带偏移 ISO、Unix �
       dueAt: number;
     };
     assert.equal(none.dueAt, 0);
-    // consider 的 dueAt 同样吃墙钟 ISO（明天上午八点，未来时刻）。
-    const thought = (await tools
-      .get('consider')!
-      .execute(
-        { topic: '爬山', meaning: '提醒带水', sources: source, dueAt: '2030-07-03T08:00:00' },
-        options(),
-        turn,
-      )) as { dueAt: number };
-    assert.equal(thought.dueAt, Date.parse('2030-07-03T00:00:00Z'));
   } finally {
     journal.close();
   }
@@ -315,32 +306,53 @@ test('坏时间与坏来源报错带字段名：修复轮知道改哪', async ()
   }
 });
 
-test('send_sms：未配置报错、超长打回、成功落账后 4h 限频（失败尝试也计数）', async () => {
-  const journal = new Journal(':memory:');
+test('send_sms：未配置报错、超长打回、深夜不发、成功后 4h 限频（失败尝试也计数）', async () => {
+  // 假钟：上海 15:00，白天。短信会响铃，深夜判定读她的时区。
+  let now = Date.parse('2026-12-05T15:00:00+08:00');
+  const journal = new Journal(':memory:', () => now);
   try {
     journal.receive('peer', 'one', '早');
     const turn = journal.begin('peer', 'beat');
     const pushed: string[] = [];
     const tools = new Map(
-      lifeTools(journal, {
-        notify: {
-          configured: () => true,
-          push: async (text: string) => {
-            pushed.push(text);
+      lifeTools(
+        journal,
+        {
+          notify: {
+            configured: () => true,
+            push: async (text: string) => {
+              pushed.push(text);
+            },
           },
         },
-      }).map((t) => [t.definition.name, t]),
+        () => now,
+      ).map((t) => [t.definition.name, t]),
     );
     const sms = tools.get('send_sms')!;
     // 通道未配置：明确报错，不静默吞掉。
-    const bare = new Map(lifeTools(journal, {}).map((t) => [t.definition.name, t]));
+    const bare = new Map(lifeTools(journal, {}, () => now).map((t) => [t.definition.name, t]));
     await assert.rejects(
       bare.get('send_sms')!.execute({ content: '在吗' }, options(), turn),
       /短信通道未配置/,
     );
     // 像真短信：超过 100 字打回。
     await assert.rejects(sms.execute({ content: '啊'.repeat(101) }, options(), turn), /短信太长/);
+    // 23:30 到次日 8:00 会把他吵醒：不发。未配时区也按她的钟（上海）。
+    for (const clock of [
+      '2026-12-05T23:30:00+08:00',
+      '2026-12-06T03:00:00+08:00',
+      '2026-12-06T07:59:00+08:00',
+    ]) {
+      now = Date.parse(clock);
+      await assert.rejects(sms.execute({ content: '睡不着' }, options(), turn), /吵醒/);
+      await assert.rejects(
+        bare.get('send_sms')!.execute({ content: '睡不着' }, options(), turn),
+        /短信通道未配置|吵醒/,
+      );
+    }
+    assert.deepEqual(pushed, []);
     // 成功：推送出口收到原文，返回回执。
+    now = Date.parse('2026-12-06T08:00:00+08:00');
     const result = (await sms.execute({ content: '该吃饭了' }, options(), turn)) as {
       ok: boolean;
       text: string;
@@ -351,8 +363,31 @@ test('send_sms：未配置报错、超长打回、成功落账后 4h 限频（�
     journal.receipt(turn, 'send_sms', result, true);
     await assert.rejects(sms.execute({ content: '又想了下你' }, options(), turn), /短信刚发过/);
     // 失败尝试（attempted）同样计数：推送出口挂掉时不对死信道轰炸。
+    now += 3_600_000;
     journal.receipt(turn, 'send_sms', {}, false);
     await assert.rejects(sms.execute({ content: '还在吗' }, options(), turn), /短信刚发过/);
+    // 四小时过去：又是一条自由的短信。
+    now += 4 * 3_600_000 + 1000;
+    assert.deepEqual(await sms.execute({ content: '晚安' }, options(), turn), {
+      ok: true,
+      text: '晚安',
+    });
+    assert.deepEqual(pushed, ['该吃饭了', '晚安']);
+  } finally {
+    journal.close();
+  }
+});
+
+test('心事与打算不再是工具：心事走输出字段，打算整个退场', () => {
+  const journal = new Journal(':memory:');
+  try {
+    const names = lifeTools(journal, {}).map((tool) => tool.definition.name);
+    assert.equal(names.includes('consider'), false);
+    assert.equal(names.includes('set_plan'), false);
+    // 短信只在独处的拍：聊天中他人就在眼前，没有"发短信"这回事。
+    assert.ok((TOOL_SETS.beat as readonly string[]).includes('send_sms'));
+    assert.equal((TOOL_SETS.chat as readonly string[]).includes('send_sms'), false);
+    assert.deepEqual(Object.keys(TOOL_SETS), ['chat', 'beat', 'diary', 'tidy']);
   } finally {
     journal.close();
   }

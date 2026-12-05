@@ -1,9 +1,19 @@
 import type { Journal, Turn } from '../storage/journal.js';
 import { Recollection, grams } from './memory.js';
 import { motives, type SelfState } from './state.js';
-import { renderMood, renderMoodHistory, renderSelfHour, type MoodPulse } from './mood.js';
 import {
-  clockToday,
+  heart as judgeHeart,
+  renderFeelings,
+  renderHeart,
+  renderSelfHour,
+  stickerHints,
+  sulking,
+  WECHAT_QUOTA,
+  type Feeling,
+  type Heart,
+  type HeartFacts,
+} from './heart.js';
+import {
   dayKeyOf,
   eveningArousalMinutes,
   inSleepMinutes,
@@ -15,12 +25,17 @@ import {
   wokeAtToday,
 } from './rhythm.js';
 import type { EmbeddingClient } from './embeddings.js';
-import { reach as judgeReach, type Reach } from './reach.js';
 import type { Stickers } from '../stickers.js';
 import type { Wall } from '../wall.js';
 import type { WorldSim } from './world.js';
-import type { DayPlan } from './tools.js';
 import { chatLine, type Companions } from './companions.js';
+
+/** 心思的整套账：情绪（模型宣布、代码计时）、冲动与赌气（纯代码算）。 */
+interface Pulse {
+  facts: HeartFacts;
+  heart: Heart;
+  feelings: Feeling[];
+}
 
 /** 生活材料：她每一拍/每一轮真实看到的东西。全部由数据渲染——材料是
  *  "资料"而非指令，说不说、说什么，永远由模型在这些资料上自己决定。 */
@@ -225,8 +240,6 @@ const dueLabel = (due: number, now: number, timeZone: string): string => {
   return `${when}（还有 ${Math.ceil(delta / 86400000)} 天）`;
 };
 
-/** 她给自己定的一天：醒来后几个 beat 内如果还没有，提一句就不再催。 */
-const PLAN_HINT_WINDOW_MS = 3 * 3_600_000;
 /** 离醒来不到这么久的消息是闹钟（比装配层的半小时多留五分钟余量）。 */
 const WOKEN_EARLY_MS = 35 * 60_000;
 
@@ -268,34 +281,10 @@ function renderTimeGap(now: number, lastAt: number | undefined, timeZone: string
 
 const level = (v: number, low: number, high: number) => (v < low ? 0 : v < high ? 1 : 2);
 
-function renderMotives(state: SelfState, now: number, awakeSince?: number): string {
-  const needs = motives(state, now, awakeSince);
-  const parts: string[] = [];
-  const bored = level(needs.boredom, 0.35, 0.7);
-  if (bored === 1) parts.push('有点闲，做事提不起劲');
-  if (bored === 2) parts.push('闲得发慌，手机拿起来又放下');
-  const miss = level(needs.longing, 0.3, 0.65);
-  if (miss === 1) parts.push('有点想他');
-  if (miss === 2) parts.push('很想他，忍不住想找他说说话');
-  if (state.social <= 0.25)
-    parts.push('社交电量见底，此刻不太想应付任何人——但真正重要的关心仍然要说');
-  else if (state.social >= 0.85) parts.push('社交电量满，挺想找人说话');
-  if (state.expression >= 0.6) parts.push('心里有话憋着，不吐不快');
-  return parts.join('；');
-}
-
-/** 记忆的情绪残留按意义加权成基线：说不清来由的底色。 */
-function emotionalBaseline(journal: Journal, peer: string, now: number): number {
-  let sum = 0,
-    weight = 0;
-  for (const memory of journal.memories(peer)) {
-    if (memory.status !== 'active') continue;
-    const residue = memory.emotion * 2 ** (-Math.max(0, now - memory.createdAt) / (10 * 86400000));
-    if (Math.abs(residue) < 0.15) continue;
-    sum += residue * memory.importance;
-    weight += memory.importance;
-  }
-  return weight ? Math.max(-1, Math.min(1, sum / weight)) : 0;
+/** 闲不闲是她自己的事：想找他的冲动不在这里，在 heart（按账面算）。 */
+function renderBoredom(state: SelfState, now: number, awakeSince?: number): string {
+  const bored = level(motives(state, now, awakeSince).boredom, 0.35, 0.7);
+  return bored === 2 ? '闲得发慌，手机拿起来又放下' : bored === 1 ? '有点闲，做事提不起劲' : '';
 }
 
 function renderExperience(
@@ -328,12 +317,10 @@ function renderExperience(
       const r = result as { path?: string };
       brief = `${tool === 'write_file' ? '写了' : '删了'} ${r.path ?? ''}`;
     } else if (tool === 'remember') brief = '记下了一条记忆';
-    else if (tool === 'consider') brief = '存了一个念头';
     else if (tool === 'update_peer_model') brief = '更新了对他的认识';
     else if (tool === 'keep_commitment') brief = '记下了一个约定';
     else if (tool === 'resolve_commitment') brief = '了结了一个约定';
     else if (tool === 'write_journal') brief = '写了日记';
-    else if (tool === 'set_plan') brief = '定了今天的打算';
     else if (tool === 'message_friend') {
       const sent = (result as { to?: string; text?: string } | undefined) ?? {};
       brief = `给${sent.to ?? '朋友'}发微信——「${(sent.text ?? '').slice(0, 60)}」`;
@@ -378,8 +365,6 @@ export interface MaterialDeps {
   /** 微信的门：他上次说话以来她的消息被拒过（额度用尽）。装配层给，
    *  没给就当门没拒过。 */
   wechatRejected?(): boolean;
-  /** 短信通道可用：门关着时另一条能到他手机上的路。 */
-  smsConfigured?(): boolean;
   /** 朋友的消息：独处的拍里先看有没有人找她，再把她手机上的对话浮进材料。 */
   companions?: Companions;
   now(): number;
@@ -413,24 +398,71 @@ export class LifeMaterial {
   /** talking = 这一轮她在回应他（chat）：深夜/午休的提示是给「回复」的
    *  ——独处的 beat 拍拿到「收尾自然一点、我先睡了是合法回复」，会顺势
    *  对着已经睡熟的他主动道晚安。 */
-  private body(peer: string, now: number, talking: boolean): string {
+  private body(now: number, talking: boolean, pulse: Pulse): string {
     const timeZone = this.deps.timeZone();
-    const self = this.deps.journal.self();
-    const mood = this.deps.journal.mood(peer);
-    const parts: string[] = [];
-    const motivesLine = renderMotives(self, now, this.awakeSince(now, timeZone));
-    if (motivesLine) parts.push(motivesLine);
+    const parts: string[] = [...renderHeart(pulse.heart, pulse.facts)];
+    // 心里的情绪留到该散的时候；贴切的表情顺手点一下，用不用她定。
+    const feelings = pulse.feelings;
+    const lines = renderFeelings(feelings, now);
+    const hints = stickerHints(feelings, this.deps.stickers.list());
+    if (lines.length)
+      parts.push(
+        `${lines.join('；')}${hints.length ? `（表情里 ${hints.join('、')} 挺贴此刻，想用就用）` : ''}`,
+      );
+    const bored = renderBoredom(this.deps.journal.self(), now, this.awakeSince(now, timeZone));
+    if (bored) parts.push(bored);
     const hourLine = renderSelfHour(hourOf(now, timeZone), this.deps.sleepDelay?.() ?? 0, talking);
     if (hourLine) parts.push(hourLine);
-    const moodLine = renderMood(
-      (mood ?? { valence: 0, energy: 0, patience: 0, at: 0 }) as MoodPulse,
-      now,
-      emotionalBaseline(this.deps.journal, peer, now),
-    );
-    if (moodLine) parts.push(moodLine);
-    const moodTrail = renderMoodHistory(this.deps.journal.moodHistory(peer), now, mood);
-    if (moodTrail) parts.push(moodTrail);
     return parts.join('\n');
+  }
+
+  /** 她此刻对他的心思与心里的情绪（按账面算）。chat 拍他刚说过，单方面
+   *  的账自然是零；beat 拍才是"连着几轮没人接"的时候。 */
+  private heartNow(peer: string, now: number): Pulse {
+    const journal = this.deps.journal;
+    const received = journal.recentEvents(peer, ['received'], 2);
+    const lastReceivedAt = received.at(-1)?.created_at;
+    const outreach =
+      lastReceivedAt === undefined
+        ? { bubbles: 0, turns: 0 }
+        : journal.outreachSince(peer, lastReceivedAt);
+    const awakeAt = this.awakeSince(now, this.deps.timeZone());
+    const feelings = journal.feelings(peer);
+    const facts: HeartFacts = {
+      now,
+      closeness: journal.self().closeness,
+      ...(lastReceivedAt ? { lastReceivedAt } : {}),
+      ...(awakeAt !== undefined ? { awakeAt } : {}),
+      outreach,
+      unansweredBefore:
+        received.length > 1
+          ? journal.outreachSince(peer, received[0]!.created_at, lastReceivedAt).turns
+          : 0,
+      left: this.left(outreach.bubbles),
+      sulking: sulking(feelings),
+    };
+    return { facts, heart: judgeHeart(facts), feelings };
+  }
+
+  /** 平台还放行几条：他每说一句给十条，被拒过就是零。 */
+  private left(bubbles: number): number {
+    return this.deps.wechatRejected?.() ? 0 : Math.max(0, WECHAT_QUOTA - bubbles);
+  }
+
+  /** 物理墙（运行时读这里，材料里的 heart 也读这里——她看到的和她做得
+   *  到的必须是同一件事）：只问发不发得出，不问想不想。 */
+  wallFor(peer: string, turn: Turn): { left: number; hold: boolean } | undefined {
+    if (turn.kind !== 'beat') return undefined;
+    const journal = this.deps.journal;
+    const lastReceivedAt = journal.recentEvents(peer, ['received'], 1).at(-1)?.created_at;
+    const left = this.left(
+      lastReceivedAt === undefined ? 0 : journal.outreachSince(peer, lastReceivedAt).bubbles,
+    );
+    // 他的话还挂着、回话已经排上：下一轮就是它，这一拍不另起话头。
+    const replying =
+      journal.conversation(peer, 1)[0]?.kind === 'received' &&
+      journal.jobs().some((job) => job.peer === peer && job.kind === 'chat');
+    return { left, hold: replying || left <= 0 };
   }
 
   /** 作者层：她写下的"我是谁"。identity 记忆不衰减，永远在场，只被
@@ -648,88 +680,6 @@ export class LifeMaterial {
     return MILESTONE_DAYS.includes(days) ? `今天你们认识满 ${days} 天。` : undefined;
   }
 
-  /** 此刻能不能主动开口（beat/reminder 拍）。运行时的闸读这里，材料里的
-   *  reach 也读这里——她看到的和她做得到的必须是同一件事。 */
-  reachFor(peer: string, turn: Turn): Reach | undefined {
-    return turn.kind === 'beat' || turn.kind === 'reminder'
-      ? this.reachNow(peer, this.deps.now())
-      : undefined;
-  }
-
-  private reachNow(peer: string, now: number): Reach {
-    const journal = this.deps.journal;
-    const lastReceivedAt = journal.self().lastReceivedAt || undefined;
-    const { bubbles, turns } = journal.outreachSince(peer, lastReceivedAt ?? 0);
-    const due = [
-      ...journal
-        .commitments(peer)
-        .filter(
-          (item) => item.state === 'open' && item.dueAt > 0 && item.dueAt <= now && !item.askedAt,
-        )
-        .map((item) => `到点的约定：${item.content}`),
-      ...journal
-        .thoughts(peer)
-        .filter((t) => t.state === 'idle' && t.dueAt && t.dueAt <= now)
-        .map((t) => `惦记的事到点了：${t.topic}`),
-    ];
-    return judgeReach({
-      now,
-      minuteOfDay: minutesOfDay(now, this.deps.timeZone()),
-      ...(lastReceivedAt ? { lastReceivedAt } : {}),
-      bubbles,
-      turns,
-      rejected: this.deps.wechatRejected?.() ?? false,
-      sms: this.deps.smsConfigured?.() ?? false,
-      pendingReply: journal.conversation(peer, 1)[0]?.kind === 'received',
-      replyQueued: journal.jobs().some((job) => job.peer === peer && job.kind === 'chat'),
-      due,
-    });
-  }
-
-  /** 她今天的打算：自己定的，不是任务。还没有的话，醒来后几小时内的
-   *  beat 提一句可以想想——之后不再催（不规划也是真实的一天）。 */
-  private planBlock(peer: string, turn: Turn, now: number, timeZone: string) {
-    if (turn.kind !== 'beat' && turn.kind !== 'chat') return undefined;
-    const plan = this.deps.journal.setting<DayPlan | undefined>(`plan:${peer}`, undefined);
-    if (plan?.day === dayKeyOf(now, timeZone))
-      return {
-        note: '你今天给自己定的打算（不是任务：想改就 set_plan，没做也不欠谁）',
-        // 钟点刚到的打算说出来：下一拍会专门为它醒（见 planWake），醒来的
-        // 这一眼得看见是为什么。
-        items: plan.items.map((item) => {
-          const at = clockToday(item.at, now, timeZone);
-          return at !== undefined && now >= at - 2 * 60_000 && now < at + 20 * 60_000
-            ? { ...item, at: `${item.at.trim()}，到点了` }
-            : item;
-        }),
-      };
-    const awake = this.awakeSince(now, timeZone);
-    return turn.kind === 'beat' && awake !== undefined && now - awake < PLAN_HINT_WINDOW_MS
-      ? {
-          hint: '新的一天。想想今天想做什么——上课、找谁、做点什么、想给他看什么——想好了用 set_plan 记下三五件；不想规划也完全可以。',
-        }
-      : undefined;
-  }
-
-  /** 攒下没说出口的话：门关着的那些拍她写下的念头（muse 带 unsaid 标记）。
-   *  自她上次对他说话以来——她一开口那个时刻就前进，这批自然作废
-   *  （说过了，或已经不必说了）。 */
-  private unsaidSince(peer: string, since: number): string[] {
-    return this.deps.journal
-      .eventsBetween(peer, ['muse'], since, this.deps.now(), 60)
-      .flatMap((event) => {
-        try {
-          const parsed = JSON.parse(event.content) as { unsaid?: boolean; content?: unknown };
-          return parsed.unsaid && typeof parsed.content === 'string' && parsed.content.trim()
-            ? [parsed.content.trim().slice(0, 200)]
-            : [];
-        } catch {
-          return [];
-        }
-      })
-      .slice(-5);
-  }
-
   /** 被他的消息叫醒：最后一条他的消息落在睡眠窗里、离醒来点不到半小时
    *  （装配层据此不给她赖床，直接醒）——此刻她就是被它弄醒的，困是真的。 */
   private wokeByMessage(
@@ -759,15 +709,16 @@ export class LifeMaterial {
    *  她自己的经历也是线索——非自主回忆就是被自己刚做的事勾出来的。 */
   private recallQuery(peer: string, turn: Turn): string {
     if (turn.kind !== 'chat') {
-      const thoughts = this.deps.journal.thoughts(peer).filter((t) => t.state === 'idle');
+      const worries = this.deps.journal
+        .worries(peer)
+        .slice(-3)
+        .map((w) => w.content);
       const self = this.deps.journal.self();
       const own = this.deps.journal
         .experiences(peer, 4)
         .slice(-2)
         .map((event) => renderExperience(event, this.deps.timeZone()));
-      return [self.activity, self.pursuit, ...thoughts.slice(-3).map((t) => t.meaning), ...own]
-        .filter(Boolean)
-        .join('\n');
+      return [self.activity, self.pursuit, ...worries, ...own].filter(Boolean).join('\n');
     }
     const recent = this.deps.journal
       .conversation(peer, 12)
@@ -876,12 +827,7 @@ export class LifeMaterial {
       .map((item) => ({
         id: item.id,
         content: item.content,
-        due: item.dueAt ? clock(item.dueAt, timeZone) : '',
-        timing: !item.dueAt
-          ? '没有具体时间'
-          : item.dueAt <= now
-            ? '已到约定时间'
-            : `还有 ${Math.max(1, Math.ceil((item.dueAt - now) / 86400000))} 天`,
+        due: item.dueAt ? dueLabel(item.dueAt, now, timeZone) : '没有具体时间',
         // 问过的别追问、循环的了结自动续期——怎么处置的规则在系统提示里
         // 说一次，材料只给事实。
         asked: item.askedAt > 0,
@@ -895,13 +841,8 @@ export class LifeMaterial {
     const wokeFromSleep = this.wokeFromSleep(peer, now, timeZone);
     const milestone = this.milestoneLine(peer, now, timeZone);
     const undelivered = this.undelivered(peer);
-    // 门与打算：beat/reminder 拍才判定能不能开口；chat 拍的门是他刚打开的。
-    const reach =
-      turn.kind === 'beat' || turn.kind === 'reminder' ? this.reachNow(peer, now) : undefined;
-    const plan = this.planBlock(peer, turn, now, timeZone);
-    // 攒下的话只在她终于说得上话的时候带出来：他来了（chat），或门重新开了。
-    const unsaid =
-      turn.kind === 'chat' || reach?.maySpeak ? this.unsaidSince(peer, self.lastDeliveredAt) : [];
+    // 心思按账面算：beat 拍是"连着几轮没人接"的时候，chat 拍他刚说过。
+    const pulse = this.heartNow(peer, now);
     const wokeBy = this.wokeByMessage(lastReceived, now, timeZone);
     // 心跳拍是"没人在等她"的拍：给她属于自己的时间与自己的文件清单，
     // 写过的东西浮回来，生活才连得起来。
@@ -921,9 +862,9 @@ export class LifeMaterial {
     // chat/beat 都注入现成状态——被问「今天过得怎么样」时她有真事可说。
     if (turn.kind === 'beat' && this.deps.world) this.deps.world.step(now, timeZone);
     // 独处的拍她才翻手机：这会儿有没有人找她（一次小调用，最多一条）。
-    if ((turn.kind === 'beat' || turn.kind === 'reminder') && this.deps.companions)
-      await this.deps.companions.deliver(peer, now);
+    if (turn.kind === 'beat' && this.deps.companions) await this.deps.companions.deliver(peer, now);
     const friends = this.friends(peer, now, timeZone);
+    const worries = journal.worries(peer);
     const material = {
       mode: turn.kind,
       time: renderTimeGap(now, turn.kind === 'chat' ? basis : lastReceived, timeZone),
@@ -931,22 +872,12 @@ export class LifeMaterial {
       ...(wokeFromSleep ? { wokeFromSleep } : {}),
       ...(wokeBy ? { wokeBy } : {}),
       ...(milestone ? { milestone } : {}),
-      body: this.body(peer, now, turn.kind === 'chat'),
+      body: this.body(now, turn.kind === 'chat', pulse),
       selfNow: this.selfNow(self, timeZone, now),
       ...(story ? { selfStory: story } : {}),
       ...(him ? { himModel: him } : {}),
       abilities: this.abilities(),
       ...(friends ? { friends } : {}),
-      ...(reach ? { reach } : {}),
-      ...(plan ? (plan.hint ? { planHint: plan.hint } : { plan }) : {}),
-      ...(unsaid.length
-        ? {
-            unsaid: {
-              note: '这些是你之前想对他说、没说出口的话：现在说得上了，想说的自然带出来，过时的就放下',
-              items: unsaid,
-            },
-          }
-        : {}),
       ...(workdir?.length ? { workdir: workdir.slice(0, 30) } : {}),
       ...(gallery?.length
         ? {
@@ -963,16 +894,18 @@ export class LifeMaterial {
         : {}),
       ...(hoursLine ? { hisHours: hoursLine } : {}),
       lifeLog: journal.experiences(peer, 8).map((e) => renderExperience(e, timeZone)),
-      thoughts: journal
-        .thoughts(peer)
-        .filter((t) => t.state === 'idle')
-        .map((t) => ({
-          id: t.id,
-          topic: t.topic,
-          meaning: t.meaning,
-          since: clock(t.updatedAt, timeZone),
-          ...(t.dueAt ? { due: dueLabel(t.dueAt, now, timeZone) } : {}),
-        })),
+      // 心事：没说出口的话、惦记的事。说出来了（settled）就不再浮回来。
+      ...(worries.length
+        ? {
+            worries: worries.map((w) => ({
+              id: w.id,
+              text: w.content.slice(0, 200),
+              ...(w.unsaid ? { unsaid: true } : {}),
+              since: clock(w.at, timeZone),
+              ...(w.dueAt ? { due: dueLabel(w.dueAt, now, timeZone) } : {}),
+            })),
+          }
+        : {}),
       commitments,
       memories: recall.list,
       ...(diaryEchoes.length

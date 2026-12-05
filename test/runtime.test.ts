@@ -54,7 +54,7 @@ const reply: Model = {
     return {
       message: {
         role: 'assistant',
-        content: '{"action":"speak","parts":[{"type":"text","text":"hello"}],"effects":{}}',
+        content: '{"action":"speak","parts":[{"type":"text","text":"hello"}]}',
       },
       usage: { input: 1, output: 1, cached: 0 },
     };
@@ -377,7 +377,6 @@ test('聊完的定义是气泡全部送达：安静期从最后一条送达起�
               { type: 'text', text: '先说' },
               { type: 'text', text: '再说' },
             ],
-            effects: {},
           }),
         },
         usage: { input: 1, output: 1, cached: 0 },
@@ -417,8 +416,8 @@ test('聊完的定义是气泡全部送达：安静期从最后一条送达起�
   }
 });
 
-test('门关着的拍不说话：气泡不入队，想说的话存成念头等门开', async () => {
-  // 心跳让她活着，不是催她开口：材料判定这一拍说不上话，模型照样给了
+test('墙撞着的拍不说话：气泡不入队，想说的话存成心事等他开口', async () => {
+  // 心跳让她活着，不是催她开口：这一拍发什么他都收不到，模型照样给了
   // 两条气泡——一个字都不能发出去，但话不丢。
   const speakAnyway: Model = {
     async complete() {
@@ -431,7 +430,6 @@ test('门关着的拍不说话：气泡不入队，想说的话存成念头等�
               { type: 'text', text: '早' },
               { type: 'text', text: '想你了' },
             ],
-            effects: {},
           }),
         },
         usage: { input: 1, output: 1, cached: 0 },
@@ -439,8 +437,7 @@ test('门关着的拍不说话：气泡不入队，想说的话存成念头等�
     },
   };
   const env = setup(speakAnyway, async () => 'sent', {
-    reach: (turn) =>
-      turn.peer === 'shut' ? { maySpeak: false, door: 'closed' as const } : undefined,
+    limit: (turn) => (turn.peer === 'shut' ? { left: 0, hold: true } : undefined),
   });
   try {
     env.runtime.start();
@@ -452,9 +449,9 @@ test('门关着的拍不说话：气泡不入队，想说的话存成念头等�
         env.journal.events('open').filter((event) => event.kind === 'said').length >= 2,
     );
     await delay(40);
-    // 门开着：照常说。
+    // 墙没撞着：照常说。
     assert.equal(env.journal.events('open').filter((event) => event.kind === 'said').length, 2);
-    // 门关着：一条都没发，两条气泡的话并成一条「想说没说出口」的念头。
+    // 撞墙：一条都没发，两条气泡的话并成一条「想说没说出口」的心事。
     assert.equal(
       env.journal.events('shut').some((event) => event.kind === 'said'),
       false,
@@ -462,6 +459,7 @@ test('门关着的拍不说话：气泡不入队，想说的话存成念头等�
     assert.deepEqual(env.journal.pending('shut'), []);
     const muse = env.journal.events('shut').find((event) => event.kind === 'muse')!;
     assert.deepEqual(JSON.parse(muse.content), { content: '早\n想你了', unsaid: true });
+    assert.equal(env.journal.worries('shut')[0]!.unsaid, true);
   } finally {
     await env.close();
   }
@@ -481,7 +479,6 @@ test('说得比剩余额度多：多出的气泡不入队，不替平台把门�
               { type: 'text', text: '二' },
               { type: 'text', text: '三' },
             ],
-            effects: {},
           }),
         },
         usage: { input: 1, output: 1, cached: 0 },
@@ -495,9 +492,7 @@ test('说得比剩余额度多：多出的气泡不入队，不替平台把门�
       sent.push(text);
       return 'sent';
     },
-    {
-      reach: () => ({ maySpeak: true, door: 'open' as const, left: 2 }),
-    },
+    { limit: () => ({ left: 2 }) },
   );
   try {
     env.runtime.start();
@@ -510,26 +505,38 @@ test('说得比剩余额度多：多出的气泡不入队，不替平台把门�
   }
 });
 
-test('门关着的提醒拍够不着他：一小时后再想，不是十分钟一拍', async () => {
+test('到点的约定压过安静期：他托付的钟点不受「聊完静一会儿」拖延', async () => {
+  const quietMs = 25 * 60_000;
+  const due = Date.now() + 5 * 60_000;
+  const far = () => Date.now() + 60 * 60_000;
   const env = setup(reply, async () => 'sent', {
-    reach: () => ({ maySpeak: false, door: 'closed' as const }),
+    nextBeat: far,
+    dueBeat: () => due,
+    quietMs,
   });
   try {
     env.runtime.start();
-    env.journal.receive('peer', '1', '到点提醒我背单词');
-    env.journal.keepCommitment('peer', {
-      content: '提醒背单词',
-      kind: 'reminder',
-      sources: [env.journal.events('peer')[0]!.id],
-      dueAt: Date.now() - 1000,
-      recurring: 'none',
-    });
-    env.journal.schedule('peer', 'reminder', Date.now());
-    env.runtime.receive('peer', '2', '在吗'); // 唤醒调度：chat 与 reminder 都到期
-    await until(() => {
-      const job = env.journal.jobs().find((item) => item.kind === 'reminder');
-      return job !== undefined && job.due_at - Date.now() > 50 * 60_000;
-    });
+    env.runtime.schedule('peer', Date.now() + 30 * 60_000);
+    env.runtime.receive('peer', 'k1', '五分钟后叫我');
+    await until(() => env.journal.events('peer').some((event) => event.kind === 'said'));
+    await until(() =>
+      env.journal
+        .jobs()
+        .some((job) => job.peer === 'peer' && job.kind === 'beat' && job.due_at === due),
+    );
+    // 没有到点的约定：聊完照旧安静一阵，拍不被提前。
+    const calm = setup(reply, async () => 'sent', { nextBeat: far, quietMs });
+    try {
+      calm.runtime.start();
+      const before = Date.now();
+      calm.runtime.schedule('peer', before + 10 * 60_000);
+      calm.runtime.receive('peer', 'k1', '早');
+      await until(() => calm.journal.events('peer').some((event) => event.kind === 'said'));
+      const kept = calm.journal.jobs().find((job) => job.peer === 'peer' && job.kind === 'beat')!;
+      assert.ok(kept.due_at >= before + quietMs);
+    } finally {
+      await calm.close();
+    }
   } finally {
     await env.close();
   }
@@ -559,22 +566,22 @@ test('睡着时收到的消息：离醒来还远就等醒来再赖一会儿，�
   assert.ok(stirred > due && stirred < due + 3 * minute);
 });
 
-test('门关着的拍里她自己收住的话也算「没说出口」：他来了同样带出来', async () => {
+test('墙撞着的拍里她自己收住的话也算「没说出口」：他来了同样带出来', async () => {
   // 提示词让她把想说的话攒进 thought：乖乖照做的路也得有回音，不能只给
-  // 被闸拦下的 speak 发「带回来」的票。
+  // 被墙拦下的 speak 发「带回来」的票。
   const quiet: Model = {
     async complete() {
       return {
         message: {
           role: 'assistant',
-          content: '{"action":"muse","parts":[],"thought":"想说早，忍住了","effects":{}}',
+          content: '{"action":"muse","parts":[],"thought":"想说早，忍住了"}',
         },
         usage: { input: 1, output: 1, cached: 0 },
       };
     },
   };
   const env = setup(quiet, async () => 'sent', {
-    reach: () => ({ maySpeak: false, door: 'closed' as const }),
+    limit: () => ({ left: 0, hold: true }),
   });
   try {
     env.runtime.start();
@@ -582,6 +589,110 @@ test('门关着的拍里她自己收住的话也算「没说出口」：他来�
     await until(() => env.journal.events('peer').some((event) => event.kind === 'muse'));
     const muse = env.journal.events('peer').find((event) => event.kind === 'muse')!;
     assert.deepEqual(JSON.parse(muse.content), { content: '想说早，忍住了', unsaid: true });
+  } finally {
+    await env.close();
+  }
+});
+
+test('心事到点的墙钟时刻按她的时区换算，换不动的当没有时刻', async () => {
+  let round = 0;
+  const model: Model = {
+    async complete() {
+      round++;
+      return {
+        message: {
+          role: 'assistant',
+          content: JSON.stringify({
+            action: 'muse',
+            parts: [],
+            thought: '周五提醒他',
+            dueAt: round === 1 ? '2026-12-05T21:00:00' : '下周五',
+          }),
+        },
+        usage: { input: 1, output: 1, cached: 0 },
+      };
+    },
+  };
+  const env = setup(model, async () => 'sent', { timeZone: () => 'Asia/Shanghai' });
+  try {
+    env.runtime.start();
+    env.runtime.schedule('peer', Date.now());
+    await until(
+      () => env.journal.events('peer').filter((event) => event.kind === 'muse').length >= 1,
+    );
+    env.runtime.schedule('peer', Date.now());
+    await until(
+      () => env.journal.events('peer').filter((event) => event.kind === 'muse').length >= 2,
+    );
+    assert.deepEqual(
+      env.journal
+        .events('peer')
+        .filter((event) => event.kind === 'muse')
+        .map((event) => JSON.parse(event.content)),
+      [
+        { content: '周五提醒他', dueAt: Date.parse('2026-12-05T21:00:00+08:00') },
+        { content: '周五提醒他' },
+      ],
+    );
+    assert.equal(env.errors.length, 0, '换不动的时刻是丢弃，不是整轮失败');
+  } finally {
+    await env.close();
+  }
+});
+
+test('情绪留到该散的时候、了结的心事不再浮、问出口的约定盖章：都由这一轮的输出落', async () => {
+  let round = 0;
+  let settled: string[] = [];
+  let asked: string[] = [];
+  const model: Model = {
+    async complete() {
+      round++;
+      return {
+        message: {
+          role: 'assistant',
+          content: JSON.stringify(
+            round === 1
+              ? {
+                  action: 'speak',
+                  parts: [{ type: 'text', text: '周日有空吗' }],
+                  feel: { kind: 'happy', intensity: 0.6, because: '要见面了' },
+                  settled,
+                  asked,
+                }
+              : { action: 'speak', parts: [{ type: 'text', text: '好吧' }], calm: true },
+          ),
+        },
+        usage: { input: 1, output: 1, cached: 0 },
+      };
+    },
+  };
+  const env = setup(model, async () => 'sent');
+  try {
+    const source = env.journal.appendEvent('peer', null, 'experienced', { tool: 'seed' });
+    const commitment = env.journal.keepCommitment('peer', {
+      content: '周日看电影',
+      kind: 'promise',
+      sources: [source],
+      dueAt: 0,
+      recurring: 'none',
+    });
+    settled = [env.journal.appendEvent('peer', null, 'muse', { content: '想问他周日有没有空' })];
+    asked = [commitment.id];
+    env.runtime.start();
+    env.runtime.receive('peer', 'k1', '在吗');
+    await until(() => env.journal.events('peer').some((event) => event.kind === 'said'));
+    assert.deepEqual(
+      env.journal.feelings('peer').map((item) => [item.kind, item.because]),
+      [['happy', '要见面了']],
+    );
+    assert.deepEqual(env.journal.worries('peer'), [], '说出口了的心事不再浮回来');
+    assert.ok(env.journal.commitments('peer')[0]!.askedAt > 0, '问过的约定不追问');
+    // 他把她哄好了：calm 清空心里的情绪。
+    env.runtime.receive('peer', 'k2', '怎么了');
+    await until(
+      () => env.journal.events('peer').filter((event) => event.kind === 'said').length >= 2,
+    );
+    assert.deepEqual(env.journal.feelings('peer'), []);
   } finally {
     await env.close();
   }
@@ -597,8 +708,8 @@ test('「输入中」跟着话走：安静的独处拍不亮，对话轮一想�
       round++;
       const content =
         round === 3
-          ? '{"action":"speak","parts":[{"type":"text","text":"在呢"}],"effects":{}}'
-          : '{"action":"muse","parts":[],"thought":"想喝茶","effects":{}}';
+          ? '{"action":"speak","parts":[{"type":"text","text":"在呢"}]}'
+          : '{"action":"muse","parts":[],"thought":"想喝茶"}';
       return {
         message: { role: 'assistant', content },
         usage: { input: 1, output: 1, cached: 0 },

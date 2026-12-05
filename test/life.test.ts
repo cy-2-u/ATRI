@@ -8,20 +8,17 @@ import { Journal } from '../src/storage/journal.js';
 import { Mind, parseThought, type ToolHandler } from '../src/domain/mind.js';
 import { LifeMaterial, silenceBasis } from '../src/domain/material.js';
 import {
-  clockToday,
   inSleepMinutes,
   jitteredSleepWindow,
   localMidnightOf,
   minutesOfDay,
   nextWakeAfter,
-  planWake,
   sleepDayKeyOf,
   sleepWindow,
   wokeAtToday,
 } from '../src/domain/rhythm.js';
 import { Runtime } from '../src/runtime/runtime.js';
-import { lifeTools, TOOL_SETS, type DayPlan } from '../src/domain/tools.js';
-import type { Reach } from '../src/domain/reach.js';
+import { lifeTools } from '../src/domain/tools.js';
 import { Wall } from '../src/wall.js';
 import type { Model } from '../src/model/types.js';
 import type { Stickers } from '../src/stickers.js';
@@ -67,15 +64,25 @@ test('材料：记忆的情绪残留随召回显形成 feeling', async () => {
   }
 });
 
-test('思考输出解析：心情/在做/在追/表情形状与拒绝', () => {
+test('思考输出解析：情绪/在做/在追/心事与约定的处置，坏情绪丢字段不打回', () => {
   const thought = parseThought(
-    '{"action":"speak","parts":[{"type":"text","text":"hi"},{"type":"sticker","slug":"a_1"},{"type":"image","path":"out/a.png"}],"moodPulse":{"valence":0.5,"energy":-2,"patience":0,"reason":"聊得开心"},"activity":"画画","pursuit":""}',
+    '{"action":"speak","parts":[{"type":"text","text":"hi"},{"type":"sticker","slug":"a_1"},{"type":"image","path":"out/a.png"}],"feel":{"kind":"pout","intensity":1.7,"because":"他放我鸽子"},"activity":"画画","pursuit":"","settled":["w1","w1",7],"asked":["c1"],"calm":true,"dueAt":"2026-12-05T21:00:00+08:00","thought":"等他来解释"}',
   );
   assert.equal(thought.parts.length, 3);
-  assert.equal(thought.moodPulse?.valence, 0.5);
-  assert.equal(thought.moodPulse?.energy, -1);
+  assert.deepEqual(thought.feel, { kind: 'pout', intensity: 1, because: '他放我鸽子' });
   assert.equal(thought.activity, '画画');
   assert.equal(thought.pursuit, '');
+  assert.deepEqual(thought.settled, ['w1']);
+  assert.deepEqual(thought.asked, ['c1']);
+  assert.equal(thought.calm, true);
+  assert.equal(thought.dueAt, '2026-12-05T21:00:00+08:00');
+  assert.equal(thought.thought, '等他来解释');
+  // 目录外的情绪不是情绪：丢掉这个字段，话照说。
+  const bad = parseThought(
+    '{"action":"speak","parts":[{"type":"text","text":"hi"}],"feel":{"kind":"rage","intensity":0.5},"calm":"yes"}',
+  );
+  assert.equal(bad.feel, undefined);
+  assert.equal(bad.calm, undefined);
   assert.throws(() =>
     parseThought('{"action":"speak","parts":[{"type":"sticker","slug":"bad slug!"}]}'),
   );
@@ -129,10 +136,10 @@ test('内联表情幻觉捞回：标记壳、整段 JSON、描述匹配与未知
   assert.deepEqual(e.parts, [{ type: 'text', text: '[表情：x]' }]);
 });
 
-test('心情与在做/在追经 runtime 落库，影响下一拍材料', async () => {
+test('情绪与在做/在追经 runtime 落库，影响下一拍材料', async () => {
   const journal = new Journal(':memory:');
   const response =
-    '{"action":"speak","parts":[{"type":"text","text":"hola"}],"moodPulse":{"valence":0.8,"energy":0.2,"patience":0.1,"reason":"r"},"activity":"reading","pursuit":"jellyfish"}';
+    '{"action":"speak","parts":[{"type":"text","text":"hola"}],"feel":{"kind":"happy","intensity":0.8,"because":"他夸我了"},"activity":"reading","pursuit":"jellyfish"}';
   const model: Model = {
     async complete() {
       return {
@@ -166,7 +173,10 @@ test('心情与在做/在追经 runtime 落库，影响下一拍材料', async (
     while (Date.now() < deadline && !journal.events('peer').some((e) => e.kind === 'said'))
       await delay(5);
     assert.equal(sent[0], 'hola');
-    assert.equal(journal.mood('peer')?.valence, 0.8);
+    assert.deepEqual(
+      journal.feelings('peer').map((item) => [item.kind, item.intensity, item.because]),
+      [['happy', 0.8, '他夸我了']],
+    );
     assert.equal(journal.self().activity, 'reading');
     assert.equal(journal.self().pursuit, 'jellyfish');
   } finally {
@@ -269,7 +279,7 @@ test('多气泡按长度节奏投递，被打断时保持待发', async () => {
     const deadline = Date.now() + 6000;
     while (Date.now() < deadline && sent.length < 2) await delay(5);
     assert.deepEqual(sent, ['a', 'b']);
-    // 第二条有停顿：第一条送达后 effects 已提交，但两气泡同轮。
+    // 第二条有停顿：第一条送达后才轮到它，但两气泡同轮。
     assert.equal(journal.unresolved('peer').length, 0);
   } finally {
     await runtime.stop();
@@ -349,16 +359,7 @@ test('材料：beat 白日梦查询用她的心事，diary/tidy 各自成形', a
   try {
     journal.receive('peer', 'one', '在忙什么');
     const realTurn = journal.begin('peer', 'beat');
-    journal.saveThought('peer', {
-      id: 't1',
-      topic: '汇报',
-      meaning: '想把进度告诉他',
-      sources: [],
-      evidence: 'e',
-      state: 'idle',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    });
+    journal.appendEvent('peer', null, 'muse', { content: '想把进度告诉他' });
     journal.setSetting('self', {
       social: 0.8,
       expression: 0,
@@ -378,9 +379,15 @@ test('材料：beat 白日梦查询用她的心事，diary/tidy 各自成形', a
       body: string;
       selfNow: string;
       abilities: string;
+      worries: { text: string }[];
     };
     assert.equal(material.mode, 'beat');
     assert.ok(material.selfNow.includes('写代码'));
+    // 心事浮在材料里：它也是这一拍白日梦的召回线索。
+    assert.deepEqual(
+      material.worries.map((item) => item.text),
+      ['想把进度告诉他'],
+    );
     // 有什么工具清单自己会说，材料只说她缺的：沙箱开着不提，搜索没配要点名。
     assert.doesNotMatch(material.abilities, /手/);
     assert.ok(material.abilities.includes('你没有眼'));
@@ -429,7 +436,7 @@ test('材料：beat 白日梦查询用她的心事，diary/tidy 各自成形', a
   }
 });
 
-test('材料：墙提示牌对 chat/beat/reminder 都挂出，翻过即清零', async () => {
+test('材料：墙提示牌对 chat/beat 都挂出，翻过即清零', async () => {
   const journal = new Journal(':memory:');
   const root = mkdtempSync(join(tmpdir(), 'atri-life-'));
   const wallDir = mkdtempSync(join(tmpdir(), 'atri-sign-'));
@@ -449,7 +456,6 @@ test('材料：墙提示牌对 chat/beat/reminder 都挂出，翻过即清零', 
     const turns = [
       { id: 'c', peer: 'peer', version: 0, kind: 'chat' as const },
       { id: 'b', peer: 'peer', version: 0, kind: 'beat' as const },
-      { id: 'r', peer: 'peer', version: 0, kind: 'reminder' as const },
     ];
     for (const turn of turns) {
       const built = (await life.build('peer', turn)).material as {
@@ -457,12 +463,7 @@ test('材料：墙提示牌对 chat/beat/reminder 都挂出，翻过即清零', 
       };
       assert.equal(built.wallSign?.unseen, 1, `${turn.kind} 拍应看到墙提示牌`);
     }
-    // reminder 拍没有 read_wall 工具：看得见、下一拍够得着，自洽。
-    assert.ok(
-      !TOOL_SETS.reminder.includes('read_wall' as (typeof TOOL_SETS.reminder)[number]),
-      'reminder 白名单刻意不含 read_wall（粗粝感边界，演算过）',
-    );
-    // 她凑近翻过（任意拍 read_wall 都推进 seen）→ 三拍提示牌一起清零。
+    // 她凑近翻过（任意拍 read_wall 都推进 seen）→ 提示牌清零。
     new Wall(journal.db, wallDir).markSeen();
     for (const turn of turns) {
       const built = (await life.build('peer', turn)).material as { wallSign?: unknown };
@@ -827,7 +828,7 @@ const bare = (journal: Journal, now: () => number, extra: object = {}) => ({
   ...extra,
 });
 
-test('材料：beat 拍带着门的事实，运行时的闸与材料读同一份判定', async () => {
+test('材料：beat 拍带着门与心思的事实，运行时的墙与材料读同一份账', async () => {
   let at = Date.parse('2026-11-18T14:00:00+08:00');
   const journal = new Journal(':memory:', () => at);
   const turn = { id: 't', peer: 'peer', version: 0, kind: 'beat' as const };
@@ -842,61 +843,43 @@ test('材料：beat 拍带着门的事实，运行时的闸与材料读同一份
       journal.delivery(item.id, 'sent');
     }
   };
+  const bodyOf = async (life: LifeMaterial, kind: 'chat' | 'beat' = 'beat') =>
+    (await life.build('peer', { ...turn, kind })).material as { body: string };
   try {
     journal.receive('peer', 'k1', '早');
-    const life = new LifeMaterial(
-      bare(journal, () => at, { smsConfigured: () => true, wechatRejected: () => false }),
-    );
-    // 他刚说的话回话已排上（chat 任务在队里）：下一轮就是它，这一拍不另
-    // 起话头——睡前留言被折到醒来后时醒来首拍的 beat 先跑，否则同一条
-    // 消息回两遍。
-    const queued = (await life.build('peer', turn)).material as { reach: Reach };
-    assert.equal(queued.reach.maySpeak, false);
-    assert.match(queued.reach.note, /回话马上就到/);
+    const life = new LifeMaterial(bare(journal, () => at, { wechatRejected: () => false }));
+    // 他刚说的话回话已排上（chat 任务在队里）：下一轮就是它，这一拍不另起
+    // 话头——睡前留言被折到醒来后时醒来首拍的 beat 先跑，否则同一条消息回两遍。
+    assert.equal((await bodyOf(life)).body, '');
+    assert.deepEqual(life.wallFor('peer', turn), { left: 10, hold: true });
     // 她回过了（两条）：门开着，额度够说一轮。
     at += 60_000; // 她回话总在他之后：账面时间要往前走
     deliver('chat', 2);
-    const open = (await life.build('peer', turn)).material as { reach: Reach };
-    assert.equal(open.reach.door, 'open');
-    assert.equal(open.reach.left, 8);
-    assert.equal(open.reach.maySpeak, true);
-    assert.equal(life.reachFor('peer', turn)?.maySpeak, true, '闸与材料是同一份判定');
-    // chat 拍没有 reach：门是他刚打开的。
-    const chat = (await life.build('peer', { ...turn, kind: 'chat' })).material as {
-      reach?: Reach;
-    };
-    assert.equal(chat.reach, undefined);
-    // 额度只剩两条：门还开着，想说话照样能说——材料提醒她省着说。
+    assert.deepEqual(life.wallFor('peer', turn), { left: 8, hold: false });
+    // 额度剩五条：门还开着，想说话照样能说——说几句是她的心思，不是规矩。
     at += 60_000;
-    deliver('chat', 6);
-    const low = (await life.build('peer', turn)).material as { reach: Reach };
-    assert.equal(low.reach.left, 2);
-    assert.equal(low.reach.maySpeak, true);
-    assert.match(low.reach.note, /只剩 2 条/);
-    // 深夜她回过了他的话：门开着也不出声——深夜没有正事。
-    at = Date.parse('2026-11-19T01:30:00+08:00');
-    journal.receive('peer', 'k2', '睡不着');
+    deliver('chat', 3);
+    assert.deepEqual(life.wallFor('peer', turn), { left: 5, hold: false });
+    assert.equal((await bodyOf(life)).body, '', '刚说过话是满足的：没有心事要报');
+    // 连着两拍主动说话他没接：那点没劲写进材料，说不说仍由她。
     at += 60_000;
-    deliver('chat', 1);
-    const night = (await life.build('peer', turn)).material as { reach: Reach };
-    assert.equal(night.reach.maySpeak, false);
-    assert.match(night.reach.note, /深夜/);
-    // 白天、被拒过：门关着，她知道短信是另一条路。
-    at = Date.parse('2026-11-19T10:00:00+08:00');
-    const shut = new LifeMaterial(
-      bare(journal, () => at, { smsConfigured: () => true, wechatRejected: () => true }),
-    );
-    const closed = (await shut.build('peer', turn)).material as { reach: Reach };
-    assert.equal(closed.reach.door, 'closed');
-    assert.equal(closed.reach.maySpeak, false);
-    assert.match(closed.reach.note, /短信/);
-    assert.equal(shut.reachFor('peer', turn)?.maySpeak, false);
+    deliver('beat', 1);
+    at += 60_000;
+    deliver('beat', 1);
+    assert.match((await bodyOf(life)).body, /连着 2 轮他没回，有点没劲了，不太想再先开口/);
+    assert.deepEqual(life.wallFor('peer', turn), { left: 3, hold: false }, '没劲不等于不许说');
+    // 平台把门关了：发什么他都收不到。
+    const shut = new LifeMaterial(bare(journal, () => at, { wechatRejected: () => true }));
+    assert.deepEqual(shut.wallFor('peer', turn), { left: 0, hold: true });
+    assert.match((await bodyOf(shut)).body, /他没开口，你这边发什么他都收不到/);
+    // chat 拍没有墙：门是他刚打开的。
+    assert.equal(shut.wallFor('peer', { ...turn, kind: 'chat' }), undefined);
   } finally {
     journal.close();
   }
 });
 
-test('门关着时想说的话不丢：存成念头，他来了浮回材料', async () => {
+test('墙撞着时想说的话不丢：存成心事，他来了浮回材料', async () => {
   const journal = new Journal(':memory:');
   let runtime: Runtime | undefined;
   try {
@@ -909,16 +892,13 @@ test('门关着时想说的话不丢：存成念头，他来了浮回材料', as
             content: JSON.stringify({
               action: 'speak',
               parts: [{ type: 'text', text: '早，我做了个梦' }],
-              effects: {},
             }),
           },
           usage: { input: 1, output: 1, cached: 0 },
         };
       },
     };
-    const life = new LifeMaterial(
-      bare(journal, Date.now, { smsConfigured: () => true, wechatRejected: () => true }),
-    );
+    const life = new LifeMaterial(bare(journal, Date.now, { wechatRejected: () => true }));
     const sent: string[] = [];
     const chatMaterials: unknown[] = [];
     runtime = new Runtime(journal, new Mind(model, journal), {
@@ -932,7 +912,7 @@ test('门关着时想说的话不丢：存成念头，他来了浮回材料', as
         sent.push(part.text ?? '');
         return Promise.resolve('sent');
       },
-      reach: (turn) => life.reachFor(turn.peer, turn),
+      limit: (turn) => life.wallFor(turn.peer, turn),
       nextBeat: () => undefined,
       onError: () => {},
       timeoutMs: 5000,
@@ -950,81 +930,22 @@ test('门关着时想说的话不丢：存成念头，他来了浮回材料', as
     };
     runtime.start();
     await wait(() => journal.events('peer').some((event) => event.kind === 'said'));
-    // 独处的 beat 拍：门关着，她想说的话进不了微信。
+    // 独处的 beat 拍：墙撞着，她想说的话进不了微信。
     runtime.schedule('peer', Date.now());
     await wait(() => journal.events('peer').some((event) => event.kind === 'muse'));
     await wait(() => !journal.turnRunning('peer', 'beat'));
-    assert.equal(sent.length, 1, '门关着的拍一个字都没发');
+    assert.equal(sent.length, 1, '撞墙的拍一个字都没发');
     // 他来了：这一轮对话的材料里浮出那句没说出口的话。
     runtime.receive('peer', 'k2', '早');
     await wait(() => chatMaterials.length >= 2);
-    const unsaid = (chatMaterials.at(-1) as { unsaid?: { items: string[] } }).unsaid;
-    assert.deepEqual(unsaid?.items, ['早，我做了个梦']);
+    const worries = (chatMaterials.at(-1) as { worries: { text: string; unsaid?: boolean }[] })
+      .worries;
+    assert.deepEqual(
+      worries.filter((item) => item.unsaid).map((item) => item.text),
+      ['早，我做了个梦'],
+    );
   } finally {
     await runtime?.stop();
-    journal.close();
-  }
-});
-
-test('材料：今天的打算自己定——set_plan 记下后浮出，隔天作废，醒来才提一句', async () => {
-  let at = Date.parse('2026-11-18T14:00:00+08:00');
-  const now = () => at;
-  const journal = new Journal(':memory:', now);
-  const turn = { id: 't', peer: 'peer', version: 0, kind: 'beat' as const };
-  try {
-    journal.receive('peer', 'k1', '今天干嘛');
-    const life = new LifeMaterial(bare(journal, now));
-    const none = (await life.build('peer', turn)).material as { plan?: unknown };
-    assert.equal(none.plan, undefined);
-    const tools = new Map(
-      lifeTools(journal, { timezone: () => 'Asia/Shanghai' }, now).map((tool) => [
-        tool.definition.name,
-        tool,
-      ]),
-    );
-    assert.ok(TOOL_SETS.beat.includes('set_plan') && TOOL_SETS.chat.includes('set_plan'));
-    const options = { deadlineAt: Date.now() + 1000 };
-    await tools.get('set_plan')!.execute(
-      {
-        items: [
-          { at: 'afternoon', what: '去图书馆还书' },
-          { at: 'evening', what: '给他看新画的猫', done: true },
-        ],
-      },
-      options,
-      turn,
-    );
-    const planned = (await life.build('peer', turn)).material as {
-      plan?: { items: unknown[] };
-    };
-    assert.deepEqual(planned.plan?.items, [
-      { at: 'afternoon', what: '去图书馆还书' },
-      { at: 'evening', what: '给他看新画的猫', done: true },
-    ]);
-    // 隔天：昨天的打算不再是今天的。
-    at = Date.parse('2026-11-19T14:00:00+08:00');
-    assert.equal(((await life.build('peer', turn)).material as { plan?: unknown }).plan, undefined);
-    // 坏形状打回：空列表、非对象条目。
-    await assert.rejects(tools.get('set_plan')!.execute({ items: [] }, options, turn), /1–8 件/);
-    await assert.rejects(
-      tools.get('set_plan')!.execute({ items: ['看书'] }, options, turn),
-      /必须是对象/,
-    );
-    // 醒来后三小时内还没定：提一句；过了就不再催。
-    const waking = new LifeMaterial(
-      bare(journal, () => at, { sleepStart: () => 60, sleepEnd: () => 420 }),
-    );
-    const wakeAt =
-      Date.parse('2026-11-20T00:00:00+08:00') + sleepWindow('2026-11-20', 60, 420).endMin * 60_000;
-    at = wakeAt + 10 * 60_000;
-    const hint = (await waking.build('peer', turn)).material as { planHint?: string };
-    assert.match(hint.planHint ?? '', /set_plan/);
-    at = wakeAt + 4 * 3_600_000;
-    assert.equal(
-      ((await waking.build('peer', turn)).material as { planHint?: string }).planHint,
-      undefined,
-    );
-  } finally {
     journal.close();
   }
 });
@@ -1056,45 +977,49 @@ test('材料：被他的消息叫醒是事实——离醒来不到半小时的�
   }
 });
 
-test('打算定了钟点的：下一拍提前到那个钟点（只提前不推后），太近、做完、非钟点、别的日子都不动', async () => {
-  const now = Date.parse('2026-12-05T14:00:00+08:00');
-  const at = (clock: string) => Date.parse(`2026-12-05T${clock}:00+08:00`);
-  const plan: DayPlan = {
-    day: '2026-12-05',
-    updatedAt: now,
-    items: [
-      { at: '14:30', what: '去图书馆' },
-      { at: 'evening', what: '散步' },
-      { at: '21:00', what: '给妈妈打电话', done: true },
-      { at: '25:00', what: '坏钟点' },
-    ],
-  };
-  const due = now + 60 * 60_000;
-  assert.equal(planWake(due, plan, now, 'Asia/Shanghai'), at('14:30'));
-  // 钟点比自然下一拍还晚：不推后。
-  assert.equal(planWake(now + 10 * 60_000, plan, now, 'Asia/Shanghai'), now + 10 * 60_000);
-  // 离现在不到十分钟：不为它再醒一拍。
-  assert.equal(planWake(due, { ...plan, items: [{ at: '14:05' }] }, now, 'Asia/Shanghai'), due);
-  assert.equal(planWake(due, { ...plan, day: '2026-12-04' }, now, 'Asia/Shanghai'), due);
-  assert.equal(planWake(due, undefined, now, 'Asia/Shanghai'), due);
-  assert.equal(clockToday('14:30 左右', now, 'Asia/Shanghai'), at('14:30'));
-  assert.equal(clockToday('下午两点半', now, 'Asia/Shanghai'), undefined);
-  // 材料里钟点刚到的那件说出来；过了那一阵就只是过去的打算。
-  let seen = at('14:31');
-  const journal = new Journal(':memory:', () => seen);
+test('约定在材料里带着到点的事实：没到写还剩多久，到了写「已到」，问过的标出来', async () => {
+  let at = Date.parse('2026-12-05T14:00:00+08:00');
+  const journal = new Journal(':memory:', () => at);
   try {
-    journal.setSetting('plan:peer', plan);
-    const life = new LifeMaterial(bare(journal, () => seen));
-    const build = () =>
-      life.build('peer', { id: 't', peer: 'peer', version: 0, kind: 'beat' }) as Promise<{
-        material: { plan?: { items: { at: string }[] } };
-      }>;
-    assert.deepEqual(
-      (await build()).material.plan?.items.map((item) => item.at),
-      ['14:30，到点了', 'evening', '21:00', '25:00'],
-    );
-    seen = at('15:30');
-    assert.equal((await build()).material.plan?.items[0]?.at, '14:30');
+    journal.receive('peer', 'k1', '九点提醒我交作业');
+    const source = journal.events('peer')[0]!.id;
+    const soon = journal.keepCommitment('peer', {
+      content: '交作业',
+      kind: 'reminder',
+      sources: [source],
+      dueAt: at + 20 * 60_000,
+      recurring: 'none',
+    });
+    journal.keepCommitment('peer', {
+      content: '周日看电影',
+      kind: 'promise',
+      sources: [source],
+      dueAt: at + 3 * 86_400_000,
+      recurring: 'none',
+    });
+    journal.keepCommitment('peer', {
+      content: '惦记他的胃',
+      kind: 'concern',
+      sources: [source],
+      dueAt: 0,
+      recurring: 'none',
+    });
+    const life = new LifeMaterial(bare(journal, () => at));
+    const build = async () =>
+      (await life.build('peer', { id: 't', peer: 'peer', version: 0, kind: 'beat' })).material as {
+        commitments: { id: string; due: string; asked: boolean }[];
+      };
+    const before = await build();
+    assert.match(before.commitments.find((item) => item.id === soon.id)!.due, /（就快到点了）$/);
+    assert.match(before.commitments[1]!.due, /（还有 3 天）$/);
+    assert.equal(before.commitments[2]!.due, '没有具体时间');
+    // 到点：这一拍被拉到这里，材料里写着「已到」。
+    at += 20 * 60_000;
+    const due = await build();
+    assert.match(due.commitments.find((item) => item.id === soon.id)!.due, /（已到）$/);
+    assert.equal(due.commitments.find((item) => item.id === soon.id)!.asked, false);
+    journal.markAsked('peer', [soon.id]);
+    assert.equal((await build()).commitments.find((item) => item.id === soon.id)!.asked, true);
   } finally {
     journal.close();
   }

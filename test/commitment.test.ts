@@ -3,33 +3,30 @@ import assert from 'node:assert/strict';
 import { Journal } from '../src/storage/journal.js';
 import { nextOccurrence } from '../src/domain/commitment.js';
 
-test('约定变更后，旧草稿送达不标记新约定已问', () => {
+test('这一轮真的问出口的约定才盖 asked，坏 id 与重复问不盖', () => {
   const journal = new Journal(':memory:', () => 1000);
   try {
     journal.receive('peer', 'one', '提醒取快递');
     const source = journal.events('peer')[0]!.id;
-    const input = {
+    const commitment = journal.keepCommitment('peer', {
       content: '取快递',
-      kind: 'reminder' as const,
+      kind: 'reminder',
       sources: [source],
       dueAt: 2000,
-      recurring: 'none' as const,
-    };
-    const commitment = journal.keepCommitment('peer', input);
-    const turn = journal.begin('peer', 'chat');
-    journal.draft(turn, [{ type: 'text', text: '该取快递了' }], { asked: [commitment.id] });
-    const envelope = journal.pending('peer')[0]!;
-    journal.startDelivery(envelope.id);
-    journal.keepCommitment('peer', { ...input, dueAt: 3000 });
-    journal.delivery(envelope.id, 'sent');
+      recurring: 'none',
+    });
+    journal.markAsked('peer', ['不存在']);
     assert.equal(journal.commitments('peer')[0]!.askedAt, 0);
-    assert.equal(journal.commitments('peer')[0]!.dueAt, 3000);
+    journal.markAsked('peer', [commitment.id]);
+    assert.equal(journal.commitments('peer')[0]!.askedAt, 1000);
+    journal.markAsked('peer', [commitment.id]);
+    assert.equal(journal.commitments('peer')[0]!.askedAt, 1000, '问过的时刻不被后一次覆盖');
   } finally {
     journal.close();
   }
 });
 
-test('提醒独立于心跳，改期和了结后重算最近到期时间', () => {
+test('nextDue 是最近一个还没问过的未来约定：改期和了结后重算', () => {
   const journal = new Journal(':memory:', () => 1000);
   try {
     journal.receive('peer', 'one', '有两件事');
@@ -42,121 +39,54 @@ test('提醒独立于心跳，改期和了结后重算最近到期时间', () =>
       recurring: 'none' as const,
     };
     const second = journal.keepCommitment('peer', { ...first, content: '第二件', dueAt: 3000 });
+    assert.equal(journal.nextDue('peer'), 3000);
     journal.keepCommitment('peer', first);
-    journal.schedule('peer', 'beat', 9000);
-    assert.equal(journal.jobs().find((job) => job.kind === 'reminder')!.due_at, 2000);
+    assert.equal(journal.nextDue('peer'), 2000);
     journal.keepCommitment('peer', { ...first, dueAt: 5000 });
-    assert.equal(journal.jobs().find((job) => job.kind === 'reminder')!.due_at, 3000);
+    assert.equal(journal.nextDue('peer'), 3000);
     journal.resolveCommitment('peer', second.id);
-    assert.equal(journal.jobs().find((job) => job.kind === 'reminder')!.due_at, 5000);
-    assert.equal(journal.jobs().find((job) => job.kind === 'beat')!.due_at, 9000);
+    assert.equal(journal.nextDue('peer'), 5000);
+    // 问过的不再拉拍。
+    journal.markAsked('peer', [
+      journal.commitments('peer').find((item) => item.state === 'open')!.id,
+    ]);
+    assert.equal(journal.nextDue('peer'), undefined);
   } finally {
     journal.close();
   }
 });
 
-test('到期约定重排进冷却，未来约定不受牵连——模型没处理就不许十几秒一拍地烧', () => {
+test('已过期的约定不拉拍：它挂在资料里「已到」，哪拍看见哪拍问', () => {
   const journal = new Journal(':memory:', () => 1000);
   try {
     journal.receive('peer', 'one', '别忘了');
     const source = journal.events('peer')[0]!.id;
-    const overdue = {
+    journal.keepCommitment('peer', {
       content: '过期的提醒',
-      kind: 'reminder' as const,
+      kind: 'reminder',
       sources: [source],
       dueAt: 500,
-      recurring: 'none' as const,
-    };
-    journal.keepCommitment('peer', overdue);
-    // 已到期的约定不再排 0 间隔（dueAt 写错到过去的风暴回归钉）
-    assert.equal(journal.jobs().find((job) => job.kind === 'reminder')!.due_at, 1000 + 600_000);
-    // 未来约定不受冷却拖累
-    journal.keepCommitment('peer', { ...overdue, content: '未来的提醒', dueAt: 2000 });
-    assert.equal(journal.jobs().find((job) => job.kind === 'reminder')!.due_at, 2000);
+      recurring: 'none',
+    });
+    assert.equal(journal.nextDue('peer'), undefined);
+    assert.equal(journal.commitments('peer')[0]!.state, 'open');
   } finally {
     journal.close();
   }
 });
 
-test('未来提醒过身体折叠：落进睡眠窗的排期推到醒来（审查 F1 回归）', () => {
-  // 装配层注入 fold（生产=index.ts 的 nextWakeAfter 折窗）：未来精确
-  // 触发的提醒也必须「她醒着」——晚上记的凌晨 3:30 提醒不再把睡着
-  // 的人拽起来。
-  const fold = (at: number) => (at < 700_000 ? 700_000 : at);
-  const journal = new Journal(':memory:', () => 1000, fold);
+test('pullEarlier 只提前不推后：到点的约定把排着的拍拉过来，没有排期就种一拍', () => {
+  const journal = new Journal(':memory:', () => 1000);
   try {
-    journal.receive('peer', 'one', '提醒我');
-    const source = journal.events('peer')[0]!.id;
-    // 未来 2000（< 700_000）：折到醒来时刻。
-    journal.keepCommitment('peer', {
-      content: '凌晨的约定',
-      kind: 'reminder' as const,
-      sources: [source],
-      dueAt: 2000,
-      recurring: 'none' as const,
-    });
-    assert.equal(journal.jobs().find((job) => job.kind === 'reminder')!.due_at, 700_000);
-    // 白天的约定不折（900_000 > 700_000 原样保留）。
-    journal.keepCommitment('peer', {
-      content: '白天的约定',
-      kind: 'reminder' as const,
-      sources: [source],
-      dueAt: 900_000,
-      recurring: 'none' as const,
-    });
-    // 两条并存时提醒排最早者：凌晨那条的折后值（700_000）。
-    assert.equal(journal.jobs().find((job) => job.kind === 'reminder')!.due_at, 700_000);
-    // 纯白天约定的折后值 = 原值（不受折叠影响）。
-    const onlyDaytime = new Journal(':memory:', () => 1000, fold);
-    try {
-      onlyDaytime.receive('peer', 'one', '提醒我');
-      const src = onlyDaytime.events('peer')[0]!.id;
-      onlyDaytime.keepCommitment('peer', {
-        content: '白天的约定',
-        kind: 'reminder' as const,
-        sources: [src],
-        dueAt: 900_000,
-        recurring: 'none' as const,
-      });
-      assert.equal(
-        onlyDaytime.jobs().find((job) => job.kind === 'reminder')!.due_at,
-        900_000,
-        '白天的约定原样排期',
-      );
-    } finally {
-      onlyDaytime.close();
-    }
-    // resolve 后重排同样过 fold（commitEffects→refreshReminder）。
-    const daytime = journal.commitments('peer').find((item) => item.content === '白天的约定')!;
-    journal.resolveCommitment('peer', daytime.id);
-    assert.equal(
-      journal.jobs().find((job) => job.kind === 'reminder')!.due_at,
-      700_000,
-      '剩下凌晨的约定重排后仍被折到醒来',
-    );
-  } finally {
-    journal.close();
-  }
-});
-
-test('过期约定的冷却重排也过身体折叠（审查 G1 回归）', () => {
-  // G1 场景：dueAt 写错到过去的约定 + 凌晨时刻的 chat 收口触发
-  // keepCommitment——冷却值（now+10min）若裸排会落进睡眠窗，把她
-  // 拽起来。fold 统一在 refreshReminder 出口，两条路都盖住。
-  const fold = (at: number) => (at < 700_000 ? 700_000 : at);
-  const journal = new Journal(':memory:', () => 1000, fold);
-  try {
-    journal.receive('peer', 'one', '提醒我');
-    const source = journal.events('peer')[0]!.id;
-    journal.keepCommitment('peer', {
-      content: '过期的约定',
-      kind: 'reminder' as const,
-      sources: [source],
-      dueAt: 500,
-      recurring: 'none' as const,
-    });
-    // 冷却值 1000+600_000 < 700_000：折到醒来时刻（不折就落窗内）。
-    assert.equal(journal.jobs().find((job) => job.kind === 'reminder')!.due_at, 700_000);
+    journal.receive('peer', 'one', '十分钟后叫我');
+    journal.schedule('peer', 'beat', 9000);
+    journal.pullEarlier('peer', 'beat', 2000);
+    assert.equal(journal.jobs().find((job) => job.kind === 'beat')!.due_at, 2000);
+    journal.pullEarlier('peer', 'beat', 5000);
+    assert.equal(journal.jobs().find((job) => job.kind === 'beat')!.due_at, 2000, '不推后');
+    journal.pullEarlier('fresh', 'beat', 4000.6);
+    assert.equal(journal.jobs().find((job) => job.peer === 'fresh')!.due_at, 4001);
+    assert.throws(() => journal.pullEarlier('peer', 'beat', Number.NaN));
   } finally {
     journal.close();
   }
@@ -179,10 +109,7 @@ test('约定来源隔离，周年解决后续期，普通挂念解决后退场',
     const yearly = journal.keepCommitment('peer', input);
     assert.equal(journal.resolveCommitment('peer', yearly.id), true);
     assert.ok(journal.commitments('peer')[0]!.dueAt > now);
-    assert.equal(
-      journal.jobs().find((job) => job.kind === 'reminder')!.due_at,
-      journal.commitments('peer')[0]!.dueAt,
-    );
+    assert.equal(journal.nextDue('peer'), journal.commitments('peer')[0]!.dueAt);
     const concern = journal.keepCommitment('peer', {
       ...input,
       content: '工作压力',

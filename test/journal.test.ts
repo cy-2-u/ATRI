@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Journal } from '../src/storage/journal.js';
-import { Recollection } from '../src/domain/memory.js';
 
 function fixture() {
   let now = 1000;
@@ -32,35 +31,26 @@ function fixture() {
   };
 }
 
-test('入站幂等，草稿不冒充说过，确认送达才提交表达效果', () => {
+test('入站幂等，草稿不冒充说过，确认送达才落账', () => {
   const env = fixture();
   try {
     assert.equal(env.journal.receive('peer', 'event-1', 'hello'), true);
     assert.equal(env.journal.receive('peer', 'event-1', 'hello'), false);
-    const loop = env.journal.keepCommitment('peer', {
-      content: '问候',
-      kind: 'reminder',
-      sources: [env.journal.events('peer')[0]!.id],
-      dueAt: 1000,
-      recurring: 'none',
-    });
     const turn = env.journal.begin('peer', 'chat');
-    assert.equal(
-      env.journal.draft(turn, [{ type: 'text', text: 'hi' }], { asked: [loop.id] }),
-      true,
-    );
+    assert.equal(env.journal.draft(turn, [{ type: 'text', text: 'hi' }]), true);
     assert.deepEqual(
       env.journal.events('peer').map((event) => event.kind),
       ['received'],
     );
-    assert.equal(env.journal.committedEffects(turn.id), undefined);
     const envelope = env.journal.pending('peer')[0]!;
     assert.equal(env.journal.startDelivery(envelope.id), true);
     env.advance();
     assert.equal(env.journal.delivery(envelope.id, 'sent'), true);
     assert.equal(env.journal.delivery(envelope.id, 'sent'), false);
-    assert.deepEqual(env.journal.committedEffects(turn.id), { asked: [loop.id] });
-    assert.equal(env.journal.commitments('peer')[0]!.askedAt, 2000);
+    assert.deepEqual(
+      env.journal.events('peer').map((event) => event.kind),
+      ['received', 'said'],
+    );
     assert.equal(env.journal.events('peer').at(-1)!.created_at, 2000);
   } finally {
     env.close();
@@ -83,37 +73,25 @@ test('新消息作废旧思考和未发草稿，旧版本不能回写', () => {
   }
 });
 
-test('发送中崩溃恢复为未知，不重复发送，人工确认后才提交', () => {
+test('发送中崩溃恢复为未知，不重复发送，人工确认后才落账', () => {
   const env = fixture();
   try {
     env.journal.receive('peer', '1', 'one');
     const turn = env.journal.begin('peer', 'chat');
-    const thought = new Recollection(env.journal).consider('peer', 'greeting', '想打个招呼', [
-      env.journal.events('peer')[0]!.id,
+    env.journal.draft(turn, [
+      { type: 'text', text: 'first' },
+      { type: 'text', text: 'second' },
     ]);
-    env.journal.draft(
-      turn,
-      [
-        { type: 'text', text: 'first' },
-        { type: 'text', text: 'second' },
-      ],
-      { expressed: [thought.id] },
-    );
     const [first, second] = env.journal.pending('peer');
     assert.equal(env.journal.startDelivery(first!.id), true);
     env.reopen();
     assert.equal(env.journal.startDelivery(first!.id), false);
     assert.equal(env.journal.startDelivery(second!.id), false);
-    assert.equal(env.journal.committedEffects(turn.id), undefined);
     assert.equal(env.journal.events('peer').filter((event) => event.kind === 'said').length, 0);
-    assert.equal(env.journal.thoughts('peer')[0]!.state, 'idle');
     assert.equal(env.journal.self().lastDeliveredAt, 0);
     assert.equal(env.journal.delivery(first!.id, 'sent'), true);
     assert.equal(env.journal.startDelivery(second!.id), true);
-    assert.equal(env.journal.committedEffects(turn.id), undefined);
     assert.equal(env.journal.delivery(second!.id, 'sent'), true);
-    assert.deepEqual(env.journal.committedEffects(turn.id), { expressed: [thought.id] });
-    assert.equal(env.journal.thoughts('peer')[0]!.state, 'expressed');
     assert.equal(env.journal.self().lastDeliveredAt, 1000);
     assert.equal(env.journal.self().lastReceivedAt, 1000);
   } finally {
@@ -179,9 +157,62 @@ test('失败原因落 last_error：failed 进材料窗口，sent 清空，unknow
 test('设置只编码一次，重启后保持对象类型', () => {
   const env = fixture();
   try {
-    env.journal.setSetting('mood:peer', { pleasure: 0.3 });
+    env.journal.setSetting('feel:peer', [{ kind: 'pout' }]);
     env.reopen();
-    assert.deepEqual(env.journal.setting('mood:peer', {}), { pleasure: 0.3 });
+    assert.deepEqual(env.journal.setting('feel:peer', []), [{ kind: 'pout' }]);
+  } finally {
+    env.close();
+  }
+});
+
+test('心事：最近一周的 muse 浮回来（最多四条），了结的不再浮，坏行跳过', () => {
+  const env = fixture();
+  try {
+    const muse = (content: unknown, extra: Record<string, unknown> = {}) =>
+      env.journal.appendEvent('peer', null, 'muse', { content, ...extra });
+    const first = muse('想问他周末有没有空', { dueAt: 5000 });
+    env.advance();
+    muse('', {});
+    muse('不是对象');
+    env.journal.appendEvent('peer', null, 'muse', '不是 JSON');
+    env.advance();
+    const unsaid = muse('想说声谢谢', { unsaid: true });
+    env.advance();
+    const third = muse('惦记他的胃');
+    env.advance();
+    muse('第四件');
+    env.advance();
+    const fifth = muse('第五件');
+    assert.deepEqual(
+      env.journal.worries('peer').map((item) => [item.id, item.content]),
+      [
+        [unsaid, '想说声谢谢'],
+        [third, '惦记他的胃'],
+        [env.journal.events('peer').at(-2)!.id, '第四件'],
+        [fifth, '第五件'],
+      ],
+      '最早的让位：只留最近四条',
+    );
+    assert.equal(env.journal.worries('peer').length, 4);
+    assert.equal(first !== undefined, true);
+    // 了结只认最近一周里真实存在的 muse；说出口的、放下的都不再浮回来。
+    env.journal.settle('peer', [unsaid, '不存在']);
+    assert.deepEqual(
+      env.journal
+        .worries('peer')
+        .map((item) => item.id)
+        .includes(unsaid),
+      false,
+    );
+    assert.deepEqual(env.journal.setting<string[]>('settled:peer', []), [unsaid]);
+    assert.equal(env.journal.worries('peer')[0]!.unsaid, undefined);
+    // 一周后整体过期；再了结新心事时，旧的了结记录跟着清掉。
+    env.advance(8 * 86_400_000);
+    assert.deepEqual(env.journal.worries('peer'), []);
+    const fresh = muse('新的心事');
+    env.journal.settle('peer', [fresh]);
+    assert.deepEqual(env.journal.setting('settled:peer', []), [fresh]);
+    assert.deepEqual(env.journal.worries('peer'), []);
   } finally {
     env.close();
   }
@@ -209,12 +240,8 @@ test('账号换绑：记忆与对话整体搬到新账号 peer，旧 peer 退场
       lastRehearsedAt: 0,
       pinned: false,
     } as never);
-    env.journal.setSetting(`mood:${oldPeer}`, { pleasure: 0.4, energy: 0, patience: 0, at: 1000 });
-    env.journal.setSetting(`plan:${oldPeer}`, {
-      day: '2026-11-18',
-      items: [{ at: 'noon', what: '去食堂' }],
-      updatedAt: 1000,
-    });
+    env.journal.setSetting(`feel:${oldPeer}`, [{ kind: 'pout', intensity: 0.4 }]);
+    env.journal.setSetting(`settled:${oldPeer}`, ['muse-1']);
     env.journal.savePeerModel(oldPeer, {
       beliefs: [{ text: '他在忙项目', basis: ['event-1'] }],
       updatedAt: 1000,
@@ -222,8 +249,9 @@ test('账号换绑：记忆与对话整体搬到新账号 peer，旧 peer 退场
     env.journal.setSetting(`notes:${oldPeer}`, '最近在聊装修');
     env.journal.setSetting(`notes:seq:${oldPeer}`, 42);
     env.journal.schedule(oldPeer, 'beat', 5000);
-    // 换绑前新账号已长出自己的心情瞬态：保留现值，不被旧值覆盖。
-    env.journal.setSetting(`mood:${newPeer}`, { pleasure: 0.8, energy: 0, patience: 0, at: 2000 });
+    // 换绑前新账号已长出自己的情绪瞬态：保留现值，旧账号的不搬过来。
+    env.journal.setSetting(`feel:${newPeer}`, [{ kind: 'happy', intensity: 0.8 }]);
+    env.journal.setSetting(`settled:${newPeer}`, ['muse-9']);
 
     env.journal.remapPeers('old-bot', 'new-bot');
 
@@ -234,21 +262,12 @@ test('账号换绑：记忆与对话整体搬到新账号 peer，旧 peer 退场
     assert.equal(env.journal.peerModel(newPeer)?.beliefs[0]?.text, '他在忙项目');
     assert.equal(env.journal.setting(`notes:${newPeer}`, ''), '最近在聊装修');
     assert.equal(env.journal.setting(`notes:seq:${newPeer}`, 0), 42);
-    assert.equal(
-      (
-        env.journal.setting<{ pleasure: number }>(`mood:${newPeer}`, { pleasure: 0 }) as {
-          pleasure: number;
-        }
-      ).pleasure,
-      0.8,
-    );
-    assert.deepEqual(
-      env.journal.setting<{ items: { at: string; what: string }[] } | undefined>(
-        `plan:${newPeer}`,
-        undefined,
-      )?.items,
-      [{ at: 'noon', what: '去食堂' }],
-    );
+    assert.deepEqual(env.journal.setting(`feel:${newPeer}`, []), [
+      { kind: 'happy', intensity: 0.8 },
+    ]);
+    // 了结的心事照搬，撞名时旧账号的优先（她的历史不可丢）。
+    assert.deepEqual(env.journal.setting(`settled:${newPeer}`, []), ['muse-1']);
+    assert.deepEqual(env.journal.setting(`feel:${oldPeer}`, []), []);
     assert.ok(env.journal.jobs().some((job) => job.peer === newPeer && job.kind === 'beat'));
     assert.equal(
       env.journal.peers().some((peer) => peer === oldPeer),
@@ -259,53 +278,14 @@ test('账号换绑：记忆与对话整体搬到新账号 peer，旧 peer 退场
   }
 });
 
-test('终态念头超龄退场，idle 的一律保留', () => {
-  const env = fixture();
-  try {
-    env.journal.receive('peer', '1', 'hello');
-    const base = { sources: ['event-1'], evidence: 'e', createdAt: 1000 };
-    env.journal.saveThought('peer', {
-      ...base,
-      id: 't-old',
-      topic: '旧的已表达',
-      meaning: '说过了',
-      state: 'expressed',
-      updatedAt: 1000,
-    });
-    env.journal.saveThought('peer', {
-      ...base,
-      id: 't-idle',
-      topic: '还惦记着',
-      meaning: '等一个时机',
-      state: 'idle',
-      updatedAt: 1000,
-    });
-    // 推进 31 天（一天 = 86_400_000 ms，别再少写三个零），再存"此刻"的终态。
-    for (let i = 0; i < 31; i++) env.advance(86_400_000);
-    env.journal.saveThought('peer', {
-      ...base,
-      id: 't-fresh',
-      topic: '刚表达',
-      meaning: '刚说完',
-      state: 'expressed',
-      updatedAt: 2_678_401_000,
-    });
-    assert.equal(env.journal.pruneThoughts(30 * 86_400_000), 1);
-    const left = env.journal.thoughts('peer').map((thought) => thought.id);
-    assert.deepEqual([...left].sort(), ['t-fresh', 't-idle']);
-  } finally {
-    env.close();
-  }
-});
-
-test('过程数据退场：终态轮次连投递件与效果行一起走，未结算的 ready 与事件不动', () => {
+test('过程数据退场：终态轮次连投递件一起走，未结算的 ready 与事件不动', () => {
   const env = fixture();
   const state = (turn: { id: string }) =>
     String(env.journal.db.prepare('SELECT state FROM kernel_turns WHERE id=?').get(turn.id)!.state);
   try {
-    // other：气泡在队里等发送、效果还没结算（ready + pending）——必须保留。
+    // other：气泡在队里等发送（ready + pending）——必须保留。
     const live = env.journal.begin('other', 'chat');
-    env.journal.draft(live, [{ type: 'text', text: '等发送' }], {});
+    env.journal.draft(live, [{ type: 'text', text: '等发送' }]);
     env.advance();
     // 草稿就绪、还没来得及发他就插话：气泡作废，这一轮却永远挂在 ready。
     const stuck = env.journal.begin('peer', 'chat');
@@ -339,10 +319,9 @@ test('过程数据退场：终态轮次连投递件与效果行一起走，未�
     try {
       const rows = (table: string) =>
         Number(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()!.n);
-      // 留下 other（待结算）与 fresh（没超龄）：轮次、投递件、效果行各两行。
+      // 留下 other（待结算）与 fresh（没超龄）：轮次与投递件各两行。
       assert.equal(rows('kernel_turns'), 2);
       assert.equal(rows('kernel_outbox'), 2);
-      assert.equal(rows('kernel_effects'), 2);
     } finally {
       db.close();
     }
@@ -356,7 +335,7 @@ test('过程数据退场：终态轮次连投递件与效果行一起走，未�
 });
 
 test('自他上次说话以来的账：气泡数与单方面开口的轮数分着数', () => {
-  // 微信的额度按气泡算，「别单方面刷屏」按轮算——同一份账两个口径。
+  // 微信的额度按气泡算，「连着几轮没人接」按轮算——同一份账两个口径。
   const env = fixture();
   try {
     env.journal.receive('peer', '1', '在吗');
@@ -388,23 +367,84 @@ test('自他上次说话以来的账：气泡数与单方面开口的轮数分�
   }
 });
 
-test('提醒拍的冷却可加长：门关着够不着他，一小时后再想', () => {
+test('旧库升级：念头转心事、提醒排期与三轴心情清走，记忆对话一行不动', () => {
   const env = fixture();
   try {
-    env.journal.receive('peer', '1', '明天提醒我背单词');
-    env.journal.keepCommitment('peer', {
-      content: '提醒背单词',
-      kind: 'reminder',
-      sources: [env.journal.events('peer')[0]!.id],
-      dueAt: 500, // 已到期
-      recurring: 'none',
+    env.journal.receive('peer', '1', 'hello');
+    env.journal.setSetting('mood:peer', { valence: 0.3 });
+    env.journal.setSetting('plan:peer', { items: [] });
+    env.journal.schedule('peer', 'beat', 9000);
+    env.journal.db.exec("INSERT INTO kernel_jobs(peer,kind,due_at) VALUES('peer','reminder',5000)");
+    env.journal.db.exec(`CREATE TABLE kernel_thoughts (
+      peer TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(peer,id))`);
+    env.journal.db.exec(`CREATE TABLE kernel_effects (
+      turn_id TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+    const insert = env.journal.db.prepare(
+      'INSERT INTO kernel_thoughts(peer,id,value) VALUES(?,?,?)',
+    );
+    insert.run(
+      'peer',
+      't1',
+      JSON.stringify({ topic: '他的感冒', meaning: '不知道好没好', dueAt: 8000, state: 'idle' }),
+    );
+    insert.run('peer', 't2', JSON.stringify({ topic: '说过了', meaning: 'x', state: 'expressed' }));
+    insert.run('ghost', 't3', JSON.stringify({ topic: '没人认领', meaning: 'y', state: 'idle' }));
+    env.journal.upgrade();
+    // 幂等：再跑一遍不炸不变。
+    env.journal.upgrade();
+    const tables = (
+      env.journal.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as {
+        name: string;
+      }[]
+    ).map((row) => row.name);
+    assert.equal(tables.includes('kernel_thoughts'), false);
+    assert.equal(tables.includes('kernel_effects'), false);
+    assert.deepEqual(
+      env.journal.events('peer').map((event) => event.kind),
+      ['received', 'muse'],
+    );
+    assert.deepEqual(JSON.parse(env.journal.events('peer')[1]!.content), {
+      content: '他的感冒：不知道好没好',
+      dueAt: 8000,
     });
-    env.advance(); // now = 2000
-    const due = () => env.journal.jobs().find((job) => job.kind === 'reminder')!.due_at;
-    env.journal.rearmReminders('peer');
-    assert.equal(due(), 2000 + 600_000);
-    env.journal.rearmReminders('peer', 3_600_000);
-    assert.equal(due(), 2000 + 3_600_000);
+    assert.deepEqual(
+      env.journal.worries('peer').map((item) => item.content),
+      ['他的感冒：不知道好没好'],
+    );
+    assert.equal(env.journal.setting('mood:peer', undefined), undefined);
+    assert.equal(env.journal.setting('plan:peer', undefined), undefined);
+    // 提醒的排期没了（入站带来的回话排期与心跳照旧）。
+    assert.deepEqual(
+      env.journal.jobs().map((job) => job.kind),
+      ['chat', 'beat'],
+    );
+  } finally {
+    env.close();
+  }
+});
+
+test('崩溃恢复：running 的旧 reminder 拍并进心跳', () => {
+  const env = fixture();
+  try {
+    env.journal.db.exec("INSERT INTO kernel_peers(id,version) VALUES('peer',0)");
+    const insert = env.journal.db.prepare(
+      "INSERT INTO kernel_turns(id,peer,version,kind,state,created_at) VALUES(?,'peer',0,?,'running',1000)",
+    );
+    insert.run('t-beat', 'beat');
+    insert.run('t-reminder', 'reminder');
+    env.reopen();
+    assert.deepEqual(
+      env.journal
+        .jobs()
+        .filter((job) => job.peer === 'peer')
+        .map((job) => job.kind),
+      ['beat'],
+    );
+    assert.equal(
+      env.journal.turnRunning('peer', 'beat'),
+      false,
+      '被崩溃打断的轮次落 interrupted，不挡新拍',
+    );
   } finally {
     env.close();
   }

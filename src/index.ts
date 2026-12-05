@@ -11,7 +11,7 @@ import { httpTransport } from './model/http.js';
 import type { Endpoint } from './model/types.js';
 import { Mind } from './domain/mind.js';
 import { LifeMaterial } from './domain/material.js';
-import { lifeTools, TOOL_SETS, type DayPlan } from './domain/tools.js';
+import { lifeTools, TOOL_SETS } from './domain/tools.js';
 import { EmbeddingClient, dripBackfill } from './domain/embeddings.js';
 import { beatDelay } from './domain/state.js';
 import {
@@ -19,7 +19,6 @@ import {
   eveningArousalMinutes,
   localMidnightOf,
   nextWakeAfter,
-  planWake,
   sleepDayKeyOf,
   wokeAtToday,
 } from './domain/rhythm.js';
@@ -55,11 +54,10 @@ const readPrompt = (name: string, fallback: string): string => {
   }
 };
 
-// 提醒的身体折叠：任何排到睡眠窗里的提醒拍都推到她醒来（与入站消息
-// 同一套折窗数学）。装配顺序上 Journal 先于 settings 诞生，所以先挂
-// 占位回调，settings 就绪后接上真身——fold 在首条提醒出现前必然已接好。
-let foldReminder: (at: number) => number = (at) => at;
-const journal = new Journal(join(dataDir, 'atri.db'), Date.now, (at) => foldReminder(at));
+// 旧库升级（幂等）：念头表、效果快照、提醒排期、三轴心情在启动时一次清走
+// ——她的记忆、对话、约定一行不动。
+const journal = new Journal(join(dataDir, 'atri.db'), Date.now);
+journal.upgrade();
 const wall = new Wall(journal.db, dataDir);
 const settings = new Settings(journal, process.env, {
   persona: readPrompt('persona.md', '你叫亚托莉，生活在虚拟世界中，有自己的兴趣、记忆和选择。'),
@@ -357,9 +355,8 @@ const material = new LifeMaterial({
   sleepEnd: () => config().sleepEnd,
   wall,
   world,
-  // 微信的门：她得知道自己发不发得出去，才知道该等他还是走短信。
+  // 微信的门：她得知道自己发不发得出去。
   wechatRejected: () => bridge.doorClosed,
-  smsConfigured,
   companions,
   now: Date.now,
 });
@@ -371,34 +368,39 @@ const bridge = new WechatBridge(journal, onError, {
   vision: () => config().primary.vision,
 });
 
+/** 睡着的她没有心跳：排进睡眠窗的时刻一律推到她醒来（与入站消息同一套
+ *  折窗数学）。settings 就绪后才定义，心跳排期与到点的约定都走它。 */
+const fold = (at: number): number => {
+  const c = config();
+  return nextWakeAfter(at, c.timezone, c.sleepStart, c.sleepEnd, tonightArousal());
+};
+
+/** 到点的约定把她叫去的时刻：最近一个还没问过的约定（没有就 undefined）。 */
+const dueBeat = (peer: string): number | undefined => {
+  const due = journal.nextDue(peer);
+  return due === undefined ? undefined : fold(due);
+};
+
 // 下一拍：人格节拍 + 抖动 + 睡眠窗。心跳关掉就不再排拍。
 const nextBeat = (peer: string): number | undefined => {
   const c = config();
   if (!c.heartbeat) return undefined;
   const now = Date.now();
-  const arousal = tonightArousal();
   const self = journal.self();
   // 无聊/想念从今天醒来那一刻起算：一觉睡醒不是「六个小时没人刺激」。
-  const due = planWake(
+  const natural = fold(
     now +
       beatDelay(
         self,
         now,
         self.closeness,
         Math.random(),
-        wokeAtToday(now, c.timezone, c.sleepStart, c.sleepEnd, arousal),
+        wokeAtToday(now, c.timezone, c.sleepStart, c.sleepEnd, tonightArousal()),
       ),
-    journal.setting<DayPlan | undefined>(`plan:${peer}`, undefined),
-    now,
-    c.timezone,
   );
-  return nextWakeAfter(due, c.timezone, c.sleepStart, c.sleepEnd, arousal);
-};
-
-// settings 就绪，接上提醒折叠的真身（构造时挂的是占位恒等）。
-foldReminder = (at: number): number => {
-  const c = config();
-  return nextWakeAfter(at, c.timezone, c.sleepStart, c.sleepEnd, tonightArousal());
+  // 到点的约定不是单独的拍：它把最近的一拍提前到这里。
+  const due = dueBeat(peer);
+  return due === undefined ? natural : Math.min(natural, due);
 };
 
 const runtime = new Runtime(journal, mind, {
@@ -406,9 +408,7 @@ const runtime = new Runtime(journal, mind, {
   material: (turn) => material.build(turn.peer, turn).then((built) => built.material),
   send: (peer, part) => bridge.send(peer, part),
   nextBeat,
-  // 开口的闸：材料层判定此刻能不能主动开口——她看到的和她做得到的
-  // 必须是同一件事。
-  reach: (turn) => material.reachFor(turn.peer, turn),
+  dueBeat,
   onComposing: (peer, active) => bridge.composing(peer, active),
   onError,
   timeoutMs: () => config().turnTimeoutMs,
@@ -466,6 +466,10 @@ function ensureRecurringJobs(): void {
       const due = nextBeat(peer);
       if (due !== undefined) runtime.schedule(peer, due);
     }
+    // 到点的约定把排着的那一拍拉过来：每一轮的收尾已经对过表，这里是
+    // 兜底（部署换库清掉旧排期后的缺口在这里补上）。
+    const due = c.heartbeat ? dueBeat(peer) : undefined;
+    if (due !== undefined) journal.pullEarlier(peer, 'beat', due);
   }
 }
 
@@ -519,26 +523,23 @@ const host = process.env.ATRI_BIND || '127.0.0.1';
 
 function startBackgroundMaintenance(): void {
   // 夜间排期、关系演化、终态清扫与向量滴灌都是分钟级维护：低频定时器，
-  // 空闲时零开销。清扫幂等且便宜（旧库迁入后引用集与念头量会放大，
-  // 这里是它们唯一的退场通道）。
+  // 空闲时零开销。清扫幂等且便宜（旧库迁入后引用集会放大，这里是它们
+  // 唯一的退场通道）。
   const night = setInterval(() => {
     evolveCloseness(journal, Date.now(), config().timezone);
     // 真歧义（sendmessage 超时/断连）10 分钟判死自愈：封通道等确认的
     // 语义有时限，管理员不在时她不该对着满队列闭嘴一整天。确定性失败
     // （上传 5xx/文件不存在）在发送链上已直接 failed，到不了这里。
     journal.expireUnknown(10 * 60_000);
-    journal.pruneThoughts(30 * 86_400_000);
     journal.pruneUsage(90 * 86_400_000);
-    // 过程数据（终态轮次/投递件/效果行/工具计量）7 天退场：她是长驻
-    // 进程，清理不能只在启动时做一次。
+    // 过程数据（终态轮次/投递件/工具计量）7 天退场：她是长驻进程，
+    // 清理不能只在启动时做一次。
     journal.pruneTerminal(7 * 86_400_000);
     journal.pruneToolRuns(7 * 86_400_000);
     ensureRecurringJobs();
   }, 10 * 60_000);
   night.unref();
   evolveCloseness(journal, Date.now(), config().timezone);
-  // world 拍已退役（她的世界完全工具化）：老库里的遗留排期清一次。
-  journal.retireJobs('world');
   ensureRecurringJobs();
   const drip = setInterval(() => {
     const client = config().embedding ? embeddings : undefined;

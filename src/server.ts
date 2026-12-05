@@ -11,6 +11,7 @@ import { Runtime } from './runtime/runtime.js';
 import { WechatBridge } from './wechat/bridge.js';
 import { Stickers } from './stickers.js';
 import { Sandbox } from './sandbox.js';
+import { renderFeelings } from './domain/heart.js';
 import type { Wall } from './wall.js';
 import type { WebDavBackup } from './backup.js';
 
@@ -373,11 +374,15 @@ ${
     return { models: [...new Set(ids)].sort((a, b) => a.localeCompare(b)) };
   });
 
+  // 她的生活（单联系人主用第一个 peer）
+  const firstPeer = () => options.journal.peers()[0] ?? '';
+
   // 状态总览
   app.get('/api/status', async () => ({
     channel: options.router.status(),
     self: options.journal.self(),
-    mood: options.journal.mood(options.journal.peers()[0] ?? ''),
+    // 心里的情绪（她看到的那几句原文）：空 = 平静。
+    feelings: renderFeelings(options.journal.feelings(firstPeer()), Date.now()),
     jobs: options.journal.jobs(),
     wechat: options.bridge.status(),
   }));
@@ -408,8 +413,6 @@ ${
     return { ok: true };
   });
 
-  // 她的生活（单联系人主用第一个 peer）
-  const firstPeer = () => options.journal.peers()[0] ?? '';
   app.get('/api/events', async (request) => {
     const peer = (request.query as { peer?: string } | undefined)?.peer || firstPeer();
     // kinds 过滤：管理页"内心"各分区只要自己那类事件，别让一次切换拖全量。
@@ -431,9 +434,9 @@ ${
     const peer = (request.query as { peer?: string } | undefined)?.peer || firstPeer();
     return options.journal.memories(peer);
   });
-  app.get('/api/thoughts', async (request) => {
+  app.get('/api/worries', async (request) => {
     const peer = (request.query as { peer?: string } | undefined)?.peer || firstPeer();
-    return options.journal.thoughts(peer);
+    return options.journal.worries(peer);
   });
   app.get('/api/commitments', async (request) => {
     const peer = (request.query as { peer?: string } | undefined)?.peer || firstPeer();
