@@ -71,7 +71,6 @@ test('dockerRun 决策链：inspect 缺容器 → run -d → exec timeout', asyn
 });
 
 test('dockerRun 执行结果：真 docker 存在时跑一条 echo（冒烟，无 docker 则跳过）', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'atri-workshop-'));
   const available = await new Promise<boolean>((resolve) => {
     const child = realSpawn('docker', ['version', '--format', 'ok'], {
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -80,7 +79,10 @@ test('dockerRun 执行结果：真 docker 存在时跑一条 echo（冒烟，无
     child.on('error', () => resolve(false));
     child.on('close', (code) => resolve(code === 0));
   });
-  if (!available) return; // 无 docker 环境（CI/本地）：决策链由上面三条锁住
+  // 无 docker 环境（CI/本地）：决策链由上面三条锁住。目录等确认有 docker
+  // 再建——建在跳过之前，每跑一次就在临时目录里漏一个空壳。
+  if (!available) return;
+  const root = mkdtempSync(join(tmpdir(), 'atri-workshop-'));
   const sandbox = new Sandbox(join(root, 'sandbox'), {
     enabled: () => true,
     network: () => false,
