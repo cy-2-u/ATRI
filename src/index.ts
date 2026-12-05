@@ -90,6 +90,7 @@ const world = new WorldSim(join(root, 'shared', 'world', 'world.json'), journal)
 // 一天一条，读与轻互动的频率由她自己拿捏。
 const tieba = new Tieba({
   cookie: () => config().tieba.bduss,
+  enabled: () => config().tieba.enabled,
   replyEnabled: () => config().tieba.replyEnabled,
 });
 // 画笔与搜索/向量一样恒注册，工具内部现读配置与开关——管理页中途

@@ -57,6 +57,8 @@ const BLOCK_MS = 8 * 3_600_000;
 export interface TiebaOptions {
   /** BDUSS 或完整 Cookie 串（含 BDUSS=）。 */
   cookie: () => string;
+  /** 总开关：关着她不逛贴吧——读、写、热帖一个请求都不发。 */
+  enabled: () => boolean;
   /** 回帖总闸（公开发言的开关）：关着她只能读与轻互动。 */
   replyEnabled: () => boolean;
   /** curl 出口的替身：拿到完整参数，返回 stdout 字节。只给回归测试用——
@@ -364,8 +366,11 @@ export class Tieba {
     }
   }
 
-  /** 熔断期守门：撞过墙就一个请求都不发（读接口也一样——宁可今天不逛）。 */
-  private assertBlocked(): void {
+  /** 门口守卫：总开关关着一个请求都不发（管理页的开关此前存得进配置、
+   *  没人读，关了她照样逛）；熔断期同样一个请求都不发（读接口也一样——
+   *  宁可今天不逛）。 */
+  private assertOpen(): void {
+    if (!this.options.enabled()) throw new TypeError('贴吧没开');
     if (this.blocked) throw new TiebaBlocked(this.blockedUntil);
   }
 
@@ -400,7 +405,7 @@ export class Tieba {
 
   /** 吧列表（App 接口 c/f/frs/page）：帖子 + 吧编号一次拿全。 */
   async fetchForum(forum: string): Promise<TiebaThread[]> {
-    this.assertBlocked();
+    this.assertOpen();
     const cached = this.feedCache;
     if (cached && cached.forum === forum && Date.now() - cached.at < FEED_TTL_MS)
       return cached.threads;
@@ -430,6 +435,8 @@ export class Tieba {
   /** 她刷到的热帖：每个常逛的吧取最上面三条。单个吧读不到就跳过——刷到
    *  一半断网，不至于整条都看不见；熔断照常上抛（今天别再刷）。 */
   async headlines(forums: string[]): Promise<TiebaHeadline[]> {
+    // 开关与熔断先于一切：下面的 catch 只吞单个吧的读取失败，不能把这两样也吞了。
+    this.assertOpen();
     const out: TiebaHeadline[] = [];
     for (const forum of forums)
       try {
@@ -444,7 +451,7 @@ export class Tieba {
 
   /** 帖子楼层（App 接口 c/f/pb/page）：前几楼足够她读懂帖子。 */
   async fetchThread(tid: string, limit = 6): Promise<TiebaFloor[]> {
-    this.assertBlocked();
+    this.assertOpen();
     const cached = this.floorCache.get(tid);
     if (cached && Date.now() - cached.at < FEED_TTL_MS) return cached.floors.slice(0, limit);
     return this.once(`pb:${tid}`, async () => {
@@ -479,9 +486,9 @@ export class Tieba {
     content: string,
     quotePid?: string,
   ): Promise<{ fallback?: string }> {
+    this.assertOpen();
     if (!this.options.replyEnabled()) throw new TypeError('贴吧回帖未开启');
     if (content.length > 200) throw new TypeError('回帖内容过长');
-    this.assertBlocked();
     const fid = await this.forumFid(forum);
     const tbs = await this.tbs();
     const bduss = bdussOf(this.options.cookie());
@@ -575,7 +582,7 @@ export class Tieba {
     body: Record<string, string>,
     init: { ua: string; referer?: string; cacheControl?: boolean },
   ): Promise<Record<string, unknown>> {
-    this.assertBlocked();
+    this.assertOpen();
     const cookie = this.options.cookie().trim();
     const bduss = bdussOf(cookie);
     if (!bduss) throw new TypeError('贴吧未配置凭证（BDUSS）');
@@ -672,7 +679,7 @@ export class Tieba {
    *  签到+点赞只查一次。 */
 
   private async tbs(): Promise<string> {
-    this.assertBlocked();
+    this.assertOpen();
     const cached = this.tbsCache;
     if (cached && Date.now() - cached.at < 10 * 60_000) return cached.value;
     return this.once('tbs', async () => {

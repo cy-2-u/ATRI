@@ -248,7 +248,11 @@ test('回帖撞验证码即熔断：8 小时内一个请求都不发，普通业
         ? addPost
         : Buffer.concat([Buffer.from(body), Buffer.from('\n--HTTP:200')]);
     };
-  const account = { cookie: () => 'BDUSS=fake', replyEnabled: () => true };
+  const account = {
+    cookie: () => 'BDUSS=fake',
+    enabled: () => true,
+    replyEnabled: () => true,
+  };
   const blocked = new Tieba({ ...account, transport: wire(addPostReply(5, '请输入验证码')) });
   await assert.rejects(
     blocked.reply('吧', '123', '来了'),
@@ -287,7 +291,11 @@ test('她刷到的热帖：每个吧取最上面三条，单个吧读不到就�
       }) + '\n--HTTP:200',
     );
   const calls: string[] = [];
-  const account = { cookie: () => 'BDUSS=fake', replyEnabled: () => true };
+  const account = {
+    cookie: () => 'BDUSS=fake',
+    enabled: () => true,
+    replyEnabled: () => true,
+  };
   const tieba = new Tieba({
     ...account,
     transport: async (args: string[]) => {
@@ -304,4 +312,19 @@ test('她刷到的热帖：每个吧取最上面三条，单个吧读不到就�
     { forum: '画画', tid: '102', title: '上色翻车了' },
   ]);
   assert.equal(calls.length, 2, '两个吧各读一次，读不到的那个不重试');
+  // 总开关关着：一个请求都不发——管理页那个开关此前存得进配置、没人读，
+  // 关了她照样逛。
+  const off = new Tieba({
+    ...account,
+    enabled: () => false,
+    transport: async () => {
+      calls.push('off');
+      return Buffer.from('');
+    },
+  });
+  await assert.rejects(off.headlines(['画画']), /贴吧没开/);
+  await assert.rejects(off.fetchThread('1'), /贴吧没开/);
+  await assert.rejects(off.sign('画画'), /贴吧没开/);
+  await assert.rejects(off.reply('画画', '1', '来了'), /贴吧没开/);
+  assert.equal(calls.includes('off'), false);
 });
