@@ -53,10 +53,6 @@ export class ModelRouter implements Model {
   private state?: State;
   private readonly now: () => number;
   private readonly sleep: NonNullable<RouterOptions['sleep']>;
-  /** 已知不认结构化输出的渠道指纹：探测命中一次（400 + 错误体点名
-   *  schema/format）本轮就摘掉 schema 重试，此后这个进程不再带。只活在
-   *  内存——换渠道即失效，重启重新探测，代价是每条渠道最多一个被拒的请求。 */
-  private readonly plain = new Set<string>();
 
   constructor(
     private readonly routes: () => Routes,
@@ -95,32 +91,16 @@ export class ModelRouter implements Model {
   ): Promise<Completion> {
     checkRequest(endpoint, messages, tools);
     let failure: unknown;
-    const fingerprint = this.fingerprint(endpoint);
-    let request =
-      options.schema && !this.plain.has(fingerprint) ? options : { ...options, schema: undefined };
     for (let index = 0; index <= endpoint.retries; index++) {
       abortCheck(options, this.now());
       try {
-        const completion = await this.transport(endpoint, messages, tools, request);
+        const completion = await this.transport(endpoint, messages, tools, options);
         abortCheck(options, this.now());
         const result = { ...completion, channel, model: endpoint.model };
         this.options.observe?.({ channel, model: endpoint.model, completion: result });
         return result;
       } catch (error) {
         options.signal?.throwIfAborted();
-        // 渠道点名不认结构化输出：摘掉 schema 重试（不计入 retries 的失败链），
-        // 这个进程里该渠道不再带。
-        if (
-          request.schema &&
-          error instanceof RequestError &&
-          error.status === 400 &&
-          /schema|format/i.test(error.body ?? '')
-        ) {
-          this.plain.add(fingerprint);
-          request = { ...options, schema: undefined };
-          index--;
-          continue;
-        }
         if (this.now() >= options.deadlineAt) throw error;
         failure = error;
         if (!(error instanceof RequestError) || !error.retryable || index >= endpoint.retries)

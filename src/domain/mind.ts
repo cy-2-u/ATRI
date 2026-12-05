@@ -55,7 +55,8 @@ parts 最多六条；speak 至少一条，muse/nothing 必须为空。图片用 
  *  合法 JSON，工具调用照常发得出。只靠提示词里的「只返回 JSON」约束不了这个
  *  模型——历史里的旧回复都是纯文本，它跟着上下文的样子直接说人话，实测
  *  提示词放哪都是 0/24 合规，每一轮都得走结构修复轮：多一次调用、多等
- *  几秒，修复指令还让它把 thought/moodPulse/activity 全部丢掉。 */
+ *  几秒，修复指令还让它把 thought/activity 全部丢掉。渠道不认这份 schema
+ *  就如实报错，不降级：少了 action/心事/在做的事，她就只剩一张嘴。 */
 const THOUGHT_SCHEMA: NonNullable<RequestOptions['schema']> = {
   name: 'thought',
   schema: {
@@ -143,37 +144,14 @@ function splitInlineStickers(
   return out;
 }
 
-/** speak 的纯文本通道：渠道不支持结构化输出时，她多半干脆说了一句人话——
- *  那就是她说的话，一行一条气泡，不为格式再跑一轮修复（修复指令只让改
- *  结构，念头、心情、在做的事跟着一起没了）。 */
-function plainThought(text: string, stickerQuery?: (query: string) => string | undefined): Thought {
-  const parts = text
-    .split(/\r?\n/)
-    .flatMap((line) => {
-      const body = line.trim();
-      return body
-        ? stickerQuery
-          ? splitInlineStickers(body, stickerQuery)
-          : [{ type: 'text' as const, text: body }]
-        : [];
-    })
-    .slice(0, 6);
-  if (!parts.length) throw new Error('思考结果缺少正文');
-  return { action: 'speak', parts, effects: {} };
-}
-
 export function parseThought(
   text: string,
   stickerQuery?: (query: string) => string | undefined,
-  /** 这一轮允不允许纯文本发言：夜里的日记与整理不说话，那里的纯文本是跑题。 */
-  plain = true,
 ): Thought {
   const cleaned = text
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/, '');
-  if (plain && cleaned && !cleaned.startsWith('{') && !cleaned.startsWith('['))
-    return plainThought(cleaned, stickerQuery);
   const value: unknown = JSON.parse(cleaned);
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error('思考结果必须是对象');
@@ -295,7 +273,7 @@ export class Mind {
     const rules = typeof this.rules === 'function' ? this.rules() : this.rules;
     const system = [persona.trim(), rules.trim(), protocol].filter(Boolean).join('\n\n');
     let messages: Message[] = [
-      { role: 'system', content: system, cache: true },
+      { role: 'system', content: system },
       ...history.map((message) => ({ ...message })),
       { role: 'user', content: JSON.stringify({ mode: turn.kind, material }) },
     ];
@@ -409,11 +387,7 @@ export class Mind {
         continue;
       }
       try {
-        return parseThought(
-          completion.message.content,
-          this.stickerQuery,
-          turn.kind !== 'diary' && turn.kind !== 'tidy',
-        );
+        return parseThought(completion.message.content, this.stickerQuery);
       } catch (error) {
         if (repaired) throw error;
         repaired = true;

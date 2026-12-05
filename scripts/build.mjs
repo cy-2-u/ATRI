@@ -1,7 +1,7 @@
 import { build } from 'esbuild';
 import { cpSync, mkdirSync } from 'node:fs';
 
-const entries = ['src/index.ts', 'scripts/backup.ts', 'scripts/restore.ts', 'scripts/migrate.ts'];
+const entries = ['src/index.ts', 'scripts/backup.ts', 'scripts/restore.ts'];
 mkdirSync('dist', { recursive: true });
 for (const entry of entries) {
   await build({

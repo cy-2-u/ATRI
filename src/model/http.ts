@@ -27,13 +27,29 @@ function argumentsOf(value: unknown): Record<string, unknown> {
   }
 }
 
-function imageData(image: string): { mime: string; data: string } {
-  const match = /^data:(image\/[\w.+-]+);base64,([A-Za-z0-9+/=\r\n]+)$/.exec(image);
-  if (!match) throw new RequestError('图片必须是受控的 data URL', 'capability');
-  return { mime: match[1]!, data: match[2]! };
+/** 结构化输出的请求体片段：两种协议各写各的，语义相同（schema 约束正文）。 */
+function structured(format: Endpoint['format'], schema: RequestOptions['schema']): ObjectValue {
+  if (!schema) return {};
+  return format === 'responses'
+    ? {
+        text: {
+          format: { type: 'json_schema', name: schema.name, strict: false, schema: schema.schema },
+        },
+      }
+    : {
+        response_format: {
+          type: 'json_schema',
+          json_schema: { name: schema.name, strict: false, schema: schema.schema },
+        },
+      };
 }
 
-function openai(messages: Message[], tools: Tool[], endpoint: Endpoint): ObjectValue {
+function openai(
+  messages: Message[],
+  tools: Tool[],
+  endpoint: Endpoint,
+  schema?: RequestOptions['schema'],
+): ObjectValue {
   return {
     model: endpoint.model,
     max_tokens: endpoint.maxTokens,
@@ -58,6 +74,7 @@ function openai(messages: Message[], tools: Tool[], endpoint: Endpoint): ObjectV
       ...(message.role === 'tool' ? { tool_call_id: message.callId } : {}),
     })),
     ...(tools.length ? { tools: tools.map((tool) => ({ type: 'function', function: tool })) } : {}),
+    ...structured('openai', schema),
   };
 }
 
@@ -128,122 +145,7 @@ function responses(
           })),
         }
       : {}),
-    // 结构化输出：解码层保证正文是合法 JSON——只靠提示词约束时这个模型
-    // 跟着历史里的纯文本回复说人话，每轮都得走结构修复轮。只在 Responses
-    // 协议上带：实测过；别的协议对 json_schema 的支持参差，不赌。
-    ...(schema
-      ? {
-          text: {
-            format: {
-              type: 'json_schema',
-              name: schema.name,
-              strict: false,
-              schema: schema.schema,
-            },
-          },
-        }
-      : {}),
-  };
-}
-
-function anthropic(messages: Message[], tools: Tool[], endpoint: Endpoint): ObjectValue {
-  const output: { role: string; content: ObjectValue[] }[] = [];
-  for (const message of messages.filter((message) => message.role !== 'system')) {
-    const role = message.role === 'assistant' ? 'assistant' : 'user';
-    let blocks: ObjectValue[];
-    if (message.role === 'tool')
-      blocks = [{ type: 'tool_result', tool_use_id: message.callId, content: message.content }];
-    else if (message.provider === 'anthropic' && Array.isArray(message.native))
-      blocks = structuredClone(message.native);
-    else
-      blocks = [
-        ...(message.content ? [{ type: 'text', text: message.content }] : []),
-        ...(message.images ?? []).map((image) => {
-          const data = imageData(image);
-          return {
-            type: 'image',
-            source: { type: 'base64', media_type: data.mime, data: data.data },
-          };
-        }),
-        ...(message.calls ?? []).map((call) => ({
-          type: 'tool_use',
-          id: call.id,
-          name: call.name,
-          input: call.arguments,
-        })),
-      ];
-    if (!blocks.length) blocks.push({ type: 'text', text: ' ' });
-    if (message.cache)
-      blocks[blocks.length - 1] = { ...blocks.at(-1), cache_control: { type: 'ephemeral' } };
-    if (output.at(-1)?.role === role) output.at(-1)!.content.push(...blocks);
-    else output.push({ role, content: blocks });
-  }
-  return {
-    model: endpoint.model,
-    max_tokens: endpoint.maxTokens,
-    ...(endpoint.temperature === undefined ? {} : { temperature: endpoint.temperature }),
-    system: messages
-      .filter((message) => message.role === 'system')
-      .map((message) => ({
-        type: 'text',
-        text: message.content,
-        cache_control: { type: 'ephemeral' },
-      })),
-    messages: output,
-    ...(tools.length
-      ? {
-          tools: tools.map((tool) => ({
-            name: tool.name,
-            description: tool.description,
-            input_schema: tool.parameters,
-          })),
-        }
-      : {}),
-  };
-}
-
-function gemini(messages: Message[], tools: Tool[], endpoint: Endpoint): ObjectValue {
-  const contents: { role: string; parts: ObjectValue[] }[] = [];
-  for (const message of messages.filter((message) => message.role !== 'system')) {
-    const role = message.role === 'assistant' ? 'model' : 'user';
-    let parts: ObjectValue[];
-    if (message.role === 'tool') {
-      let response: ObjectValue;
-      try {
-        response = object(JSON.parse(message.content));
-      } catch {
-        response = { result: message.content };
-      }
-      parts = [{ functionResponse: { name: message.name, response } }];
-    } else if (message.provider === 'gemini' && Array.isArray(message.native))
-      parts = structuredClone(message.native);
-    else
-      parts = [
-        ...(message.content ? [{ text: message.content }] : []),
-        ...(message.images ?? []).map((image) => {
-          const data = imageData(image);
-          return { inlineData: { mimeType: data.mime, data: data.data } };
-        }),
-        ...(message.calls ?? []).map((call) => ({
-          functionCall: { name: call.name, args: call.arguments },
-        })),
-      ];
-    if (!parts.length) parts.push({ text: ' ' });
-    if (contents.at(-1)?.role === role) contents.at(-1)!.parts.push(...parts);
-    else contents.push({ role, parts });
-  }
-  return {
-    systemInstruction: {
-      parts: messages
-        .filter((message) => message.role === 'system')
-        .map((message) => ({ text: message.content })),
-    },
-    contents,
-    generationConfig: {
-      maxOutputTokens: endpoint.maxTokens,
-      ...(endpoint.temperature === undefined ? {} : { temperature: endpoint.temperature }),
-    },
-    ...(tools.length ? { tools: [{ functionDeclarations: tools }] } : {}),
+    ...structured('responses', schema),
   };
 }
 
@@ -254,28 +156,16 @@ export function encode(
   schema?: RequestOptions['schema'],
 ): { url: string; headers: Record<string, string>; body: ObjectValue } {
   const base = endpoint.baseUrl.replace(/\/+$/, '');
-  if (endpoint.format === 'anthropic')
-    return {
-      url: `${base.endsWith('/v1') ? base : `${base}/v1`}/messages`,
-      headers: { 'x-api-key': endpoint.apiKey, 'anthropic-version': '2023-06-01' },
-      body: anthropic(messages, tools, endpoint),
-    };
   if (endpoint.format === 'responses')
     return {
       url: `${base.endsWith('/v1') ? base : `${base}/v1`}/responses`,
       headers: { authorization: `Bearer ${endpoint.apiKey}` },
       body: responses(messages, tools, endpoint, schema),
     };
-  if (endpoint.format === 'gemini')
-    return {
-      url: `${/\/v1(?:beta)?$/.test(base) ? base : `${base}/v1beta`}/models/${encodeURIComponent(endpoint.model)}:generateContent`,
-      headers: { 'x-goog-api-key': endpoint.apiKey },
-      body: gemini(messages, tools, endpoint),
-    };
   return {
     url: `${base.endsWith('/v1') ? base : `${base}/v1`}/chat/completions`,
     headers: { authorization: `Bearer ${endpoint.apiKey}` },
-    body: openai(messages, tools, endpoint),
+    body: openai(messages, tools, endpoint, schema),
   };
 }
 
@@ -283,61 +173,24 @@ export function decode(endpoint: Endpoint, data: ObjectValue): Completion {
   // OpenAI 系协议的惯例：上游故障被中转包成 HTTP 200 + 错误体（线上实录：
   // 请求发出 37 秒后拿回一个没有 output 的对象）。当成可重试的渠道故障
   // 交给路由器，而不是让这一轮直接死掉。
-  if ((endpoint.format === 'responses' || endpoint.format === 'openai') && data.error !== undefined)
+  if (data.error !== undefined)
     throw new RequestError(
       `模型渠道返回错误：${String(object(data.error).message ?? data.error).slice(0, 200)}`,
       'http',
       502,
     );
-  let text = '',
-    calls: Call[] = [],
-    native: unknown;
+  let text = '';
+  let calls: Call[] = [];
   let input = 0,
     output = 0,
     cached = 0;
-  if (endpoint.format === 'anthropic') {
-    if (!Array.isArray(data.content))
-      throw new RequestError('Anthropic 响应缺少 content', 'protocol');
-    native = data.content;
-    for (const block of array(data.content)) {
-      if (block.type === 'text') text += String(block.text ?? '');
-      if (block.type === 'tool_use')
-        calls.push({
-          id: String(block.id),
-          name: String(block.name),
-          arguments: argumentsOf(block.input),
-        });
-    }
-    const usage = object(data.usage);
-    cached = count(usage.cache_read_input_tokens);
-    input = count(usage.input_tokens) + count(usage.cache_creation_input_tokens) + cached;
-    output = count(usage.output_tokens);
-  } else if (endpoint.format === 'gemini') {
-    const candidate = array(data.candidates)[0];
-    if (!candidate || !Array.isArray(candidate.content?.parts))
-      throw new RequestError('Gemini 响应缺少候选内容', 'protocol');
-    native = candidate.content.parts;
-    for (const part of array(native)) {
-      if (typeof part.text === 'string' && !part.thought) text += part.text;
-      if (part.functionCall)
-        calls.push({
-          id: randomUUID(),
-          name: String(part.functionCall.name),
-          arguments: argumentsOf(part.functionCall.args),
-        });
-    }
-    const usage = object(data.usageMetadata);
-    input = count(usage.promptTokenCount);
-    output = count(usage.candidatesTokenCount) + count(usage.thoughtsTokenCount);
-    cached = count(usage.cachedContentTokenCount);
-  } else if (endpoint.format === 'responses') {
+  if (endpoint.format === 'responses') {
     if (!Array.isArray(data.output))
       throw new RequestError(
         `Responses 响应缺少 output（${Object.keys(data).slice(0, 8).join(',')}）`,
         'transport',
       );
-    native = data.output;
-    for (const item of array(native)) {
+    for (const item of array(data.output)) {
       if (item.type === 'message')
         for (const part of array(item.content))
           if (part.type === 'output_text') text += String(part.text ?? '');
@@ -375,37 +228,9 @@ export function decode(endpoint: Endpoint, data: ObjectValue): Completion {
   if (calls.some((call) => !call.name || !call.id))
     throw new RequestError('模型工具调用缺少标识', 'protocol');
   return {
-    message: {
-      role: 'assistant',
-      content: text,
-      ...(calls.length ? { calls } : {}),
-      ...(native ? { provider: endpoint.format, native } : {}),
-    },
+    message: { role: 'assistant', content: text, ...(calls.length ? { calls } : {}) },
     usage: { input, output, cached },
   };
-}
-
-/** 有界读取响应体（错误体诊断用）：超限即取消，绝不吞下未知大小的响应。 */
-async function readBounded(response: Response, limit: number): Promise<Uint8Array> {
-  const reader = response.body?.getReader();
-  if (!reader) return new Uint8Array();
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  try {
-    for (;;) {
-      const next = await reader.read();
-      if (next.done) break;
-      length += next.value.length;
-      if (length > limit) {
-        await reader.cancel();
-        throw new RequestError('响应体超过读取上限', 'protocol');
-      }
-      chunks.push(next.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks);
 }
 
 async function boundedJson(response: Response): Promise<ObjectValue> {
@@ -465,22 +290,13 @@ export async function httpTransport(
             ),
           )
         : undefined;
-      // 400 错误体留给上层判别：渠道不认结构化输出的拒绝会点名 schema/format
-      // ——路由器据此当轮摘掉 schema 重试。
-      let body: string | undefined;
-      if (response.status === 400) {
-        try {
-          body = Buffer.from(await readBounded(response, 64 * 1024)).toString('utf8');
-        } catch {
-          body = undefined; // 错误体读不到就只报状态码
-        }
-      } else await response.body?.cancel();
+      await response.body?.cancel();
       throw new RequestError(
-        `模型渠道返回 HTTP ${response.status}`,
+        // 400 多半是渠道不认这份请求（例如结构化输出）：不降级、不重试，如实报给管理页。
+        `模型渠道返回 HTTP ${response.status}${response.status === 400 ? '（渠道不认这份请求——若它不支持结构化输出，换一个支持的渠道）' : ''}`,
         'http',
         response.status,
         Number.isFinite(retryAfterMs) ? retryAfterMs : undefined,
-        body,
       );
     }
     return decode(endpoint, await boundedJson(response));

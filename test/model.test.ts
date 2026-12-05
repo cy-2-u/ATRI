@@ -16,7 +16,7 @@ const endpoint = (model: string): Endpoint => ({
   retries: 2,
 });
 const messages: Message[] = [
-  { role: 'system', content: 'stable', cache: true },
+  { role: 'system', content: 'stable' },
   { role: 'user', content: 'hello' },
 ];
 const completion = (): Completion => ({
@@ -98,41 +98,28 @@ test('用户取消不重试、不调用备用、不增加失败计数', async ()
   assert.equal(env.router.status().failures, 0);
 });
 
-test('结构化输出探测：400 点名 schema 时当轮摘掉重试并记住，别的 400 不触发', async () => {
+test('渠道不认结构化输出：不降级、不重试，如实报错', async () => {
   const schema = { name: 'thought', schema: { type: 'object' } };
-  const carried: boolean[] = [];
+  const seen: boolean[] = [];
   const env = setup(async (config, _messages, _tools, options) => {
-    carried.push(Boolean(options.schema));
-    // 主渠道不认结构化输出：带着 schema 就拒，错误体点名。
-    if (config.model === 'primary' && options.schema)
-      throw new RequestError(
-        '模型渠道返回 HTTP 400',
-        'http',
-        400,
-        undefined,
-        'json_schema is not supported',
-      );
-    return completion();
-  });
-  const options = () => ({ ...env.options(), schema });
-  assert.equal((await env.router.complete(messages, [], options())).channel, 'primary');
-  assert.deepEqual(carried, [true, false]);
-  // 这个进程里该渠道不再带 schema：一次探测，之后直接不带。
-  await env.router.complete(messages, [], options());
-  assert.deepEqual(carried, [true, false, false]);
-  // 与结构化输出无关的 400 不触发摘除：照常走备用渠道（备用没被探测过，照带）。
-  const other: boolean[] = [];
-  const env2 = setup(async (config, _messages, _tools, options) => {
-    other.push(Boolean(options.schema));
-    if (config.model === 'primary')
-      throw new RequestError('模型渠道返回 HTTP 400', 'http', 400, undefined, 'invalid model');
+    seen.push(Boolean(options.schema));
+    // 400 = 渠道不认这份请求：不可重试，直接交给备用渠道；备用照带 schema。
+    if (config.model === 'primary') throw new RequestError('模型渠道返回 HTTP 400', 'http', 400);
     return completion();
   });
   assert.equal(
-    (await env2.router.complete(messages, [], { ...env2.options(), schema })).channel,
+    (await env.router.complete(messages, [], { ...env.options(), schema })).channel,
     'fallback',
   );
-  assert.deepEqual(other, [true, true]);
+  assert.deepEqual(seen, [true, true]);
+  // 两个渠道都不认：整轮如实失败，绝不摘掉 schema 去换一个只会说话的壳。
+  const env2 = setup(async () => {
+    throw new RequestError('模型渠道返回 HTTP 400', 'http', 400);
+  });
+  await assert.rejects(
+    env2.router.complete(messages, [], { ...env2.options(), schema }),
+    (error: unknown) => error instanceof AggregateError && /HTTP 400/.test(String(error.errors[0])),
+  );
 });
 
 test('主渠道能力或预算不匹配可走备用，不污染故障计数', async () => {
@@ -186,38 +173,7 @@ test('主渠道接近截止仍给备用保留一次请求时间', async () => {
   assert.deepEqual(deadlines, [5000, 6000]);
 });
 
-test('跨协议回放工具调用只携带目标协议需要的字段', () => {
-  const history: Message[] = [
-    ...messages,
-    {
-      role: 'assistant',
-      content: '',
-      calls: [{ id: 'tool-1', name: 'read', arguments: { path: 'a' } }],
-      provider: 'gemini',
-      native: [
-        {
-          functionCall: { name: 'read', args: { path: 'a' } },
-          thoughtSignature: 'private-signature',
-        },
-      ],
-    },
-    { role: 'tool', content: '{"result":"data"}', callId: 'tool-1', name: 'read' },
-  ];
-  const config = endpoint('test');
-  config.format = 'anthropic';
-  const anthropic = encode(config, history, []);
-  assert.ok(JSON.stringify(anthropic.body).includes('tool_use'));
-  assert.ok(!JSON.stringify(anthropic.body).includes('private-signature'));
-  config.format = 'gemini';
-  const gemini = encode(config, history, []);
-  assert.ok(JSON.stringify(gemini.body).includes('private-signature'));
-  config.format = 'openai';
-  const openai = encode(config, history, []);
-  assert.ok(!JSON.stringify(openai.body).includes('private-signature'));
-  assert.equal(openai.body.messages[2].tool_calls[0].function.arguments, '{"path":"a"}');
-});
-
-test('三种协议统一用量和工具结构，拒绝空内容', () => {
+test('两种协议统一用量和工具结构，拒绝空内容', () => {
   const config = endpoint('test');
   const openai = decode(config, {
     choices: [{ message: { content: '<think>hidden</think>hello' } }],
@@ -225,26 +181,8 @@ test('三种协议统一用量和工具结构，拒绝空内容', () => {
   });
   assert.equal(openai.message.content, 'hello');
   assert.deepEqual(openai.usage, { input: 12, output: 3, cached: 8 });
-  config.format = 'anthropic';
-  const anthropic = decode(config, {
-    content: [{ type: 'tool_use', id: 'a', name: 'read', input: {} }],
-    usage: {
-      input_tokens: 3,
-      cache_read_input_tokens: 8,
-      cache_creation_input_tokens: 2,
-      output_tokens: 1,
-    },
-  });
-  assert.equal(anthropic.usage.input, 13);
-  assert.equal(anthropic.message.calls?.[0]?.name, 'read');
-  config.format = 'gemini';
-  assert.equal(
-    decode(config, {
-      candidates: [{ content: { parts: [{ text: 'hidden', thought: true }, { text: 'hello' }] } }],
-    }).message.content,
-    'hello',
-  );
   assert.throws(() => decode(config, {}), RequestError);
+  assert.throws(() => decode(config, { choices: [{ message: { content: '' } }] }), RequestError);
 });
 
 test('Responses 协议：instructions 承接 system，工具与图片按 input 数组回放', () => {
@@ -279,7 +217,7 @@ test('Responses 协议：instructions 承接 system，工具与图片按 input �
     { type: 'input_text', text: '看图' },
     { type: 'input_image', image_url: 'data:image/png;base64,aGk=', detail: 'auto' },
   ]);
-  // 结构化输出只在 Responses 协议上带；不传就不出现 text 字段。
+  // 结构化输出按协议各走各的字段：Responses 是 text.format，chat 是 response_format。
   assert.ok(!('text' in request.body));
   const schema = { name: 'thought', schema: { type: 'object' } };
   const structured = encode(config, history, [], schema);
@@ -287,7 +225,11 @@ test('Responses 协议：instructions 承接 system，工具与图片按 input �
   assert.equal(structured.body.text.format.name, 'thought');
   assert.equal(structured.body.text.format.schema.type, 'object');
   config.format = 'openai';
-  assert.ok(!('response_format' in encode(config, history, [], schema).body));
+  const chat = encode(config, history, [], schema).body;
+  assert.equal(chat.response_format.type, 'json_schema');
+  assert.equal(chat.response_format.json_schema.name, 'thought');
+  assert.equal(chat.response_format.json_schema.strict, false);
+  assert.ok(!('response_format' in encode(config, history, []).body));
 });
 
 test('Responses 协议：output 数组解析文本、工具调用与用量', () => {

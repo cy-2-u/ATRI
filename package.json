@@ -16,8 +16,7 @@
     "format:check": "prettier --check .",
     "check": "npm run typecheck && npm run format:check && npm test && npm run build && node --import tsx scripts/simulate-month.ts",
     "backup": "node --env-file-if-exists=.env dist/backup.js",
-    "restore": "node --env-file-if-exists=.env dist/restore.js",
-    "migrate": "node --env-file-if-exists=.env dist/migrate.js"
+    "restore": "node --env-file-if-exists=.env dist/restore.js"
   },
   "dependencies": {
     "fastify": "^5.6.0",

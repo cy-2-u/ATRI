@@ -100,8 +100,7 @@ function endpoint(value: unknown, previous: Endpoint): Endpoint {
   for (const key of Object.keys(patch))
     if (!allowed.has(key)) throw new TypeError(`未知渠道配置项：${key}`);
   const merged = { ...previous, ...patch };
-  if (!['openai', 'responses', 'anthropic', 'gemini'].includes(String(merged.format)))
-    throw new TypeError('模型协议无效');
+  if (!['openai', 'responses'].includes(String(merged.format))) throw new TypeError('模型协议无效');
   // 地址留空保持旧值（与密钥同一语义）；首次连旧值都没有才报人话，
   // 不让用户对着裸 Invalid URL 猜。
   if (!String(merged.baseUrl).trim()) {

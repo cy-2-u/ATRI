@@ -36,14 +36,7 @@ docker compose up -d --build   # 自托管部署（compose 模板在仓库，密
 部署后：管理页 → 系统页填模型 → 连接页扫码 → 联系人页“允许使用”→ 人设页开启心跳。
 管理密码未设置时写在数据目录 `admin-secret.txt`。
 
-## 从旧版（v5.x）迁移
-
-```sh
-node dist/migrate.js <旧 atri.db> <新内核.db>
-```
-
-消息、记忆（六变量投影）、约定、念头、心情、日记、微信会话凭据、旧向量全部原样迁移；
-老库文件不动，验收后再切换。备份与恢复：`npm run backup` / `npm run restore`。
+备份与恢复：`npm run backup` / `npm run restore`。
 每日备份在管理页系统设置里配 WebDAV（坚果云/Alist/群晖均可）：凌晨 4 点自动备份
 数据库、自定义表情与她的作品（墙图、沙箱整棵）到 `atri-backup/<日期>/`，保留最近 30 份；
 `restore` 直接认 `.gz`，沙箱根跟着 `ATRI_SANDBOX_DIR` 走。

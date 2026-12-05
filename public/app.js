@@ -745,8 +745,6 @@ function createDropdown(id, options) {
 const FORMAT_OPTIONS = [
   { value: 'openai', label: 'OpenAI 兼容' },
   { value: 'responses', label: 'OpenAI Responses' },
-  { value: 'anthropic', label: 'Anthropic' },
-  { value: 'gemini', label: 'Gemini' },
 ];
 const primaryFormat = createDropdown('primary-format', FORMAT_OPTIONS);
 const fallbackFormat = createDropdown('fallback-format', FORMAT_OPTIONS);

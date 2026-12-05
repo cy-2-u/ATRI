@@ -6,7 +6,7 @@ import type { Endpoint } from '../src/model/types.js';
  *  完成“编码→请求→解码→工具契约”的整条链路。密钥只走环境变量。
  *
  *  ATRI_LIVE_URL / ATRI_LIVE_KEY / ATRI_LIVE_MODEL 必填；
- *  ATRI_LIVE_FORMAT=openai|anthropic|gemini（默认 openai）；
+ *  ATRI_LIVE_FORMAT=openai|responses（默认 openai）；
  *  ATRI_LIVE_FALLBACK_URL/KEY/MODEL 可选，同时验证备用。 */
 
 const required = (name: string): string => {

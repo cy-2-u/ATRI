@@ -1,4 +1,5 @@
-export type Format = 'openai' | 'responses' | 'anthropic' | 'gemini';
+/** 她说话的两种协议：OpenAI 兼容的 chat/completions 与 Responses。 */
+export type Format = 'openai' | 'responses';
 export type Channel = 'primary' | 'fallback';
 
 export interface Endpoint {
@@ -27,9 +28,6 @@ export interface Message {
   calls?: Call[];
   callId?: string;
   name?: string;
-  cache?: boolean;
-  provider?: Format;
-  native?: unknown;
 }
 
 export interface Tool {
@@ -48,9 +46,8 @@ export interface Completion {
 export interface RequestOptions {
   signal?: AbortSignal;
   deadlineAt: number;
-  sessionId?: string;
-  /** 结构化输出：把模型正文约束成这个 JSON Schema。只有支持它的协议会带上
-   *  （见 http.ts）；渠道不认时路由器当轮摘掉重试（见 router.ts）。 */
+  /** 结构化输出：把模型正文约束成这个 JSON Schema。渠道不认时如实报错
+   *  （见 http.ts）——不静默降级成只会说话的壳。 */
   schema?: { name: string; schema: Record<string, unknown> };
 }
 
@@ -64,9 +61,6 @@ export class RequestError extends Error {
     readonly kind: 'transport' | 'http' | 'protocol' | 'budget' | 'capability',
     readonly status?: number,
     readonly retryAfterMs?: number,
-    /** 渠道拒绝时的原始响应体（结构化输出探测自愈用）：400 + 错误体点名
-     *  schema/format 是"此渠道不认结构化输出"的证据。 */
-    readonly body?: string,
   ) {
     super(message);
     this.name = 'RequestError';

@@ -2,10 +2,7 @@ import { RequestError, requestEstimate, type Message, type Tool } from '../model
 
 // 只裁掉完整的旧轮次；最新输入、动态状态和工具调用链保持完整。
 export function fitContext(messages: Message[], tools: Tool[], budget: number): Message[] {
-  const result = messages.map((message) => ({
-    ...message,
-    cache: message.role === 'system' && message.cache,
-  }));
+  const result = messages.map((message) => ({ ...message }));
   const dynamic = result.length - 1;
   let latestUser = -1;
   for (let index = dynamic - 1; index > 0; index--)
@@ -23,6 +20,5 @@ export function fitContext(messages: Message[], tools: Tool[], budget: number): 
   }
   if (requestEstimate(result, tools) > budget)
     throw new RequestError('最新输入与必要状态已超过输入预算', 'budget');
-  if (result.length > 2) result[result.length - 2]!.cache = true;
   return result;
 }

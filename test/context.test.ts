@@ -5,7 +5,7 @@ import { requestEstimate, RequestError, type Message } from '../src/model/types.
 
 test('预算裁剪保留稳定人格、最新输入和动态状态，按完整旧轮次移除', () => {
   const messages: Message[] = [
-    { role: 'system', content: 'person', cache: true },
+    { role: 'system', content: 'person' },
     { role: 'user', content: 'old '.repeat(1000) },
     { role: 'assistant', content: 'old reply' },
     { role: 'user', content: 'latest question' },
@@ -19,7 +19,6 @@ test('预算裁剪保留稳定人格、最新输入和动态状态，按完整�
     messages.slice(3).map((message) => message.content),
   );
   assert.ok(requestEstimate(fitted, []) <= 500);
-  assert.equal(fitted.at(-2)!.cache, true);
   assert.equal(messages.length, 6);
 });
 

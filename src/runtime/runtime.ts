@@ -406,7 +406,6 @@ export class Runtime {
     const options: RequestOptions = {
       signal,
       deadlineAt: Date.now() + numeric(this.options.timeoutMs),
-      sessionId: turn.peer,
     };
     // 开口的闸：不能开口的拍，模型给了话也不入队（存成念头，见下）。
     const gate = this.options.reach?.(turn);

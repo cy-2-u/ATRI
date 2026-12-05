@@ -119,61 +119,22 @@ test('结构错误仅修复一次，不能无限请求', async () => {
   }
 });
 
-test('纯文本就是她说的话：一行一条气泡，不为格式多跑一轮', async () => {
-  // 渠道不支持结构化输出时，模型多半直接说人话。此前这被判成「结构不合法」
-  // 丢掉，再花一轮修复——修复指令只让改结构，念头心情跟着一起没了。
+test('纯文本不是合法输出：修复一次，修不好就失败，不静默降级成只会说话的壳', async () => {
+  // 渠道不认结构化输出时模型会直接说人话。以前把它当她的话发出去——看着
+  // 能聊，其实 action/心事/在做的事全丢，夜里连日记都写不出来。
   const journal = new Journal(':memory:');
   let calls = 0;
   const model: Model = {
     async complete() {
       calls++;
-      return output('那你呢，晚上吃上饭了没\n[表情：困]早点睡');
-    },
-  };
-  try {
-    const mind = new Mind(
-      model,
-      journal,
-      [],
-      '',
-      () => 24_000,
-      {},
-      (query) => (query === '困' ? 'sleepy' : undefined),
-    );
-    const thought = await mind.think(
-      journal.begin('peer', 'chat'),
-      'person',
-      [],
-      {},
-      { deadlineAt: Date.now() + 1000 },
-    );
-    assert.equal(calls, 1);
-    assert.equal(thought.action, 'speak');
-    assert.deepEqual(thought.parts, [
-      { type: 'text', text: '那你呢，晚上吃上饭了没' },
-      { type: 'sticker', slug: 'sleepy' },
-      { type: 'text', text: '早点睡' },
-    ]);
-  } finally {
-    journal.close();
-  }
-});
-
-test('夜里的纯文本是跑题：照旧走修复，修不好就失败', async () => {
-  // 日记与整理不说话，那里的纯文本不是「她想说的话」。
-  const journal = new Journal(':memory:');
-  let calls = 0;
-  const model: Model = {
-    async complete() {
-      calls++;
-      return output('今天过得挺好');
+      return output('那你呢，晚上吃上饭了没');
     },
   };
   try {
     const mind = new Mind(model, journal);
     await assert.rejects(
       mind.think(
-        journal.begin('peer', 'diary'),
+        journal.begin('peer', 'chat'),
         'person',
         [],
         {},
