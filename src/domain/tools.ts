@@ -1,7 +1,6 @@
 import type { Journal } from '../storage/journal.js';
 import { chatLine } from './people.js';
 import { Recollection, type PeerBelief } from './memory.js';
-import { instant } from './rhythm.js';
 import type { ToolHandler } from './mind.js';
 import type { Sandbox } from '../sandbox.js';
 import type { WebTools } from '../web.js';
@@ -24,15 +23,7 @@ function ids(value: unknown): string[] {
   return [...new Set(value as string[])];
 }
 
-/** 约定的到期时刻：Unix 毫秒直通；墙钟 ISO 时间（含裸本地时间）按她的
- *  时区锚定成毫秒——墙钟归模型，时区换算归代码，模型不猜 UTC 偏移。 */
-function dueAt(value: unknown, timeZone: string): number {
-  const at = instant(value, timeZone);
-  if (at < 0) throw new TypeError('dueAt 不能早于 1970 年');
-  return at;
-}
-
-/** 聊天/心跳工具集（记忆与约定）+ 手（沙箱）+ 眼（联网）+ 画笔 + 日记。
+/** 聊天/心跳工具集（记忆）+ 手（沙箱）+ 眼（联网）+ 画笔 + 日记。
  *  全部工具注册进同一个 Mind，按 turn.kind 的工具集决定本轮谁可用。
  *  timezone 现读：管理面改时区即时生效，不需要重启进程。 */
 export function lifeTools(
@@ -207,67 +198,6 @@ export function lifeTools(
           supersedes: args.supersedes === undefined ? [] : ids(args.supersedes),
         });
         return { id: memory.id, status: memory.status };
-      },
-      mutates: true,
-    },
-    {
-      definition: {
-        name: 'keep_commitment',
-        description:
-          '记下有来源的提醒、承诺或挂念。dueAt 为未来的时刻：带时区的 ISO 时间（如 2026-07-01T20:00:00+08:00）或 Unix 毫秒，无日期挂念用 0；不凭空承诺已完成。',
-        parameters: {
-          type: 'object',
-          properties: {
-            content: { type: 'string' },
-            kind: { type: 'string', enum: ['reminder', 'concern', 'promise'] },
-            sources: { type: 'array', items: { type: 'string' } },
-            dueAt: { description: '未来的时刻：带时区的 ISO 时间或 Unix 毫秒，0 表示无时间' },
-            recurring: { type: 'string', enum: ['none', 'day', 'week', 'month', 'year'] },
-          },
-          required: ['content', 'kind', 'sources', 'dueAt'],
-          additionalProperties: false,
-        },
-      },
-      async execute(args, _options, turn) {
-        if (args.kind !== 'reminder' && args.kind !== 'concern' && args.kind !== 'promise')
-          throw new TypeError('约定类型无效');
-        const due = args.dueAt === 0 ? 0 : dueAt(args.dueAt, herZone());
-        if (
-          args.recurring !== undefined &&
-          !['none', 'day', 'week', 'month', 'year'].includes(String(args.recurring))
-        )
-          throw new TypeError('重复周期无效');
-        const item = journal.keepCommitment(turn.peer, {
-          content: text(args.content, 'content'),
-          kind: args.kind,
-          sources: ids(args.sources),
-          dueAt: due,
-          recurring: (args.recurring as 'none' | 'day' | 'week' | 'month' | 'year') ?? 'none',
-        });
-        return { id: item.id, dueAt: item.dueAt, state: item.state };
-      },
-      mutates: true,
-    },
-    {
-      definition: {
-        name: 'resolve_commitment',
-        description: '根据新证据了结约定或挂念；周年安排自动续到未来。单纯生成草稿不表示已履约。',
-        parameters: {
-          type: 'object',
-          properties: {
-            id: { type: 'string' },
-            sources: { type: 'array', items: { type: 'string' } },
-          },
-          // sources 留在形状里（模型习惯带上），但不再必填：履约依据的
-          // 门槛已按用户裁决摘除，读都不读的字段没理由卡住调用。
-          required: ['id'],
-          additionalProperties: false,
-        },
-      },
-      async execute(args, _options, turn) {
-        // 校验松绑（用户裁决 2026-11-26）：履约依据门槛摘除——她乐意了结就让她
-        // 了结，引用失效来源照单全收；resolveCommitment 落空返回 false 不炸轮。
-        return { resolved: journal.resolveCommitment(turn.peer, text(args.id, 'id')) };
       },
       mutates: true,
     },
@@ -949,8 +879,6 @@ export const TOOL_SETS = {
     'search_memory',
     'read_history',
     'remember',
-    'keep_commitment',
-    'resolve_commitment',
     'read_wall',
     'react',
     ...HAND_AND_EYE,
@@ -961,8 +889,6 @@ export const TOOL_SETS = {
     'search_memory',
     'read_history',
     'remember',
-    'keep_commitment',
-    'resolve_commitment',
     'read_wall',
     'react',
     ...HAND_AND_EYE,

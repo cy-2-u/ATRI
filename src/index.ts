@@ -54,8 +54,8 @@ const readPrompt = (name: string, fallback: string): string => {
   }
 };
 
-// 旧库升级（幂等）：念头表、效果快照、提醒排期、三轴心情在启动时一次清走
-// ——她的记忆、对话、约定一行不动。
+// 旧库升级（幂等）：念头表、约定表、效果快照、提醒排期、三轴心情在启动时一次
+// 清走——她的记忆、对话一行不动。
 const journal = new Journal(join(dataDir, 'atri.db'), Date.now);
 journal.upgrade();
 const wall = new Wall(journal.db, dataDir);
@@ -369,13 +369,13 @@ const bridge = new WechatBridge(journal, onError, {
 });
 
 /** 睡着的她没有心跳：排进睡眠窗的时刻一律推到她醒来（与入站消息同一套
- *  折窗数学）。settings 就绪后才定义，心跳排期与到点的约定都走它。 */
+ *  折窗数学）。settings 就绪后才定义，心跳排期与到点的心事都走它。 */
 const fold = (at: number): number => {
   const c = config();
   return nextWakeAfter(at, c.timezone, c.sleepStart, c.sleepEnd, tonightArousal());
 };
 
-/** 到点的约定把她叫去的时刻：最近一个还没问过的约定（没有就 undefined）。 */
+/** 到点的心事把她叫去的时刻：最近一个还没提的有日子的心事（没有就 undefined）。 */
 const dueBeat = (peer: string): number | undefined => {
   const due = journal.nextDue(peer);
   return due === undefined ? undefined : fold(due);
@@ -398,7 +398,7 @@ const nextBeat = (peer: string): number | undefined => {
         wokeAtToday(now, c.timezone, c.sleepStart, c.sleepEnd, tonightArousal()),
       ),
   );
-  // 到点的约定不是单独的拍：它把最近的一拍提前到这里。
+  // 到点的心事不是单独的拍：它把最近的一拍提前到这里。
   const due = dueBeat(peer);
   return due === undefined ? natural : Math.min(natural, due);
 };
@@ -477,7 +477,7 @@ function ensureRecurringJobs(): void {
       const due = nextBeat(peer);
       if (due !== undefined) runtime.schedule(peer, due);
     }
-    // 到点的约定把排着的那一拍拉过来：每一轮的收尾已经对过表，这里是
+    // 到点的心事把排着的那一拍拉过来：每一轮的收尾已经对过表，这里是
     // 兜底（部署换库清掉旧排期后的缺口在这里补上）。
     const due = c.heartbeat ? dueBeat(peer) : undefined;
     if (due !== undefined) journal.pullEarlier(peer, 'beat', due);

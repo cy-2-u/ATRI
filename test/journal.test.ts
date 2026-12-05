@@ -165,7 +165,7 @@ test('设置只编码一次，重启后保持对象类型', () => {
   }
 });
 
-test('心事：最近一周的 muse 浮回来（最多四条），了结的不再浮，坏行跳过', () => {
+test('心事：有日子的在前、没日子的只留最近四条，了结的不再浮，坏行跳过', () => {
   const env = fixture();
   try {
     const muse = (content: unknown, extra: Record<string, unknown> = {}) =>
@@ -186,16 +186,16 @@ test('心事：最近一周的 muse 浮回来（最多四条），了结的不�
     assert.deepEqual(
       env.journal.worries('peer').map((item) => [item.id, item.content]),
       [
+        [first, '想问他周末有没有空'],
         [unsaid, '想说声谢谢'],
         [third, '惦记他的胃'],
         [env.journal.events('peer').at(-2)!.id, '第四件'],
         [fifth, '第五件'],
       ],
-      '最早的让位：只留最近四条',
+      '有日子的排在前面；没日子的最早的让位，只留最近四条',
     );
-    assert.equal(env.journal.worries('peer').length, 4);
-    assert.equal(first !== undefined, true);
-    // 了结只认最近一周里真实存在的 muse；说出口的、放下的都不再浮回来。
+    assert.equal(env.journal.worries('peer')[0]!.dueAt, 5000);
+    // 了结只认还没淡忘的真实心事；说出口的、放下的都不再浮回来。
     env.journal.settle('peer', [unsaid, '不存在']);
     assert.deepEqual(
       env.journal
@@ -205,8 +205,9 @@ test('心事：最近一周的 muse 浮回来（最多四条），了结的不�
       false,
     );
     assert.deepEqual(env.journal.setting<string[]>('settled:peer', []), [unsaid]);
-    assert.equal(env.journal.worries('peer')[0]!.unsaid, undefined);
-    // 一周后整体过期；再了结新心事时，旧的了结记录跟着清掉。
+    assert.equal(env.journal.worries('peer')[1]!.unsaid, undefined);
+    // 一周后整体过期（有日子的按日子算：日子过了七天也就淡了）；再了结新心事
+    // 时，旧的了结记录跟着清掉——名单不无限长。
     env.advance(8 * 86_400_000);
     assert.deepEqual(env.journal.worries('peer'), []);
     const fresh = muse('新的心事');
@@ -367,7 +368,7 @@ test('自他上次说话以来的账：气泡数与单方面开口的轮数分�
   }
 });
 
-test('旧库升级：念头转心事、提醒排期与三轴心情清走，记忆对话一行不动', () => {
+test('旧库升级：念头与约定转心事、提醒排期与三轴心情清走，记忆对话一行不动', () => {
   const env = fixture();
   try {
     env.journal.receive('peer', '1', 'hello');
@@ -389,6 +390,54 @@ test('旧库升级：念头转心事、提醒排期与三轴心情清走，记�
     );
     insert.run('peer', 't2', JSON.stringify({ topic: '说过了', meaning: 'x', state: 'expressed' }));
     insert.run('ghost', 't3', JSON.stringify({ topic: '没人认领', meaning: 'y', state: 'idle' }));
+    // 旧「约定」表：还挂着的搬成心事（有日子的带日子与周期），了结的不搬。
+    env.journal.db.exec(`CREATE TABLE kernel_commitments (
+      id TEXT PRIMARY KEY, peer TEXT NOT NULL, value TEXT NOT NULL)`);
+    const put = env.journal.db.prepare(
+      'INSERT INTO kernel_commitments(id,peer,value) VALUES(?,?,?)',
+    );
+    put.run(
+      'c1',
+      'peer',
+      JSON.stringify({
+        content: '每天监督他背单词',
+        kind: 'reminder',
+        sources: [],
+        dueAt: 5000,
+        recurring: 'day',
+        state: 'open',
+        askedAt: 0,
+        createdAt: 1000,
+      }),
+    );
+    put.run(
+      'c2',
+      'peer',
+      JSON.stringify({
+        content: '惦记他的胃',
+        kind: 'concern',
+        sources: [],
+        dueAt: 0,
+        recurring: 'none',
+        state: 'open',
+        askedAt: 0,
+        createdAt: 1000,
+      }),
+    );
+    put.run(
+      'c3',
+      'peer',
+      JSON.stringify({
+        content: '蛋糕买过了',
+        kind: 'promise',
+        sources: [],
+        dueAt: 0,
+        recurring: 'none',
+        state: 'resolved',
+        askedAt: 0,
+        createdAt: 1000,
+      }),
+    );
     env.journal.upgrade();
     // 幂等：再跑一遍不炸不变。
     env.journal.upgrade();
@@ -398,19 +447,26 @@ test('旧库升级：念头转心事、提醒排期与三轴心情清走，记�
       }[]
     ).map((row) => row.name);
     assert.equal(tables.includes('kernel_thoughts'), false);
+    assert.equal(tables.includes('kernel_commitments'), false);
     assert.equal(tables.includes('kernel_effects'), false);
     assert.deepEqual(
       env.journal.events('peer').map((event) => event.kind),
-      ['received', 'muse'],
+      ['received', 'muse', 'muse', 'muse'],
     );
     assert.deepEqual(JSON.parse(env.journal.events('peer')[1]!.content), {
       content: '他的感冒：不知道好没好',
       dueAt: 8000,
     });
+    // 有日子的排前面、按日子先后；周期的带着周期；了结的约定没搬过来。
     assert.deepEqual(
-      env.journal.worries('peer').map((item) => item.content),
-      ['他的感冒：不知道好没好'],
+      env.journal.worries('peer').map((item) => [item.content, item.dueAt, item.recurring]),
+      [
+        ['每天监督他背单词', 5000, 'day'],
+        ['他的感冒：不知道好没好', 8000, undefined],
+        ['惦记他的胃', undefined, undefined],
+      ],
     );
+    assert.equal(env.journal.nextDue('peer'), 5000, '搬过来的日子照常把拍拉过去');
     assert.equal(env.journal.setting('mood:peer', undefined), undefined);
     assert.equal(env.journal.setting('plan:peer', undefined), undefined);
     // 提醒的排期没了（入站带来的回话排期与心跳照旧）。

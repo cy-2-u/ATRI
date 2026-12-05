@@ -2,6 +2,8 @@
 
 const $ = (id) => document.getElementById(id);
 const enc = encodeURIComponent;
+/** 周期心事的说法（与材料里一致）。 */
+const RECURRING = { day: '每天', week: '每周', month: '每月', year: '每年' };
 
 let authenticated = false,
   currentTab = 'chat',
@@ -497,28 +499,26 @@ async function refreshJournal() {
     }
     if (journalSub === 'thoughts') {
       // 心事 = 没说出口的话、惦记的事（说出来了或放下了的不再浮回来）。
+      // 有日子的到点提醒她，周期性的说出口了自动滚到下一期。
       const worries = await api('/api/worries');
       return worries
         .map((w) => ({
           id: w.id,
           at: w.at,
           title: w.unsaid ? '想说没说出口的话' : '心事',
-          body: w.content + (w.dueAt ? ` · 到点 ${timeText(w.dueAt)}` : ''),
-          badge: w.unsaid ? '等他开口' : '',
+          body:
+            w.content +
+            (w.dueAt ? ` · ${w.recurring ? RECURRING[w.recurring] : ''} ${timeText(w.dueAt)}` : ''),
+          badge: w.unsaid
+            ? '等他开口'
+            : w.dueAt && w.dueAt <= Date.now()
+              ? w.recurring
+                ? '这一期到点了'
+                : '已到时间'
+              : '',
         }))
         .sort((a, b) => b.at - a.at);
     }
-    const commitments = await api('/api/commitments');
-    return commitments
-      .map((c) => ({
-        id: c.id,
-        at: c.createdAt,
-        title: `${c.kind === 'reminder' ? '约定' : c.kind === 'promise' ? '她答应的事' : '挂念'}${c.state !== 'open' ? '（已了结）' : ''}`,
-        body:
-          c.content + (c.dueAt ? ` · ${timeText(c.dueAt)}${c.askedAt ? ' · 问过一次' : ''}` : ''),
-        badge: c.state === 'open' && c.dueAt && c.dueAt <= Date.now() ? '已到时间' : '',
-      }))
-      .sort((a, b) => b.at - a.at);
   };
   const items = await load();
   const sig2 = journalSub + ':' + JSON.stringify(items.map((i) => [i.id, i.body]));
@@ -533,7 +533,6 @@ async function refreshJournal() {
         diary: '夜深时她会自己写日记。',
         memories: '还没有记下的东西。',
         thoughts: '她此刻没有挂着的心事。',
-        commitments: '没有挂着的约定。',
       }[journalSub],
     );
   for (const item of items) {
@@ -1262,7 +1261,7 @@ async function refreshDrawers() {
       el(
         'p',
         contact.approved
-          ? '她只属于这一个人——对话、记忆与约定，都只与你进行。'
+          ? '她只属于这一个人——对话、记忆与心事，都只与你进行。'
           : '有人来找她说话。批准后，她的世界就只有这一个人。',
         'contact-note',
       ),

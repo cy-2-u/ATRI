@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Journal } from '../src/storage/journal.js';
 import { lifeTools, TOOL_SETS } from '../src/domain/tools.js';
+import { instant } from '../src/domain/rhythm.js';
 import { Sandbox } from '../src/sandbox.js';
 import { Wall } from '../src/wall.js';
 import type { WebTools } from '../src/web.js';
@@ -212,104 +213,6 @@ test('read_wall 必须在 chat/beat 白名单里：提示牌的引导才不落�
   }
 });
 
-test('到期时间锚定她的时区：裸本地时间、带偏移 ISO、Unix 毫秒三路全通', async () => {
-  const journal = new Journal(':memory:');
-  try {
-    journal.receive('peer', 'one', '明天提醒我浇水');
-    const turn = journal.begin('peer', 'chat');
-    const source = journal.events('peer')[0]!.id;
-    const tools = new Map(
-      lifeTools(journal, { timezone: () => 'Asia/Shanghai' }).map((t) => [t.definition.name, t]),
-    );
-    // 裸本地时间：GLM 吐无偏移墙钟不再整轮打回——上海 20:00 = UTC 12:00。
-    const bare = (await tools
-      .get('keep_commitment')!
-      .execute(
-        { content: '浇水', kind: 'reminder', sources: source, dueAt: '2026-07-01T20:00:00' },
-        options(),
-        turn,
-      )) as { dueAt: number };
-    assert.equal(bare.dueAt, Date.parse('2026-07-01T12:00:00Z'));
-    // 带偏移 ISO 直通；数字毫秒直通；单字符串 sources 自动包数组。
-    const iso = (await tools
-      .get('keep_commitment')!
-      .execute(
-        { content: '开会', kind: 'reminder', sources: source, dueAt: '2026-07-02T09:00:00+08:00' },
-        options(),
-        turn,
-      )) as { dueAt: number };
-    assert.equal(iso.dueAt, Date.parse('2026-07-02T01:00:00Z'));
-    const ms = (await tools
-      .get('keep_commitment')!
-      .execute(
-        { content: '跑步', kind: 'concern', sources: [source], dueAt: 1751467200000 },
-        options(),
-        turn,
-      )) as { dueAt: number };
-    assert.equal(ms.dueAt, 1751467200000);
-    // dueAt=0：无日期挂念。
-    const none = (await tools
-      .get('keep_commitment')!
-      .execute(
-        { content: '想他', kind: 'concern', sources: source, dueAt: 0 },
-        options(),
-        turn,
-      )) as {
-      dueAt: number;
-    };
-    assert.equal(none.dueAt, 0);
-  } finally {
-    journal.close();
-  }
-});
-
-test('坏时间与坏来源报错带字段名：修复轮知道改哪', async () => {
-  const journal = new Journal(':memory:');
-  try {
-    journal.receive('peer', 'one', '提醒我买菜');
-    const turn = journal.begin('peer', 'chat');
-    const source = journal.events('peer')[0]!.id;
-    const tools = new Map(
-      lifeTools(journal, { timezone: () => 'Asia/Shanghai' }).map((t) => [t.definition.name, t]),
-    );
-    // 2 月 30 日：日历上不存在的日期明确打回。
-    await assert.rejects(
-      tools
-        .get('keep_commitment')!
-        .execute(
-          { content: '买菜', kind: 'reminder', sources: source, dueAt: '2026-02-30T10:00:00' },
-          options(),
-          turn,
-        ),
-      /日期不存在/,
-    );
-    // 乱文本带字段定位。
-    await assert.rejects(
-      tools
-        .get('keep_commitment')!
-        .execute(
-          { content: '买菜', kind: 'reminder', sources: source, dueAt: '下周三' },
-          options(),
-          turn,
-        ),
-      /dueAt|时间/,
-    );
-    // sources 混对象：报错点名 sources 字段。
-    await assert.rejects(
-      tools
-        .get('keep_commitment')!
-        .execute(
-          { content: '买菜', kind: 'reminder', sources: [{ id: source }], dueAt: 1751467200000 },
-          options(),
-          turn,
-        ),
-      /sources/,
-    );
-  } finally {
-    journal.close();
-  }
-});
-
 test('send_sms：未配置报错、超长打回、深夜不发、成功后 4h 限频（失败尝试也计数）', async () => {
   // 假钟：上海 15:00，白天。短信会响铃，深夜判定读她的时区。
   let now = Date.parse('2026-12-05T15:00:00+08:00');
@@ -382,16 +285,54 @@ test('send_sms：未配置报错、超长打回、深夜不发、成功后 4h �
   }
 });
 
-test('心事与打算不再是工具：心事走输出字段，打算整个退场', () => {
+test('惦记一件事只有一种写法：心事走输出字段，约定与打算的工具整个退场', () => {
   const journal = new Journal(':memory:');
   try {
     const names = lifeTools(journal, {}).map((tool) => tool.definition.name);
-    assert.equal(names.includes('consider'), false);
-    assert.equal(names.includes('set_plan'), false);
+    // 念头、打算、约定都曾是工具：模型得在三种"记一件事"里挑，周期约定还
+    // 要靠 resolve_commitment 才续期——线上五天 0 永调用，约定问过一次就卡死。
+    for (const gone of ['consider', 'set_plan', 'keep_commitment', 'resolve_commitment'])
+      assert.equal(names.includes(gone), false, `${gone} 应已退场`);
     // 短信只在独处的拍：聊天中他人就在眼前，没有"发短信"这回事。
     assert.ok((TOOL_SETS.beat as readonly string[]).includes('send_sms'));
     assert.equal((TOOL_SETS.chat as readonly string[]).includes('send_sms'), false);
     assert.deepEqual(Object.keys(TOOL_SETS), ['chat', 'beat', 'diary', 'tidy']);
+  } finally {
+    journal.close();
+  }
+});
+
+test('到期时间锚定她的时区：裸本地时间、带偏移 ISO、Unix 毫秒三路全通；坏时间报得出名字', () => {
+  const zone = 'Asia/Shanghai';
+  // 裸本地时间：GLM 吐无偏移墙钟不再整轮打回——上海 20:00 = UTC 12:00。
+  assert.equal(instant('2026-07-01T20:00:00', zone), Date.parse('2026-07-01T12:00:00Z'));
+  // 带偏移 ISO 直通；数字毫秒直通。
+  assert.equal(instant('2026-07-02T09:00:00+08:00'), Date.parse('2026-07-02T01:00:00Z'));
+  assert.equal(instant(1751467200000), 1751467200000);
+  // 没给时区又不带偏移：无法锚定，明确拒绝（运行时把它当"没有时刻"丢弃）。
+  assert.throws(() => instant('2026-07-01T20:00:00'), /时区/);
+  // 2 月 30 日：日历上不存在的日期明确打回；乱文本带"时间"定位。
+  assert.throws(() => instant('2026-02-30T10:00:00', zone), /日期不存在/);
+  assert.throws(() => instant('下周三', zone), /时间/);
+});
+
+test('来源混了对象：报错点名 sources 字段，修复轮知道改哪', async () => {
+  const journal = new Journal(':memory:');
+  try {
+    journal.receive('peer', 'one', '提醒我买菜');
+    const turn = journal.begin('peer', 'chat');
+    const remember = new Map(lifeTools(journal, {}).map((t) => [t.definition.name, t])).get(
+      'remember',
+    )!;
+    await assert.rejects(
+      () =>
+        remember.execute(
+          { content: '买菜', gist: '买菜', kind: 'stated', sources: [{ id: 'x' }] },
+          options(),
+          turn,
+        ),
+      /sources/,
+    );
   } finally {
     journal.close();
   }

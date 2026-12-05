@@ -77,7 +77,7 @@ async function advanceTo(at: number): Promise<void> {
 
 // ---------- 世界 ----------
 // 睡眠窗折叠：与生产同一套数学（折所有排期）——模拟不折的话，心跳与
-// 到点的约定行为与生产不同源（审查 G3）。
+// 到点的心事行为与生产不同源（审查 G3）。
 const fold = (at: number): number => {
   const day = sleepDayKeyOf(at, 'Asia/Shanghai', 60, 420);
   const midnightGuess = Date.parse(`${day}T00:00:00Z`);
@@ -129,32 +129,23 @@ const chatLines = [
 let modelCalls = 0;
 const diaryDone = new Set<string>();
 let diaryFollowUp = false;
-/** 到点的约定被问出口的时刻（第 3 天夜里立下的那个）。 */
+/** 到点的心事被说出口的时刻（第 3 天夜里立下的那个）。 */
 let askedAt: number | undefined;
 const said: { at: number; text: string }[] = [];
+type BeatMaterial = {
+  day?: unknown[];
+  pairs?: unknown[];
+  worries?: { id: string; due?: string }[];
+};
 const model: Model = {
   async complete(messages: Message[]) {
     modelCalls++;
     const last = messages.at(-1)?.content ?? '{}';
     const { mode, material: current } = (() => {
       try {
-        return JSON.parse(last) as {
-          mode?: string;
-          material?: {
-            day?: unknown[];
-            pairs?: unknown[];
-            commitments?: { id: string; due: string; asked: boolean }[];
-          };
-        };
+        return JSON.parse(last) as { mode?: string; material?: BeatMaterial };
       } catch {
-        return {} as {
-          mode?: string;
-          material?: {
-            day?: unknown[];
-            pairs?: unknown[];
-            commitments?: { id: string; due: string; asked: boolean }[];
-          };
-        };
+        return {} as { mode?: string; material?: BeatMaterial };
       }
     })();
     const text = (raw: string, extra = '') => ({
@@ -211,11 +202,11 @@ const model: Model = {
         usage: { input: 100, output: 5, cached: 0 },
       };
     if (mode === 'chat') return text(chatLines[modelCalls % chatLines.length]);
-    // 到点的约定：资料里出现「已到」且没问过的，这一拍问出口。
-    const due = current?.commitments?.find((item) => item.due.includes('已到') && !item.asked);
+    // 到点的心事：资料里出现「已到」的，这一拍问出口（写进 settled）。
+    const due = current?.worries?.find((item) => item.due?.includes('已到'));
     if (mode === 'beat' && due && askedAt === undefined) {
       askedAt = now;
-      return text('该交作业了', `,"asked":["${due.id}"]`);
+      return text('该交作业了', `,"settled":["${due.id}"]`);
     }
     // 心跳：四分之一的拍开口，其余安静（读空气的机制留白）。
     if (modelCalls % 7 === 0)
@@ -250,7 +241,7 @@ const runtime = new Runtime(
       return Promise.resolve('sent');
     },
     // 与生产完全同源的下一拍数学：人格节拍（她的黏人度属性）+ 当晚唤醒
-    // 度推迟入睡 + 睡眠窗推送；到点的约定把最近的一拍提前。
+    // 度推迟入睡 + 睡眠窗推送；到点的心事把最近的一拍提前。
     nextBeat: () => {
       const self = journal.self();
       const day = sleepDayKeyOf(now, 'Asia/Shanghai', 60, 420);
@@ -348,15 +339,12 @@ for (let day = 0; day < 30; day++) {
   }
   await advanceTo(dayStart + 14 * 3600000);
   await fireDue();
-  // 第 3 天（11-04）晚上他托她明早九点提醒：到点的约定不是单独的拍，它把
+  // 第 3 天（11-04）晚上他托她明早九点提醒：到点的心事不是单独的拍，它把
   // 最近的一拍拉到九点（±10 分钟）。
   if (day === 3)
-    journal.keepCommitment(PEER, {
-      kind: 'reminder',
+    journal.worry(PEER, null, {
       content: '提醒他交作业',
       dueAt: Date.parse('2026-11-05T09:00:00+08:00'),
-      recurring: 'none',
-      sources: [journal.conversation(PEER, 1)[0]!.id],
     });
 }
 await advanceTo(Date.parse('2026-12-01T08:00:00+08:00'));
@@ -434,7 +422,7 @@ const checks: [string, boolean][] = [
   ['有心事存着', muses.length >= 3],
   ['失败任务为零', failures.length === 0],
   [
-    '到点的约定把下一拍拉到点上',
+    '到点的心事把下一拍拉到点上',
     askedAt !== undefined &&
       Math.abs(askedAt - Date.parse('2026-11-05T09:00:00+08:00')) <= 10 * 60_000,
   ],

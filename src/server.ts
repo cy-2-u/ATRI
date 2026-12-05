@@ -456,10 +456,6 @@ ${
     const peer = (request.query as { peer?: string } | undefined)?.peer || firstPeer();
     return options.journal.worries(peer);
   });
-  app.get('/api/commitments', async (request) => {
-    const peer = (request.query as { peer?: string } | undefined)?.peer || firstPeer();
-    return options.journal.commitments(peer);
-  });
   app.get('/api/deliveries', async (request) => {
     const peer = (request.query as { peer?: string } | undefined)?.peer || firstPeer();
     return options.journal.unresolved(peer);

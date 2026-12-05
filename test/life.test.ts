@@ -64,19 +64,30 @@ test('材料：记忆的情绪残留随召回显形成 feeling', async () => {
   }
 });
 
-test('思考输出解析：情绪/在做/在追/心事与约定的处置，坏情绪丢字段不打回', () => {
+test('思考输出解析：情绪/在做/在追/心事与了结的处置，坏情绪丢字段不打回', () => {
   const thought = parseThought(
-    '{"action":"speak","parts":[{"type":"text","text":"hi"},{"type":"sticker","slug":"a_1"},{"type":"image","path":"out/a.png"}],"feel":{"kind":"pout","intensity":1.7,"because":"他放我鸽子"},"activity":"画画","pursuit":"","settled":["w1","w1",7],"asked":["c1"],"calm":true,"dueAt":"2026-12-05T21:00:00+08:00","thought":"等他来解释"}',
+    '{"action":"speak","parts":[{"type":"text","text":"hi"},{"type":"sticker","slug":"a_1"},{"type":"image","path":"out/a.png"}],"feel":{"kind":"pout","intensity":1.7,"because":"他放我鸽子"},"activity":"画画","pursuit":"","settled":["w1","w1",7],"calm":true,"dueAt":"2026-12-05T21:00:00+08:00","recurring":"week","thought":"周五提醒他交作业"}',
   );
   assert.equal(thought.parts.length, 3);
   assert.deepEqual(thought.feel, { kind: 'pout', intensity: 1, because: '他放我鸽子' });
   assert.equal(thought.activity, '画画');
   assert.equal(thought.pursuit, '');
   assert.deepEqual(thought.settled, ['w1']);
-  assert.deepEqual(thought.asked, ['c1']);
   assert.equal(thought.calm, true);
   assert.equal(thought.dueAt, '2026-12-05T21:00:00+08:00');
-  assert.equal(thought.thought, '等他来解释');
+  assert.equal(thought.recurring, 'week');
+  assert.equal(thought.thought, '周五提醒他交作业');
+  // 周期只跟日子走：没有日子的周期、认不出的周期都不是周期。
+  assert.equal(
+    parseThought('{"action":"muse","parts":[],"thought":"x","recurring":"day"}').recurring,
+    undefined,
+  );
+  assert.equal(
+    parseThought(
+      '{"action":"muse","parts":[],"thought":"x","dueAt":"2026-12-05T21:00:00+08:00","recurring":"fortnight"}',
+    ).recurring,
+    undefined,
+  );
   // 目录外的情绪不是情绪：丢掉这个字段，话照说。
   const bad = parseThought(
     '{"action":"speak","parts":[{"type":"text","text":"hi"}],"feel":{"kind":"rage","intensity":0.5},"calm":"yes"}',
@@ -998,49 +1009,50 @@ test('材料：被他的消息叫醒是事实——离醒来不到半小时的�
   assert.equal(await wokeByAfter(wake - 3 * 60 * 60_000, '睡不着'), undefined);
 });
 
-test('约定在材料里带着到点的事实：没到写还剩多久，到了写「已到」，问过的标出来', async () => {
+test('心事在材料里带着到点的事实：没到写还剩多久，到了写「已到」；周期的说出口即续期', async () => {
   let at = Date.parse('2026-12-05T14:00:00+08:00');
+  const start = at;
   const journal = new Journal(':memory:', () => at);
   try {
     journal.receive('peer', 'k1', '九点提醒我交作业');
-    const source = journal.events('peer')[0]!.id;
-    const soon = journal.keepCommitment('peer', {
-      content: '交作业',
-      kind: 'reminder',
-      sources: [source],
-      dueAt: at + 20 * 60_000,
-      recurring: 'none',
-    });
-    journal.keepCommitment('peer', {
-      content: '周日看电影',
-      kind: 'promise',
-      sources: [source],
+    const soon = journal.worry('peer', null, { content: '交作业', dueAt: at + 20 * 60_000 });
+    const weekly = journal.worry('peer', null, {
+      content: '周会前提醒他带本子',
       dueAt: at + 3 * 86_400_000,
-      recurring: 'none',
+      recurring: 'week',
     });
-    journal.keepCommitment('peer', {
-      content: '惦记他的胃',
-      kind: 'concern',
-      sources: [source],
-      dueAt: 0,
-      recurring: 'none',
-    });
+    const plain = journal.worry('peer', null, { content: '惦记他的胃' });
     const life = new LifeMaterial(bare(journal, () => at));
     const build = async () =>
       (await life.build('peer', { id: 't', peer: 'peer', version: 0, kind: 'beat' })).material as {
-        commitments: { id: string; due: string; asked: boolean }[];
+        worries: { id: string; text: string; due?: string }[];
       };
+    const dueOf = (list: { id: string; due?: string }[], id: string) =>
+      list.find((item) => item.id === id)?.due;
+    // 有日子的排在前面（按日子先后），没日子的跟在后面。
     const before = await build();
-    assert.match(before.commitments.find((item) => item.id === soon.id)!.due, /（就快到点了）$/);
-    assert.match(before.commitments[1]!.due, /（还有 3 天）$/);
-    assert.equal(before.commitments[2]!.due, '没有具体时间');
+    assert.deepEqual(
+      before.worries.map((item) => item.text),
+      ['交作业', '周会前提醒他带本子', '惦记他的胃'],
+    );
+    assert.match(dueOf(before.worries, soon)!, /（就快到点了）$/);
+    assert.match(dueOf(before.worries, weekly)!, /^每周，.*（还有 3 天）$/);
+    assert.equal(dueOf(before.worries, plain), undefined, '没日子的心事不编一个日子');
+    assert.equal(journal.nextDue('peer'), start + 20 * 60_000, '最近的日子把拍拉过去');
     // 到点：这一拍被拉到这里，材料里写着「已到」。
     at += 20 * 60_000;
     const due = await build();
-    assert.match(due.commitments.find((item) => item.id === soon.id)!.due, /（已到）$/);
-    assert.equal(due.commitments.find((item) => item.id === soon.id)!.asked, false);
-    journal.markAsked('peer', [soon.id]);
-    assert.equal((await build()).commitments.find((item) => item.id === soon.id)!.asked, true);
+    assert.match(dueOf(due.worries, soon)!, /（已到）$/);
+    assert.equal(journal.nextDue('peer'), start + 3 * 86_400_000, '过了点的不拉拍，挂着等她看见');
+    // 说出口了就了结；周期的滚到下一期接着挂（三天后 + 一周）。
+    journal.settle('peer', [soon, weekly, '不存在']);
+    const after = await build();
+    assert.deepEqual(
+      after.worries.map((item) => item.text),
+      ['周会前提醒他带本子', '惦记他的胃'],
+    );
+    assert.match(dueOf(after.worries, weekly)!, /^每周，.*（还有 10 天）$/);
+    assert.equal(journal.nextDue('peer'), start + 10 * 86_400_000);
   } finally {
     journal.close();
   }

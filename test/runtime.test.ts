@@ -505,7 +505,7 @@ test('说得比剩余额度多：多出的气泡不入队，不替平台把门�
   }
 });
 
-test('到点的约定压过安静期：他托付的钟点不受「聊完静一会儿」拖延', async () => {
+test('到点的心事压过安静期：他托付的钟点不受「聊完静一会儿」拖延', async () => {
   const quietMs = 25 * 60_000;
   const due = Date.now() + 5 * 60_000;
   const far = () => Date.now() + 60 * 60_000;
@@ -524,7 +524,7 @@ test('到点的约定压过安静期：他托付的钟点不受「聊完静一�
         .jobs()
         .some((job) => job.peer === 'peer' && job.kind === 'beat' && job.due_at === due),
     );
-    // 没有到点的约定：聊完照旧安静一阵，拍不被提前。
+    // 没有到点的心事：聊完照旧安静一阵，拍不被提前。
     const calm = setup(reply, async () => 'sent', { nextBeat: far, quietMs });
     try {
       calm.runtime.start();
@@ -595,6 +595,11 @@ test('墙撞着的拍里她自己收住的话也算「没说出口」：他来�
 });
 
 test('心事到点的墙钟时刻按她的时区换算，换不动的当没有时刻', async () => {
+  // 明天（上海日历）的 21:00，写成模型爱吐的裸墙钟——测试不依赖跑的那天。
+  const tomorrow = new Date(Date.now() + 86_400_000).toLocaleDateString('en-CA', {
+    timeZone: 'Asia/Shanghai',
+  });
+  const bare = `${tomorrow}T21:00:00`;
   let round = 0;
   const model: Model = {
     async complete() {
@@ -606,7 +611,7 @@ test('心事到点的墙钟时刻按她的时区换算，换不动的当没有�
             action: 'muse',
             parts: [],
             thought: '周五提醒他',
-            dueAt: round === 1 ? '2026-12-05T21:00:00' : '下周五',
+            dueAt: round === 1 ? bare : '下周五',
           }),
         },
         usage: { input: 1, output: 1, cached: 0 },
@@ -621,29 +626,24 @@ test('心事到点的墙钟时刻按她的时区换算，换不动的当没有�
       () => env.journal.events('peer').filter((event) => event.kind === 'muse').length >= 1,
     );
     env.runtime.schedule('peer', Date.now());
-    await until(
-      () => env.journal.events('peer').filter((event) => event.kind === 'muse').length >= 2,
-    );
+    await until(() => round >= 2 && !env.journal.turnRunning('peer', 'beat'));
+    // 第二拍的时刻换不动：丢弃，不是整轮失败；同一句还挂在心里，也不攒第二条。
     assert.deepEqual(
       env.journal
         .events('peer')
         .filter((event) => event.kind === 'muse')
         .map((event) => JSON.parse(event.content)),
-      [
-        { content: '周五提醒他', dueAt: Date.parse('2026-12-05T21:00:00+08:00') },
-        { content: '周五提醒他' },
-      ],
+      [{ content: '周五提醒他', dueAt: Date.parse(`${bare}+08:00`) }],
     );
-    assert.equal(env.errors.length, 0, '换不动的时刻是丢弃，不是整轮失败');
+    assert.equal(env.errors.length, 0);
   } finally {
     await env.close();
   }
 });
 
-test('情绪留到该散的时候、了结的心事不再浮、问出口的约定盖章：都由这一轮的输出落', async () => {
+test('情绪留到该散的时候、说出口的心事了结、周期心事说出口即续期：都由这一轮的输出落', async () => {
   let round = 0;
   let settled: string[] = [];
-  let asked: string[] = [];
   const model: Model = {
     async complete() {
       round++;
@@ -657,7 +657,6 @@ test('情绪留到该散的时候、了结的心事不再浮、问出口的约�
                   parts: [{ type: 'text', text: '周日有空吗' }],
                   feel: { kind: 'happy', intensity: 0.6, because: '要见面了' },
                   settled,
-                  asked,
                 }
               : { action: 'speak', parts: [{ type: 'text', text: '好吧' }], calm: true },
           ),
@@ -668,16 +667,14 @@ test('情绪留到该散的时候、了结的心事不再浮、问出口的约�
   };
   const env = setup(model, async () => 'sent');
   try {
-    const source = env.journal.appendEvent('peer', null, 'experienced', { tool: 'seed' });
-    const commitment = env.journal.keepCommitment('peer', {
-      content: '周日看电影',
-      kind: 'promise',
-      sources: [source],
-      dueAt: 0,
-      recurring: 'none',
+    const now = Date.now();
+    env.journal.worry('peer', null, { content: '想问他周日有没有空' });
+    env.journal.worry('peer', null, {
+      content: '每天监督他背单词',
+      dueAt: now,
+      recurring: 'day',
     });
-    settled = [env.journal.appendEvent('peer', null, 'muse', { content: '想问他周日有没有空' })];
-    asked = [commitment.id];
+    settled = env.journal.worries('peer').map((item) => item.id);
     env.runtime.start();
     env.runtime.receive('peer', 'k1', '在吗');
     await until(() => env.journal.events('peer').some((event) => event.kind === 'said'));
@@ -685,8 +682,12 @@ test('情绪留到该散的时候、了结的心事不再浮、问出口的约�
       env.journal.feelings('peer').map((item) => [item.kind, item.because]),
       [['happy', '要见面了']],
     );
-    assert.deepEqual(env.journal.worries('peer'), [], '说出口了的心事不再浮回来');
-    assert.ok(env.journal.commitments('peer')[0]!.askedAt > 0, '问过的约定不追问');
+    // 普通心事说出口就不再浮回来；周期心事说出口是这一期的了了——滚到下一期接着挂。
+    const left = env.journal.worries('peer');
+    assert.equal(left.length, 1);
+    assert.equal(left[0]!.content, '每天监督他背单词');
+    assert.ok(left[0]!.dueAt! > now, '续到下一期，不依赖她再调任何工具');
+    assert.equal(env.journal.nextDue('peer'), left[0]!.dueAt);
     // 他把她哄好了：calm 清空心里的情绪。
     env.runtime.receive('peer', 'k2', '怎么了');
     await until(

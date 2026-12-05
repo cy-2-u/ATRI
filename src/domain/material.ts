@@ -1,4 +1,4 @@
-import type { EventRow, Journal, Turn } from '../storage/journal.js';
+import type { EventRow, Journal, Recurrence, Turn } from '../storage/journal.js';
 import { Recollection, grams } from './memory.js';
 import { motives, type SelfState } from './state.js';
 import {
@@ -232,6 +232,14 @@ function petWords(rows: { content: string }[]): string[] {
     .map(([word]) => word);
 }
 
+/** 周期心事的说法：材料与提示词里都这么叫。 */
+export const RECURRING: Record<Recurrence, string> = {
+  day: '每天',
+  week: '每周',
+  month: '每月',
+  year: '每年',
+};
+
 const dueLabel = (due: number, now: number, timeZone: string): string => {
   const delta = due - now;
   const when = clock(due, timeZone);
@@ -333,8 +341,6 @@ function renderExperience(event: EventRow, timeZone: string): string | undefined
     else if (tool === 'remember') brief = '记下了一条记忆';
     else if (tool === 'update_peer_model') brief = '更新了对他的认识';
     else if (tool === 'update_topic_notes') brief = '记下了话题笔记';
-    else if (tool === 'keep_commitment') brief = '记下了一个约定';
-    else if (tool === 'resolve_commitment') brief = '了结了一个约定';
     else if (tool === 'write_journal') brief = '写了日记';
     else if (tool === 'say') {
       const said = (result as { to?: string; text?: string; via?: string } | undefined) ?? {};
@@ -852,18 +858,6 @@ export class LifeMaterial {
         : recall.list.length < 2
           ? this.diaryEchoes(peer, this.recallQuery(peer, turn), 1)
           : [];
-    const commitments = journal
-      .commitments(peer)
-      .filter((item) => item.state === 'open')
-      .map((item) => ({
-        id: item.id,
-        content: item.content,
-        due: item.dueAt ? dueLabel(item.dueAt, now, timeZone) : '没有具体时间',
-        // 问过的别追问、循环的了结自动续期——怎么处置的规则在系统提示里
-        // 说一次，材料只给事实。
-        asked: item.askedAt > 0,
-        ...(item.recurring !== 'none' ? { recurring: item.recurring } : {}),
-      }));
     const story = this.selfStory(peer);
     const him = this.himModel(peer, now, timeZone);
     const thisDay = this.onThisDay(peer, now, timeZone);
@@ -935,7 +929,9 @@ export class LifeMaterial {
           return line ? [line] : [];
         })
         .slice(-6),
-      // 心事：没说出口的话、惦记的事。说出来了（settled）就不再浮回来。
+      // 心事：没说出口的话、惦记的事。说出来了（settled）就不再浮回来；
+      // 有日子的到点提醒，周期性的说出口了自动滚到下一期。处置的规则在
+      // 系统提示里说一次，这里只给事实。
       ...(worries.length
         ? {
             worries: worries.map((w) => ({
@@ -943,11 +939,14 @@ export class LifeMaterial {
               text: w.content.slice(0, 200),
               ...(w.unsaid ? { unsaid: true } : {}),
               since: clock(w.at, timeZone),
-              ...(w.dueAt ? { due: dueLabel(w.dueAt, now, timeZone) } : {}),
+              ...(w.dueAt !== undefined
+                ? {
+                    due: `${w.recurring ? `${RECURRING[w.recurring]}，` : ''}${dueLabel(w.dueAt, now, timeZone)}`,
+                  }
+                : {}),
             })),
           }
         : {}),
-      commitments,
       memories: recall.list,
       ...(diaryEchoes.length
         ? {

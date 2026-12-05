@@ -268,37 +268,6 @@ test('update_peer_model 只在整理拍；失效依据静默剔除后照存（�
   }
 });
 
-// ---------- 心事：带 dueAt 的惦记 ----------
-
-test('心事带时刻：材料里写着还剩多久，没到点的与不带时间的各有各的写法', async () => {
-  const journal = new Journal(':memory:');
-  try {
-    journal.receive('peer', 'r1', '周五我们去水族馆吧');
-    const now = Date.now();
-    journal.appendEvent('peer', null, 'muse', {
-      content: '他约了周五去水族馆',
-      dueAt: now + 3 * 86_400_000,
-    });
-    journal.appendEvent('peer', null, 'muse', { content: '想问他吃药了没' });
-    journal.appendEvent('peer', null, 'muse', {
-      content: '晚饭去吃那家新的',
-      dueAt: now + 20 * 60_000,
-    });
-    const life = materialDeps(journal, () => now);
-    const built = (await life.build('peer', { id: 't', peer: 'peer', version: 0, kind: 'chat' }))
-      .material as { worries: { text: string; due?: string }[] };
-    assert.deepEqual(
-      built.worries.map((item) => item.text),
-      ['他约了周五去水族馆', '想问他吃药了没', '晚饭去吃那家新的'],
-    );
-    assert.match(built.worries[0]!.due ?? '', /还有 3 天/);
-    assert.equal(built.worries[1]!.due, undefined);
-    assert.match(built.worries[2]!.due ?? '', /就快到点了/);
-  } finally {
-    journal.close();
-  }
-});
-
 // ---------- 非自主回忆：往年的今天 ----------
 
 test('往年的今天自己浮上来，不用谁问', async () => {

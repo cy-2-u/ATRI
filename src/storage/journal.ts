@@ -2,7 +2,6 @@ import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { shortId } from '../ids.js';
 import type { Memory, PeerModel } from '../domain/memory.js';
 import { evolveSelf, initialSelf, projectSelf, type SelfState } from '../domain/state.js';
-import { nextOccurrence, type Commitment } from '../domain/commitment.js';
 import { liveFeelings, type Feeling } from '../domain/heart.js';
 
 export interface Bubble {
@@ -18,6 +17,67 @@ export interface EventRow {
   kind: string;
   content: string;
   created_at: number;
+}
+
+/** 心事的周期：这件事每天／每周／每月／每年都要惦记一回。 */
+export type Recurrence = 'day' | 'week' | 'month' | 'year';
+const isRecurrence = (value: unknown): value is Recurrence =>
+  value === 'day' || value === 'week' || value === 'month' || value === 'year';
+
+/** 心事（muse 事件的内容）：没说出口的话、惦记的事。有日子的带 dueAt——
+ *  到点会把那一拍拉过来；周期性的带 recurring——说出口了自动滚到下一期。 */
+export interface Worry {
+  content: string;
+  dueAt?: number;
+  recurring?: Recurrence;
+  /** 当时想说没能说出口（撞了微信的墙）：他来了就带出来。 */
+  unsaid?: boolean;
+}
+
+export interface LiveWorry extends Worry {
+  id: string;
+  at: number;
+}
+
+/** 周期心事的下一次发生时刻：day/week 加天数、month/year 加月数，月末溢出
+ *  clamp 到月末（1/31 → 2/28，闰日 → 平年 2/28），时分秒毫秒保持不变。
+ *  返回值恒 > after（落了好几期的直接追到下一期，不一期期补问）。 */
+export function nextOccurrence(timestamp: number, unit: Recurrence, after: number): number {
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime()) || !Number.isFinite(after)) throw new TypeError('日期无效');
+  if (unit === 'day' || unit === 'week') {
+    const step = unit === 'week' ? 7 : 1;
+    let result = Date.UTC(
+      date.getUTCFullYear(),
+      date.getUTCMonth(),
+      date.getUTCDate() + step,
+      date.getUTCHours(),
+      date.getUTCMinutes(),
+      date.getUTCSeconds(),
+      date.getUTCMilliseconds(),
+    );
+    while (result <= after) result += step * 86_400_000;
+    return result;
+  }
+  const monthsPerStep = unit === 'year' ? 12 : 1;
+  let count = 1;
+  for (;;) {
+    const total = date.getUTCFullYear() * 12 + date.getUTCMonth() + count * monthsPerStep;
+    const year = Math.floor(total / 12);
+    const month = total % 12;
+    const day = Math.min(date.getUTCDate(), new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
+    const result = Date.UTC(
+      year,
+      month,
+      day,
+      date.getUTCHours(),
+      date.getUTCMinutes(),
+      date.getUTCSeconds(),
+      date.getUTCMilliseconds(),
+    );
+    if (result > after) return result;
+    count++;
+  }
 }
 
 /** 逐字历史的条数上限（历史消息与材料读同一份账）。两天左右的对话——
@@ -53,7 +113,8 @@ export interface Turn {
   id: string;
   peer: string;
   version: number;
-  /** 到点的约定不是单独的拍：它把最近的一拍提前（见 nextDue）。 */
+  /** 某一类的拍：chat 是他刚说了话，beat 是她自己的心跳，diary 与 tidy 是
+   *  睡着的梦。到点的心事不是单独的拍：它把最近的一拍提前（见 nextDue）。 */
   kind: 'chat' | 'beat' | 'diary' | 'tidy';
 }
 
@@ -124,10 +185,6 @@ export function createSchema(sql: DatabaseSync): void {
         status TEXT NOT NULL, value TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS kernel_memories_peer ON kernel_memories(peer,status);
-      CREATE TABLE IF NOT EXISTS kernel_commitments (
-        id TEXT PRIMARY KEY, peer TEXT NOT NULL REFERENCES kernel_peers(id), value TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS kernel_commitments_peer ON kernel_commitments(peer);
       CREATE TABLE IF NOT EXISTS kernel_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS kernel_jobs (
         peer TEXT NOT NULL REFERENCES kernel_peers(id), kind TEXT NOT NULL,
@@ -190,8 +247,9 @@ export class Journal {
     createSchema(this.sql);
   }
 
-  /** 旧库升级（幂等）：从前的「念头/期待」表并进 muse 事件（心事只有一种）；
-   *  表达效果快照、到点提醒的独立排期、三轴心情随之退场。 */
+  /** 旧库升级（幂等）：从前的「念头/期待」表与「约定」表并进 muse 事件——
+   *  心事只有一种，有日子的到点提醒、周期性的说出口自动续期；表达效果
+   *  快照、到点提醒的独立排期、三轴心情随之退场。 */
   upgrade(): void {
     const tables = new Set(
       (
@@ -219,6 +277,28 @@ export class Journal {
         });
       }
       this.sql.exec('DROP TABLE kernel_thoughts');
+    }
+    if (tables.has('kernel_commitments')) {
+      // 还挂着的约定搬成心事（没日子的就是普通的惦记，有日子的到点提醒、
+      // 周期性的续期）；worry() 认内容相同的只留一条，中途崩溃重跑不会重。
+      const legacy = this.sql
+        .prepare('SELECT peer,value FROM kernel_commitments')
+        .all() as unknown as { peer: string; value: string }[];
+      for (const row of legacy) {
+        const item = JSON.parse(row.value) as {
+          state?: string;
+          content?: string;
+          dueAt?: number;
+          recurring?: string;
+        };
+        if (item.state !== 'open' || !item.content?.trim()) continue;
+        this.worry(row.peer, null, {
+          content: item.content.trim(),
+          ...(item.dueAt && item.dueAt > 0 ? { dueAt: item.dueAt } : {}),
+          ...(isRecurrence(item.recurring) ? { recurring: item.recurring } : {}),
+        });
+      }
+      this.sql.exec('DROP TABLE kernel_commitments');
     }
     this.transaction(() => {
       this.sql.exec('DROP TABLE IF EXISTS kernel_effects');
@@ -424,27 +504,6 @@ export class Journal {
         );
       return true;
     });
-  }
-
-  /** 这一轮真的问出口的约定盖 askedAt：问过的别追问。坏 id 静默跳过。 */
-  markAsked(peer: string, ids: string[]): void {
-    const wanted = new Set(ids);
-    for (const item of this.commitments(peer))
-      if (item.state === 'open' && !item.askedAt && wanted.has(item.id))
-        this.statement('UPDATE kernel_commitments SET value=? WHERE id=? AND peer=?').run(
-          JSON.stringify({ ...item, askedAt: this.now() }),
-          item.id,
-          peer,
-        );
-  }
-
-  /** 最近一个该把她叫醒去问的约定时刻（还没问过的）：没有就 undefined。
-   *  到点的约定不是单独的拍——它把最近的一拍提前到这里。 */
-  nextDue(peer: string): number | undefined {
-    const due = this.commitments(peer)
-      .filter((item) => item.state === 'open' && item.dueAt > this.now() && !item.askedAt)
-      .map((item) => item.dueAt);
-    return due.length ? Math.min(...due) : undefined;
   }
 
   /** 悬置过久的 unknown 发送按失败收场：unknown 封住投递通道（blocked），
@@ -814,54 +873,148 @@ export class Journal {
     return out;
   }
 
-  /** 心事：最近一周的 muse（没说出口的话、惦记的事），最近四条。说出来
-   *  了或放下了的（settled）不再浮回来。 */
-  worries(
-    peer: string,
-  ): { id: string; content: string; dueAt?: number; unsaid?: boolean; at: number }[] {
-    const now = this.now();
-    const settled = new Set(this.setting<string[]>(`settled:${peer}`, []));
-    return this.eventsBetween(peer, ['muse'], now - 7 * 86_400_000, now + 1, 60)
-      .flatMap((event) => {
+  /** 心事的原始行（解析后的 muse，含已了结的——settled 名单要认得它们才能
+   *  过期）：最近的 muse，加上带日子的（它们不按存下的时间活，按日子活）。
+   *  按发生先后排——「最近四条」取的是队尾，顺序错了取到的就是最旧的四条。 */
+  private worryRows(peer: string): (EventRow & { seq: number; value: Worry })[] {
+    type Row = EventRow & { seq: number };
+    const out = new Map<string, Row & { value: Worry }>();
+    const take = (rows: Row[]) => {
+      for (const row of rows) {
+        if (out.has(row.id)) continue;
         try {
-          const parsed = JSON.parse(event.content) as {
-            content?: unknown;
-            dueAt?: unknown;
-            unsaid?: unknown;
-          };
-          return typeof parsed.content === 'string' &&
-            parsed.content.trim() &&
-            !settled.has(event.id)
-            ? [
-                {
-                  id: event.id,
-                  content: parsed.content.trim(),
-                  ...(typeof parsed.dueAt === 'number' ? { dueAt: parsed.dueAt } : {}),
-                  ...(parsed.unsaid === true ? { unsaid: true } : {}),
-                  at: event.created_at,
-                },
-              ]
-            : [];
+          const value = JSON.parse(row.content) as Worry;
+          if (typeof value?.content === 'string' && value.content.trim())
+            out.set(row.id, { ...row, value });
         } catch {
-          return [];
+          /* 坏行跳过 */
         }
-      })
-      .slice(-4);
+      }
+    };
+    take(
+      this.statement(
+        "SELECT seq,id,kind,content,created_at FROM kernel_events WHERE peer=? AND kind='muse' ORDER BY seq DESC LIMIT 200",
+      ).all(peer) as unknown as Row[],
+    );
+    take(
+      this.statement(
+        "SELECT seq,id,kind,content,created_at FROM kernel_events WHERE peer=? AND kind='muse' AND content LIKE '%\"dueAt\"%' ORDER BY seq DESC LIMIT 200",
+      ).all(peer) as unknown as Row[],
+    );
+    return [...out.values()].sort((a, b) => a.seq - b.seq);
   }
 
-  /** 心事了结：只认最近一周里真实存在的 muse id，随它们一起过期。 */
+  /** 还没淡忘的心事（含已了结的）：普通心事按创建时间活七天；有日子的按
+   *  日子活——日子过了七天还没提，惦记也就淡了（周期性的说出口就续期，
+   *  日子总在未来）。 */
+  private freshWorries(peer: string): LiveWorry[] {
+    const now = this.now();
+    return this.worryRows(peer).flatMap((row): LiveWorry[] => {
+      const { content, unsaid } = row.value;
+      const raw = row.value.dueAt;
+      const dueAt = typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : undefined;
+      const recurring = isRecurrence(row.value.recurring) ? row.value.recurring : undefined;
+      const fresh =
+        dueAt !== undefined ? dueAt > now - 7 * 86_400_000 : row.created_at > now - 7 * 86_400_000;
+      if (!fresh) return [];
+      return [
+        {
+          id: row.id,
+          at: row.created_at,
+          content: content.trim(),
+          ...(dueAt !== undefined ? { dueAt } : {}),
+          ...(recurring && dueAt !== undefined ? { recurring } : {}),
+          ...(unsaid === true ? { unsaid: true } : {}),
+        },
+      ];
+    });
+  }
+
+  /** 还挂在她心里的：没淡忘、也没了结的心事。 */
+  private liveWorries(peer: string): LiveWorry[] {
+    const settled = new Set(this.setting<string[]>(`settled:${peer}`, []));
+    return this.freshWorries(peer).filter((item) => !settled.has(item.id));
+  }
+
+  /** 浮回材料的心事：有日子的在前（按日子先后，最多六条），其后是最近
+   *  没说出口的话（最多四条）。说出来了或放下了的（settled）不再浮回来。 */
+  worries(peer: string): LiveWorry[] {
+    const live = this.liveWorries(peer);
+    const timed = live
+      .filter((item) => item.dueAt !== undefined)
+      .sort((a, b) => a.dueAt! - b.dueAt!)
+      .slice(0, 6);
+    const plain = live.filter((item) => item.dueAt === undefined).slice(-4);
+    return [...timed, ...plain];
+  }
+
+  /** 存一条心事，返回它的 id。同一句话还挂在心里就不再攒一条：日子与周期
+   *  改在那一条上（他改了期、这件事变成了每天的），材料里不会出现两行
+   *  一样的惦记。 */
+  worry(peer: string, turnId: string | null, value: Worry): string {
+    if (!value.content.trim()) throw new TypeError('心事不能为空');
+    const twin = this.liveWorries(peer).find((item) => item.content === value.content.trim());
+    if (!twin)
+      return this.appendEvent(peer, turnId, 'muse', {
+        content: value.content.trim(),
+        ...(value.dueAt !== undefined ? { dueAt: value.dueAt } : {}),
+        ...(value.recurring && value.dueAt !== undefined ? { recurring: value.recurring } : {}),
+        ...(value.unsaid === true ? { unsaid: true } : {}),
+      });
+    if (value.dueAt === undefined && value.recurring === undefined) return twin.id;
+    // 没有日子的周期没有意义：日子没了，周期跟着没。
+    const dueAt = value.dueAt ?? twin.dueAt;
+    const recurring = dueAt !== undefined ? (value.recurring ?? twin.recurring) : undefined;
+    this.statement('UPDATE kernel_events SET content=? WHERE id=? AND peer=?').run(
+      JSON.stringify({
+        content: twin.content,
+        ...(dueAt !== undefined ? { dueAt } : {}),
+        ...(recurring ? { recurring } : {}),
+        ...(twin.unsaid ? { unsaid: true } : {}),
+      }),
+      twin.id,
+      peer,
+    );
+    return twin.id;
+  }
+
+  /** 心事了结：说出口了、想通了，就不再浮回来。周期性的心事说出口就是
+   *  这一期的了了——日子滚到下一期接着挂，不进了结名单。坏 id 静默跳过。 */
   settle(peer: string, ids: string[]): void {
     const now = this.now();
-    const recent = new Set(
-      this.eventsBetween(peer, ['muse'], now - 7 * 86_400_000, now + 1, 200).map(
-        (event) => event.id,
-      ),
+    const fresh = this.freshWorries(peer);
+    const alive = new Map(fresh.map((item) => [item.id, item]));
+    const settled = new Set(this.setting<string[]>(`settled:${peer}`, []));
+    for (const id of new Set(ids)) {
+      const item = alive.get(id);
+      if (!item || settled.has(id)) continue;
+      if (item.recurring && item.dueAt !== undefined) {
+        this.statement('UPDATE kernel_events SET content=? WHERE id=? AND peer=?').run(
+          JSON.stringify({
+            content: item.content,
+            dueAt: nextOccurrence(item.dueAt, item.recurring, now),
+            recurring: item.recurring,
+            ...(item.unsaid ? { unsaid: true } : {}),
+          }),
+          id,
+          peer,
+        );
+      } else settled.add(id);
+    }
+    // 了结名单只留还没淡忘的：早已淡忘的旧心事跟着过期，名单不无限长。
+    this.setSetting(
+      `settled:${peer}`,
+      [...settled].filter((id) => alive.has(id)),
     );
-    this.setSetting(`settled:${peer}`, [
-      ...new Set(
-        [...this.setting<string[]>(`settled:${peer}`, []), ...ids].filter((id) => recent.has(id)),
-      ),
-    ]);
+  }
+
+  /** 最近一个该把她叫到点的心事时刻（还没提的）：没有就 undefined。到点的
+   *  心事不是单独的拍——它把最近的一拍提前到这里。 */
+  nextDue(peer: string): number | undefined {
+    const due = this.liveWorries(peer)
+      .filter((item) => item.dueAt !== undefined && item.dueAt > this.now())
+      .map((item) => item.dueAt!);
+    return due.length ? Math.min(...due) : undefined;
   }
 
   /** 用量流水超龄退场：查询窗口本来只有 90 天，行没有理由比它活得更久。 */
@@ -989,74 +1142,6 @@ export class Journal {
     });
   }
 
-  commitments(peer: string): Commitment[] {
-    return this.statement('SELECT value FROM kernel_commitments WHERE peer=?')
-      .all(peer)
-      .map((row) => JSON.parse(String(row.value)) as Commitment);
-  }
-
-  keepCommitment(
-    peer: string,
-    input: Omit<Commitment, 'id' | 'state' | 'askedAt' | 'createdAt'>,
-  ): Commitment {
-    if (
-      !input.content.trim() ||
-      input.content.length > 1000 ||
-      !Number.isFinite(input.dueAt) ||
-      input.dueAt < 0 ||
-      !['reminder', 'concern', 'promise'].includes(input.kind) ||
-      !['none', 'day', 'week', 'month', 'year'].includes(input.recurring)
-    )
-      throw new TypeError('约定内容或时间无效');
-    const evidence = this.evidence(peer, input.sources);
-    if (
-      !input.sources.length ||
-      evidence.length !== new Set(input.sources).size ||
-      evidence.some((event) => !['received', 'said', 'experienced'].includes(event.kind))
-    )
-      throw new TypeError('约定缺少真实来源');
-    return this.transaction(() => {
-      const existing = this.commitments(peer).find(
-        (item) =>
-          item.state === 'open' &&
-          item.content === input.content.trim() &&
-          item.kind === input.kind,
-      );
-      const value: Commitment = {
-        ...input,
-        content: input.content.trim(),
-        sources: [...new Set([...(existing?.sources ?? []), ...input.sources])],
-        id: existing?.id ?? shortId(),
-        state: 'open',
-        askedAt: existing?.dueAt === input.dueAt ? existing.askedAt : 0,
-        createdAt: existing?.createdAt ?? this.now(),
-      };
-      this.statement(
-        'INSERT INTO kernel_commitments(id,peer,value) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
-      ).run(value.id, peer, JSON.stringify(value));
-      return value;
-    });
-  }
-
-  resolveCommitment(peer: string, id: string): boolean {
-    const value = this.commitments(peer).find((item) => item.id === id && item.state === 'open');
-    if (!value) return false;
-    return this.transaction(() => {
-      if (value.recurring !== 'none') {
-        // 周期约定了结即续期：day/week 用加法、month/year 用月份算术
-        // （月末 clamp 到月末）。
-        value.dueAt = nextOccurrence(value.dueAt, value.recurring, this.now());
-        value.askedAt = 0;
-      } else value.state = 'resolved';
-      this.statement('UPDATE kernel_commitments SET value=? WHERE id=? AND peer=?').run(
-        JSON.stringify(value),
-        id,
-        peer,
-      );
-      return true;
-    });
-  }
-
   schedule(peer: string, kind: Turn['kind'], dueAt: number): void {
     if (!Number.isFinite(dueAt)) throw new TypeError('任务时间必须有限');
     const due = Math.round(dueAt);
@@ -1068,7 +1153,7 @@ export class Journal {
     });
   }
 
-  /** 只提前不推后：已有的排期比这晚才改（到点的约定把最近的一拍拉过来，
+  /** 只提前不推后：已有的排期比这晚才改（到点的心事把最近的一拍拉过来，
    *  没有排期就种一拍）。 */
   pullEarlier(peer: string, kind: Turn['kind'], dueAt: number): void {
     if (!Number.isFinite(dueAt)) throw new TypeError('任务时间必须有限');
@@ -1165,7 +1250,7 @@ export class Journal {
   }
 
   /** 机器人账号换绑：peer id 形如 wechat:{account}:{address}——账号换了，
-   *  人没换，她的记忆、对话、约定、排期整体搬到新账号的 peer 下。
+   *  人没换，她的记忆、对话、心事、排期整体搬到新账号的 peer 下。
    *  jobs 的 (peer,kind) 冲突时旧数据优先（她的历史不可丢）。 */
   remapPeers(oldAccount: string, newAccount: string): void {
     if (oldAccount === newAccount) return;
@@ -1185,7 +1270,6 @@ export class Journal {
       for (const table of [
         'kernel_events',
         'kernel_memories',
-        'kernel_commitments',
         'kernel_jobs',
         'kernel_turns',
         'kernel_outbox',

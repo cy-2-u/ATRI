@@ -504,7 +504,7 @@ a.nav-item {
   justify-content: space-between;
 }
 
-/* 列表行里的徽章（日记情绪、已到时间的约定、联系人的"已绑定"）：app.js
+/* 列表行里的徽章（日记情绪、到点的心事、联系人的"已绑定"）：app.js
    统一挂 .tag——此前 CSS 只定义过没人用的 .badge，徽章一直裸奔成纯文本。 */
 .tag {
   display: inline-flex;

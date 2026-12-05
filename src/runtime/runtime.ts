@@ -16,7 +16,7 @@ export interface RuntimeOptions {
     part: Bubble,
   ): Promise<'sent' | 'unknown' | 'failed' | ['failed' | 'unknown', string]>;
   nextBeat(peer: string): number | undefined;
-  /** 到点的约定把她叫去的下一拍（已折过睡眠窗）：聊完后的安静期压不过
+  /** 到点的心事把她叫去的下一拍（已折过睡眠窗）：聊完后的安静期压不过
    *  一句「十分钟后叫我」。缺省不管——测试直连只看节拍本身。 */
   dueBeat?(peer: string): number | undefined;
   onComposing?(peer: string, active: boolean): Promise<void>;
@@ -420,7 +420,6 @@ export class Runtime {
         ),
       );
     if (thought.settled) this.journal.settle(peer, thought.settled);
-    if (thought.asked) this.journal.markAsked(peer, thought.asked);
   }
 
   private async think(turn: Turn, signal: AbortSignal): Promise<void> {
@@ -475,7 +474,8 @@ export class Runtime {
       const now = Date.now();
       this.settle(turn.peer, thought, now);
       this.journal.draft(turn, parts);
-      // 心事：没说出口的话、惦记的事（到点的时刻换算成毫秒，换不动的就当没有）。
+      // 心事：没说出口的话、惦记的事（到点的时刻换算成毫秒，换不动的就当
+      // 没有——没有日子的周期也没有意义）。
       if (thought.thought) {
         let dueAt: number | undefined;
         if (thought.dueAt)
@@ -484,9 +484,10 @@ export class Runtime {
           } catch {
             dueAt = undefined;
           }
-        this.journal.appendEvent(turn.peer, turn.id, 'muse', {
+        this.journal.worry(turn.peer, turn.id, {
           content: thought.thought,
           ...(dueAt !== undefined ? { dueAt } : {}),
+          ...(dueAt !== undefined && thought.recurring ? { recurring: thought.recurring } : {}),
           ...(held ? { unsaid: true } : {}),
         });
       }
@@ -515,7 +516,7 @@ export class Runtime {
           this.journal.schedule(turn.peer, 'chat', Date.now() + 60_000);
       }
     } finally {
-      // 心跳续排：beat 由人格参数决定下一拍（到点的约定会把下一拍提前）。
+      // 心跳续排：beat 由人格参数决定下一拍（到点的心事会把下一拍提前）。
       // 聊天后的心跳推迟不在这里——见 work() 末尾的 deferBeat。
       if (!this.stopped && turn.kind === 'beat') {
         const next = this.options.nextBeat(turn.peer);
@@ -530,7 +531,7 @@ export class Runtime {
    *  lastReceived 就晚于 lastDelivered，nextBeat 走 5 分钟警觉窗，算出来的
    *  时刻比现有 beat 还早，「只推迟不提前」就让推迟整个落空（实录：15 次
    *  聊完 2~20 分钟她又开口）。quietMs 是安静期下限：无论节拍怎么算，聊完
-   *  至少这么久她才可能主动开口。唯一的例外是到点的约定：那是他点的
+   *  至少这么久她才可能主动开口。唯一的例外是到点的心事：那是他点的
    *  钟或她应下的事，安静期不压它。 */
   private deferBeat(peer: string): void {
     const beat = this.journal.jobs().find((job) => job.peer === peer && job.kind === 'beat');
