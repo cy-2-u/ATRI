@@ -428,7 +428,6 @@ test('备份端点：未登录 401，登录后状态可见，未配置时立即�
     runtime,
     bridge: { status: () => ({ status: '未登录' }) } as never,
     stickers: { list: () => [] } as never,
-    webConfigured: () => false,
     channelProbe: async () => ({
       ok: true,
       latencyMs: 1,

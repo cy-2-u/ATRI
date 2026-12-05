@@ -24,7 +24,6 @@ function wallFixture() {
     sandbox,
     wall,
     close: () => {
-      sandbox.dispose();
       journal.close();
     },
   };

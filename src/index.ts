@@ -65,10 +65,11 @@ const settings = new Settings(journal, process.env, {
 const config = () => settings.get();
 
 const stickers = new Stickers(root, dataDir, journal);
-// 沙箱目录独立于数据目录：nsjail 会把 /data 遮蔽成空 tmpfs，她的工作
-// 目录必须活在遮蔽之外，否则命令 cwd 直接消失。
-// 恒创建、由 enabled 现读开关：管理页中途开启沙箱后，工具与材料立刻
-// 一致——不需要重启进程才长出手。
+const onError = (error: unknown): void => {
+  console.error('[atri]', error instanceof Error ? error.message : error);
+};
+// 她的工作目录：默认在数据目录下（随备份走）。恒创建、由 enabled 现读
+// 开关：管理页中途开启沙箱后，工具与材料立刻一致——不需要重启进程才长出手。
 const sandboxDir = process.env.ATRI_SANDBOX_DIR || join(dataDir, 'sandbox');
 const sandbox = new Sandbox(sandboxDir, {
   enabled: () => config().sandbox.enabled,
@@ -77,11 +78,12 @@ const sandbox = new Sandbox(sandboxDir, {
   memoryLimitMb: () => config().sandbox.memoryLimitMb,
   timeZone: () => config().timezone,
   network: () => config().sandbox.network,
-  // 她的窝（#7 常驻沙箱）：ATRI_SANDBOX_IMAGE 配置了镜像即启用 docker
-  // 常驻容器模式；ATRI_SANDBOX_WORKS 是宿主侧的作品目录真实路径
-  // （compose 部署时 docker exec 在嵌套容器里，bind 挂载必须指宿主路径）。
+  // 她的窝：ATRI_SANDBOX_IMAGE 配置了镜像即启用常驻容器；窝的 /work 就是
+  // 上面的工作目录——ATRI_SANDBOX_WORKS 是它在宿主上的真实路径（compose
+  // 部署时 bind 挂载发生在宿主引擎，容器内的路径它看不见）。
   dockerImage: () => process.env.ATRI_SANDBOX_IMAGE || undefined,
   dockerWorks: () => process.env.ATRI_SANDBOX_WORKS || undefined,
+  onError: (error) => onError(error),
 });
 const web = new TavilyWeb(() => config().webSearchKey);
 // 她的世界：数据文件在才启用（缺失/坏形状直接炸启动——她的生活不该静默变空）。
@@ -116,10 +118,6 @@ const backup = new WebDavBackup(
   undefined,
   sandboxDir,
 );
-
-const onError = (error: unknown): void => {
-  console.error('[atri]', error instanceof Error ? error.message : error);
-};
 
 // 短信 = timelynotify 设备推送（ATRI_SMS_KEY 是 device_key，留空 = 她没有短信）。
 const smsConfigured = (): boolean => Boolean(process.env.ATRI_SMS_KEY);
@@ -244,6 +242,8 @@ const mind = new Mind(
       image: painter,
       wall,
       stickers,
+      // 她的眼睛：开着，画完的图与打开的图片才进她的视野。
+      vision: () => config().primary.vision,
       timezone: () => config().timezone,
       tiebaReply: {
         browse: (forum) =>
@@ -534,8 +534,11 @@ const app = createServer({
   bridge,
   stickers,
   sandbox,
-  webConfigured: () => Boolean(config().webSearchKey),
-  onConfigChange: () => ensureRecurringJobs(),
+  onConfigChange: () => {
+    ensureRecurringJobs();
+    // 沙箱的联网/内存/时区改了，窝要跟着重建——保存配置的那一刻核对一次。
+    sandbox.ready().catch(onError);
+  },
   channelProbe,
   embeddingProbe,
   backup,
@@ -591,6 +594,9 @@ function startBackgroundMaintenance(): void {
   }, 10 * 60_000);
   backupTimer.unref();
   backup.tick(Date.now()).catch(onError); // 启动即查：停机跨天的缺口当天补上
+  // 她的窝：启动时核对一次（不在就建、停了就拉起、配置变了就重建）。崩了
+  // 引擎会自己拉起，这里兜的是部署与改配置之后的头一回。
+  sandbox.ready().catch(onError);
 }
 
 function sweepMedia(): void {
@@ -635,7 +641,6 @@ async function shutdown(): Promise<void> {
     await app.close();
     await runtime.stop();
     await bridge.stop();
-    sandbox.dispose();
     journal.close();
   } finally {
     process.exit(0);

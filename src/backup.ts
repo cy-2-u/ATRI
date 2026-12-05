@@ -5,11 +5,9 @@ import { DatabaseSync } from 'node:sqlite';
 import type { WebDavConfig } from './settings.js';
 
 /** WebDAV 每日备份：数据库快照（gzip）+ 自定义表情 + 她的作品（墙图与
- *  沙箱整棵），PUT 到远端 atri-backup/<日期戳>/，保留最近 KEEP 份。
- *  轮转按本地记录的日期清单做乐观 DELETE（有的网盘 PROPFIND 不可用，
- *  记录法不依赖列目录）。客户端手写（fetch + Basic auth）：WebDAV 只有
- *  五个动词，不为此引依赖。失败不静默：状态与错误存进 state，管理页
- *  可见、可手动重试。 */
+ *  她的工作目录整棵），PUT 到远端 atri-backup/<日期戳>/，保留最近 KEEP 份。
+ *  客户端手写（fetch + Basic auth）：WebDAV 只有五个动词，不为此引依赖。
+ *  失败不静默：状态与错误存进 state，管理页可见、可手动重试。 */
 
 const KEEP = 30;
 const RETRIES = 2;
@@ -61,7 +59,7 @@ export class WebDavBackup {
     private readonly config: () => WebDavConfig | undefined,
     private readonly timeZone: () => string,
     private readonly log: (line: string) => void = console.log,
-    /** 沙箱根（Docker 里是独立卷 /sandbox，不在 dataDir 下）：作品目录。 */
+    /** 她的工作目录（compose 部署里窝的 /work 就是它）：作品所在。 */
     private readonly sandboxDir?: string,
   ) {}
 
@@ -161,17 +159,15 @@ export class WebDavBackup {
       }
     }
 
-    // 她的作品：墙图（平铺）、沙箱目录与窝的作品目录整棵逐文件上传。
-    // 数据库之外唯一不可再生的东西——日记和画挂在卷上，卷挂了就永远
-    // 没了。文件总数超上限明确报错：ok:true 的备份必须是完整的，绝不
-    // 静默截断。media/（微信缓存）与 node_modules（可再生的环境）不算
-    // 作品不进来。
+    // 她的作品：墙图（平铺）与工作目录整棵逐文件上传——数据库之外唯一
+    // 不可再生的东西。文件总数超上限明确报错：ok:true 的备份必须是完整
+    // 的，绝不静默截断。media/（微信缓存）与 node_modules（可再生的环境）
+    // 不算作品不进来。
     const trees: { remote: string; files: { rel: string; full: string }[] }[] = [];
     let total = 0;
     for (const [name, root] of [
       ['wall', join(this.dataDir, 'wall')],
       ['sandbox', this.sandboxDir ?? join(this.dataDir, 'sandbox')],
-      ['works', join(this.dataDir, 'works')],
     ] as const) {
       if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) continue;
       const files = this.listFiles(root);
@@ -183,10 +179,6 @@ export class WebDavBackup {
         `作品文件过多（${total} > ${WebDavBackup.MAX_FILES}），备份中止：请清理沙箱或调低作品量`,
       );
     for (const tree of trees) await this.putTree(tree.remote, tree.files, auth);
-
-    // 轮转由网盘服务端做（写入后扫日期目录，保留最近 KEEP 份）：客户端
-    // 不再自作轮转——完整信息在存储侧，客户端换机也不丢轮转语义。
-    // 服务端能力上线前的过渡期无轮转（每日多 ~4MB，无害）。
 
     // 清理失败不影响备份成败：内容已经安全上传。
     try {

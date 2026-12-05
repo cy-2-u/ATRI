@@ -22,6 +22,31 @@ function canonicalArgs(value: unknown): string {
   return JSON.stringify(value);
 }
 
+/** 工具递到她眼前的一张图（data URI）：Mind 把它送进视觉通道——紧随回执
+ *  的一条带图消息；回执文本、经历与工具计量里都不留 base64。 */
+export interface Sight {
+  dataUri: string;
+  note: string;
+}
+
+/** 工具回执里的图摘出来走眼睛；形状不对的 sight 当没有。 */
+function takeSights(value: unknown): { result: unknown; sights: Sight[] } {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    return { result: value, sights: [] };
+  const { sights, ...rest } = value as { sights?: unknown } & Record<string, unknown>;
+  const valid = Array.isArray(sights)
+    ? sights.filter(
+        (item): item is Sight =>
+          !!item &&
+          typeof item === 'object' &&
+          typeof (item as Sight).dataUri === 'string' &&
+          /^data:image\/[a-z]+;base64,/.test((item as Sight).dataUri) &&
+          typeof (item as Sight).note === 'string',
+      )
+    : [];
+  return valid.length ? { result: rest, sights: valid } : { result: value, sights: [] };
+}
+
 export interface ToolHandler {
   definition: Tool;
   /** 有真实副作用的工具（画图/写文件/执行命令/发墙/记账）：同一轮里
@@ -320,6 +345,9 @@ export class Mind {
       abortCheck(request);
       messages.push(completion.message);
       if (completion.message.calls?.length) {
+        // 这一轮工具递到她眼前的图：回执都给完后合成一条带图消息——工具
+        // 消息的正文只放得下文本，图得走它自己的通道。
+        const seen: Sight[] = [];
         for (const call of completion.message.calls) {
           abortCheck(request);
           const handler = this.handlers.get(call.name);
@@ -380,6 +408,10 @@ export class Mind {
               } catch (error) {
                 result = { error: error instanceof Error ? error.message : '工具执行失败' };
               }
+              // 图走眼睛不走文本：摘干净了才落计量、经历与上下文。
+              const taken = takeSights(result);
+              seen.push(...taken.sights);
+              result = taken.result;
               if (mutates)
                 this.journal.toolFinish(
                   runId,
@@ -412,6 +444,12 @@ export class Mind {
             content: payload,
           });
         }
+        if (seen.length)
+          messages.push({
+            role: 'user',
+            content: `（这些是你此刻亲眼看到的图，按顺序：${seen.map((item) => item.note).join('；')}）`,
+            images: seen.map((item) => item.dataUri),
+          });
         continue;
       }
       try {

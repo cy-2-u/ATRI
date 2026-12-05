@@ -19,7 +19,10 @@ services:
       ATRI_BIND: 0.0.0.0
       ATRI_PORT: 3000
       ATRI_SANDBOX_IMAGE: ghcr.io/cy-2-u/atri:latest
-      ATRI_SANDBOX_WORKS: /srv/atri/data/works # 宿主侧作品目录，需 mkdir + chown 1000:1000
+      # 窝的 /work 就是她的工作目录（数据目录下的 sandbox/）：write_file 写
+      # 下的 run_command 读得到，脚本产出的图 list_files 看得见。这是宿主侧
+      # 路径（bind 挂载发生在宿主引擎），属主须是 1000:1000。
+      ATRI_SANDBOX_WORKS: /srv/atri/data/sandbox
       DOCKER_HOST: unix:///var/run/docker.sock
     volumes:
       - /srv/atri/data:/app/data

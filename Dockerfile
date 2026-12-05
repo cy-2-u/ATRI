@@ -1,7 +1,6 @@
 # 「她的窝」经容器引擎 socket（生产挂 podman.sock，Docker API 兼容）驱动
-# 宿主引擎起沙箱容器，镜像只差一个 docker CLI——沙箱命令执行链的关键件
-# （审查实测：容器内嵌套 nsjail 的 mount 被内核结构性拒绝，镜像不再携带
-# nsjail；宿主直跑的开发者 apt/apk install nsjail 即可）。
+# 宿主引擎起沙箱容器，镜像只差一个 docker CLI——沙箱命令执行链的关键件。
+# 窝与主进程同一个镜像：她在窝里跑的 node，就是跑着她的那个 node。
 FROM docker:cli AS docker-cli
 
 # alpine 底座：私属部署不背通用镜像的兼容包袱——依赖面纯 JS
@@ -24,7 +23,9 @@ ENV NODE_ENV=production ATRI_PORT=3000
 # shell 时间工具（date 等）会错 8 小时——窝容器同镜像，tzdata 必须带上。
 # curl 给她的小世界（贴吧抓取走 curl 子进程：node fetch 的 TLS 指纹会被
 # 百度识别成未登录，dsh-tieba-dive 实锤）。
-RUN apk add --no-cache tzdata curl
+# python3 与 pip 给她的窝：计算机系大一、动手派，电脑上只有 node 没有
+# python 不像话（线上实录：她两次 `python3` 扑空）。
+RUN apk add --no-cache tzdata curl python3 py3-pip
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
@@ -35,9 +36,10 @@ COPY assets ./assets
 COPY public ./public
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY licenses ./licenses
-RUN mkdir -p /data /sandbox && chown node:node /data /sandbox
+# 不声明 VOLUME：数据目录由 compose 的卷挂进来（/app/data）。此前声明的
+# /data 与 /sandbox 是 nsjail 时代的遗物——read_only 下每回重建都白生一对
+# 匿名卷，旧的就地悬空。
 USER node
-VOLUME ["/data", "/sandbox"]
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.ATRI_PORT||3000)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"

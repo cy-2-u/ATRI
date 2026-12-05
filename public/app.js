@@ -1074,9 +1074,8 @@ async function refreshSystem() {
     const state = sandbox.enabled
       ? `${
           {
-            'persistent-workshop': '她的窝（常驻容器隔离）',
-            nsjail: 'nsjail 命名空间隔离',
-            directory: '目录模式',
+            'persistent-workshop': '她的窝（常驻容器）',
+            none: '没配她的窝——她跑不了命令',
           }[sandbox.level] ?? sandbox.level
         } · ${sandbox.network} · 已用 ${(sandbox.usage.bytes / 1024 / 1024).toFixed(1)} MB / ${sandbox.sizeLimit ? (sandbox.sizeLimit / 1024 / 1024).toFixed(0) + ' MB' : '不限'}`
       : '未启用——她没有手，做不了需要动手的事。';

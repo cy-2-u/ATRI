@@ -393,3 +393,75 @@ test('mutates 幂等：中断恢复的 unknown 回放带 uncertain，禁止盲�
     journal.close();
   }
 });
+
+test('工具递到眼前的图走视觉通道：回执、经历、计量里不留 base64', async () => {
+  const journal = new Journal(':memory:');
+  const cat = 'data:image/png;base64,QVRSSUNBVA==';
+  const prompts: Message[][] = [];
+  let round = 0;
+  const model: Model = {
+    async complete(messages) {
+      prompts.push(structuredClone(messages));
+      if (round++ === 0)
+        return {
+          ...output(''),
+          message: {
+            role: 'assistant',
+            content: '',
+            calls: [
+              { id: 'a', name: 'draw', arguments: {} },
+              { id: 'b', name: 'open', arguments: {} },
+            ],
+          },
+        };
+      return output('{"action":"speak","parts":[{"type":"text","text":"看到了"}]}');
+    },
+  };
+  try {
+    const mind = new Mind(model, journal, [
+      {
+        definition: { name: 'draw', description: 'draw', parameters: { type: 'object' } },
+        mutates: true,
+        async execute() {
+          return { path: 'pictures/cat.png', sights: [{ dataUri: cat, note: '你刚画的那张' }] };
+        },
+      },
+      {
+        definition: { name: 'open', description: 'open', parameters: { type: 'object' } },
+        async execute() {
+          // 形状不对的 sight 当没有，原样进回执。
+          return { path: 'notes.txt', sights: 'not-an-array' };
+        },
+      },
+    ]);
+    const turn = journal.begin('peer', 'beat');
+    await mind.think(turn, 'person', [], {}, { deadlineAt: Date.now() + 1000 });
+    // 两次模型调用：工具轮之前、工具轮之后（带图的那条在最末）。
+    assert.equal(prompts.length, 2);
+    const after = prompts[1]!;
+    const sight = after.at(-1)!;
+    assert.equal(sight.role, 'user');
+    assert.deepEqual(sight.images, [cat]);
+    assert.match(sight.content!, /你刚画的那张/);
+    // 工具回执：画的那条只剩事实，形状不对的原样保留。
+    const receipts = after.filter((message) => message.role === 'tool');
+    assert.equal(receipts.length, 2);
+    assert.ok(!receipts.some((message) => message.content.includes('base64')));
+    assert.match(receipts[0]!.content, /pictures\/cat\.png/);
+    assert.match(receipts[1]!.content, /not-an-array/);
+    // 经历与工具计量同样干净。
+    const stored = journal
+      .events('peer', ['experienced'])
+      .map((event) => event.content)
+      .join('\n');
+    assert.ok(!stored.includes('base64'));
+    const runs = (
+      journal.db.prepare('SELECT result FROM kernel_tool_runs').all() as { result: string }[]
+    )
+      .map((row) => row.result)
+      .join('\n');
+    assert.ok(!runs.includes('base64'));
+  } finally {
+    journal.close();
+  }
+});

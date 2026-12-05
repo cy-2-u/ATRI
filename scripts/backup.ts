@@ -3,7 +3,7 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
-/** 冷备份数据目录：数据库快照 + custom/wall/sandbox/works 四棵树。用途：
+/** 冷备份数据目录：数据库快照 + custom/wall/sandbox 三棵树。用途：
  *  换机、升级前留后路、每日例行。恢复见 restore.ts。
  *
  *  WAL 模式下直接 copyFileSync 主文件，可能拿到与 wal 对不上的不一致
@@ -45,14 +45,14 @@ try {
 const custom = join(dataDir, 'custom');
 if (statSync(custom, { throwIfNoEntry: false })?.isDirectory())
   copyDir(custom, join(outDir, 'custom'));
-// 与 restore.ts 的恢复清单一一对应：数据库之外她不可再生的东西——墙图、
-// 沙箱目录与她手写的 works 一并冷备（此前只备 db+custom，换机/升级前的
-// 「留后路」会把她的作品漏在旧机器上）。node_modules 与符号链接跳过，
-// 语义与 src/backup.ts 的云备份一致：环境可再生，链接指向不受控。
+// 与 restore.ts 的恢复清单一一对应：数据库之外她不可再生的东西——墙图与
+// 她的工作目录（画、她写的文件、脚本的产出都在这一棵里）一并冷备（此前
+// 只备 db+custom，换机/升级前的「留后路」会把她的作品漏在旧机器上）。
+// node_modules 与符号链接跳过，语义与 src/backup.ts 的云备份一致：环境
+// 可再生，链接指向不受控。
 for (const [name, root] of [
   ['wall', join(dataDir, 'wall')],
   ['sandbox', resolve(process.env.ATRI_SANDBOX_DIR || join(dataDir, 'sandbox'))],
-  ['works', join(dataDir, 'works')],
 ] as const) {
   if (statSync(root, { throwIfNoEntry: false })?.isDirectory() !== true) continue;
   copyDir(root, join(outDir, name));

@@ -1,7 +1,6 @@
 # 自托管模板（docker 引擎）：按需改路径与端口。密码不入库——
 # ATRI_ADMIN_PASSWORD 从同目录 .env 读，缺失直接报错。
-# 沙箱执行经引擎 socket 起「她的窝」容器（容器内嵌套 nsjail 被内核
-# 结构性拒绝，privileged 亦然——审查实测），镜像无需特权。
+# 沙箱执行经引擎 socket 起「她的窝」容器，镜像无需特权。
 services:
   atri:
     build: .
@@ -19,13 +18,12 @@ services:
     environment:
       ATRI_BIND: 0.0.0.0
       ATRI_PORT: 3000
-      # 她的窝（#7 常驻沙箱）：配置镜像即启用常驻容器执行——固定名
-      # atri-sandbox、崩溃自拉起、她攒的环境跨轮保留、cap 全卸 +
-      # pids/内存/CPU 三限。WORKS 必须指宿主侧路径（bind 挂载发生在
-      # 宿主引擎），目录需预先 mkdir 并 chown 1000:1000。留空则退回
-      # nsjail（宿主直跑场景，apt install nsjail）。
+      # 她的窝：配置镜像即启用常驻容器执行——固定名 atri-sandbox、崩溃
+      # 自拉起、她攒的环境跨轮保留、cap 全卸 + pids/内存/CPU 三限。WORKS
+      # 是窝的 /work 在宿主上的真实路径，必须就是数据目录下的 sandbox/
+      # （她的工作目录），属主 1000:1000——窝与文件工具才看的是同一份。
       ATRI_SANDBOX_IMAGE: ${ATRI_SANDBOX_IMAGE:-atri:local}
-      ATRI_SANDBOX_WORKS: ${ATRI_SANDBOX_WORKS:-/srv/atri/data/works}
+      ATRI_SANDBOX_WORKS: ${ATRI_SANDBOX_WORKS:-${ATRI_DATA_DIR:-/srv/atri/data}/sandbox}
       DOCKER_HOST: unix:///var/run/docker.sock
     ports:
       - '${ATRI_BIND:-127.0.0.1}:${ATRI_PORT:-3000}:3000'

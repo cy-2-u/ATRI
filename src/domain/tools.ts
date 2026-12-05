@@ -4,11 +4,52 @@ import { Recollection, type PeerBelief } from './memory.js';
 import { REPLY_PER_DAY } from '../tieba.js';
 import { dayKeyOf } from './rhythm.js';
 import type { ToolHandler } from './mind.js';
-import type { Sandbox } from '../sandbox.js';
+import { SandboxLimitError, type Sandbox } from '../sandbox.js';
+import { sniffMediaMime } from '../wechat/media.js';
 import type { WebTools } from '../web.js';
 import type { ImagePainter } from '../image.js';
 import type { Wall, WallNote } from '../wall.js';
 import type { Stickers } from '../stickers.js';
+
+/** 递到她眼前的图最大这么多：请求体扛不住更大的。 */
+const SIGHT_MAX_BYTES = 2 * 1024 * 1024;
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i;
+
+/** 她有眼睛时把工作目录里的一张图递到她眼前；没有眼睛、不是图、太大都如实说
+ *  ——她画了什么、存了什么，得亲眼看得见才算她的东西。 */
+async function look(
+  sandbox: Sandbox,
+  path: string,
+  note: string,
+  vision: boolean,
+): Promise<Record<string, unknown>> {
+  let file: { bytes: Buffer; path: string };
+  try {
+    file = await sandbox.readFile(path, SIGHT_MAX_BYTES);
+  } catch (error) {
+    // 图是在的，只是太大：如实说，不当成读失败。
+    if (!(error instanceof SandboxLimitError)) throw error;
+    return { path, note: '这张图太大了，看不了画面（上限 2 MB）' };
+  }
+  const sniffed = sniffMediaMime(file.bytes);
+  const mime = sniffed?.startsWith('image/') ? sniffed : undefined;
+  const facts = { path: file.path, ...(mime ? { mime } : {}), bytes: file.bytes.length };
+  if (!mime) return { ...facts, note: '这个文件不是图片' };
+  if (!vision) return { ...facts, note: '这是一张图片：你现在看不到画面，只知道它的大小' };
+  return {
+    ...facts,
+    sights: [{ dataUri: `data:${mime};base64,${file.bytes.toString('base64')}`, note }],
+  };
+}
+
+/** 画好的字节直接递到她眼前（不用再读一遍盘）；太大、她没眼睛就不递。 */
+function seePainted(bytes: Buffer, mime: string, vision: boolean): Record<string, unknown> {
+  if (!vision) return { note: '画好了，但你现在看不到画面' };
+  if (bytes.length > SIGHT_MAX_BYTES) return { note: '画好了，但这张太大了，你看不了画面' };
+  return {
+    sights: [{ dataUri: `data:${mime};base64,${bytes.toString('base64')}`, note: '你刚画的那张' }],
+  };
+}
 
 function text(value: unknown, name: string): string {
   if (typeof value !== 'string' || !value.trim()) throw new TypeError(`${name} 必须是非空文本`);
@@ -47,6 +88,8 @@ export function lifeTools(
     wall?: Wall;
     stickers?: Stickers;
     timezone?: () => string;
+    /** 她的眼睛（渠道支持图片输入）：开着，画完的图与打开的图片她才看得见。 */
+    vision?: () => boolean;
     /** 她的世界（贴吧）：凭 BDUSS 即可逛，像人一样随时用；公开回帖受
      *  平台的防沉迷管着（一天两条）。 */
     tiebaReply?: {
@@ -86,6 +129,8 @@ export function lifeTools(
 ): ToolHandler[] {
   const recollection = new Recollection(journal);
   const herZone = (): string => deps.timezone?.() ?? 'Asia/Shanghai';
+  // 她的眼睛：渠道支持图片输入才开着——画完的图、打开的图片才进她的视野。
+  const canSee = (): boolean => deps.vision?.() === true;
   const tools: ToolHandler[] = [
     {
       definition: {
@@ -605,7 +650,8 @@ export function lifeTools(
       {
         definition: {
           name: 'read_file',
-          description: '读工作目录里的一个文本文件。',
+          description:
+            '读工作目录里的一个文件：文本读出内容；图片（png/jpg/gif/webp）你会亲眼看到画面——想看自己画过什么、脚本画出了什么，打开它。',
           parameters: {
             type: 'object',
             properties: { path: { type: 'string' } },
@@ -614,7 +660,8 @@ export function lifeTools(
           },
         },
         async execute(args) {
-          return sandbox.read(text(args.path, 'path'));
+          const path = text(args.path, 'path');
+          return IMAGE_FILE.test(path) ? look(sandbox, path, path, canSee()) : sandbox.read(path);
         },
       },
       {
@@ -700,11 +747,14 @@ export function lifeTools(
       definition: {
         name: 'draw_image',
         // 提示词格式随引擎走：注册时静态求值会锁死引擎，改为读取时动态
-        // 求值——管理页切换引擎后她下一拍就拿对新格式（beta 实测技巧）。
+        // 求值——管理页切换引擎后她下一拍就拿对格式（beta 实测技巧）。
         get description() {
-          return painter.engine === 'nai'
-            ? '调用 NAI 画图生成一张真实图片文件（存在你的 pictures/ 目录里）。prompt 必须是英文 danbooru tag 串：逗号分隔的英文标签（如 1girl, white hair, looking at viewer, smile, simple background），质量词开头（best quality, masterpiece），复合概念拆成独立 tag，角色名用官方英文 tag；禁止中文、禁止自然句子、禁止引号内对话。想给他看就用 {"type":"image","path":"pictures/文件名"} 发送。画得慢（最多两分钟）；画不成如实说。'
-            : '把想画的东西画成一张真实图片文件（存在你的 pictures/ 目录里）。想给他看就用 {"type":"image","path":"pictures/文件名"} 发送。画得慢（最多两分钟）；画不成如实说。';
+          return (
+            (painter.engine === 'nai'
+              ? '调用 NAI 画图生成一张真实图片文件（存在你的 pictures/ 目录里）。prompt 必须是英文 danbooru tag 串：逗号分隔的英文标签（如 1girl, white hair, looking at viewer, smile, simple background），质量词开头（best quality, masterpiece），复合概念拆成独立 tag，角色名用官方英文 tag；禁止中文、禁止自然句子、禁止引号内对话。'
+              : '把想画的东西画成一张真实图片文件（存在你的 pictures/ 目录里）。') +
+            '画完你会亲眼看到这张图，不满意可以改了重画。想给他看就用 {"type":"image","path":"pictures/文件名"} 发送。画得慢（最多两分钟）；画不成如实说。'
+          );
         },
         parameters: {
           type: 'object',
@@ -725,6 +775,8 @@ export function lifeTools(
           mime: painted.mime,
           bytes: painted.bytes.length,
           note: '画好了，在 pictures/ 里；想给他看就发 image 气泡',
+          // 画完就看见：她得知道自己画成了什么样，才谈得上挑、改、炫耀。
+          ...seePainted(painted.bytes, painted.mime, canSee()),
         };
       },
       mutates: true,
@@ -800,12 +852,16 @@ export function lifeTools(
         if (typeof args.id === 'string' && args.id) {
           const note = wall.note(args.id);
           if (!note) throw new TypeError('朋友圈里没有这一条');
-          let sandboxPath: string | undefined;
+          let image: string | undefined;
+          let extra: Record<string, unknown> = {};
           if (note.image) {
             const bytes = wall.imageBytes(note.image);
             if (bytes) {
               const written = await sandbox.writeBytes(`wall-${note.image}`, Buffer.from(bytes));
-              sandboxPath = written.path;
+              image = written.path;
+              // 翻到带图的那条，图也进她的眼睛（她没眼睛就只知道有图）。
+              const seen = await look(sandbox, image, '朋友圈里的那张图', canSee());
+              extra = seen.sights ? { sights: seen.sights } : { imageNote: seen.note };
             }
           }
           return {
@@ -813,7 +869,8 @@ export function lifeTools(
             from: note.from,
             text: note.text,
             at: note.at,
-            ...(sandboxPath ? { image: sandboxPath } : {}),
+            ...(image ? { image } : {}),
+            ...extra,
             ...reactionsOf(note),
           };
         }

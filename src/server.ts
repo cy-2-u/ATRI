@@ -24,7 +24,6 @@ export interface ServerOptions {
   bridge: WechatBridge;
   stickers: Stickers;
   sandbox?: Sandbox;
-  webConfigured(): boolean;
   /** 配置落库后回调：心跳开关打开时这里立刻补种她的下一拍，不等维护定时器。 */
   onConfigChange?: () => void;
   /** 渠道体检：一个请求并行双测（连通延迟 + system 角色哨兵）。persona
@@ -501,7 +500,7 @@ ${
       enabled: options.sandbox.enabled,
       usage: options.sandbox.usage(),
       sizeLimit: options.sandbox.sizeLimit,
-      ...(await options.sandbox.isolationInfo()),
+      ...options.sandbox.isolationInfo(),
     };
   });
   app.get('/api/sandbox/files', async (request) => {

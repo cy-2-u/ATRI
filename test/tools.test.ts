@@ -198,7 +198,6 @@ test('TOOL_SETS 全集不变量：每个注册工具必须至少进一个白名�
     const unknown = [...whitelisted].filter((name) => !registered.has(name));
     assert.deepEqual(unknown, [], `白名单引用了不存在的工具：${unknown.join('、')}`);
   } finally {
-    sandbox.dispose();
     journal.close();
     rmSync(root, { recursive: true, force: true });
   }
@@ -392,4 +391,90 @@ test('贴吧回帖受平台的防沉迷管着：一天两条、过了她的午�
   now += 2 * 3_600_000;
   assert.equal((await call('第二天了')).left, 1);
   assert.equal(posted, 3);
+});
+
+test('她看得见自己的图：打开图片、画完、翻到带图的朋友圈，画面都递到眼前', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'atri-tools-'));
+  const journal = new Journal(':memory:');
+  const sandbox = new Sandbox(join(root, 'sandbox'), {
+    enabled: () => true,
+    network: () => false,
+    sizeLimitBytes: () => 32 * 1024 * 1024,
+  });
+  const wall = new Wall(journal.db, root);
+  let sees = true;
+  const PNG = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c626001000000ffff03000006000557bfabd40000000049454e44ae426082',
+    'hex',
+  );
+  const tools = new Map(
+    lifeTools(
+      journal,
+      {
+        sandbox,
+        wall,
+        image: {
+          engine: 'nai',
+          paint: async () => ({ bytes: PNG, ext: 'png', mime: 'image/png' }),
+        } as unknown as ImagePainter,
+        vision: () => sees,
+      },
+      Date.now,
+    ).map((tool) => [tool.definition.name, tool]),
+  );
+  const TURN = { id: 't', peer: 'peer', version: 0, kind: 'beat' as const };
+  const run = async (name: string, args: Record<string, unknown>) =>
+    (await tools.get(name)!.execute(args, options(), TURN)) as Record<string, unknown> & {
+      sights?: { dataUri: string; note: string }[];
+    };
+  const picture = `data:image/png;base64,${PNG.toString('base64')}`;
+  try {
+    await sandbox.writeBytes('pictures/a.png', PNG);
+    await sandbox.write('note.txt', 'hi');
+    await sandbox.write('fake.png', 'looks like a picture name');
+
+    // 有眼睛：打开图片，画面进视野，回执文本里只有事实。
+    let result = await run('read_file', { path: 'pictures/a.png' });
+    assert.equal(result.sights?.length, 1);
+    assert.equal(result.sights![0]!.dataUri, picture);
+    assert.equal(result.path, 'pictures/a.png');
+    assert.equal(result.mime, 'image/png');
+    assert.equal(result.bytes, PNG.length);
+    assert.ok(!JSON.stringify(result.path).includes('base64'));
+    // 没眼睛：只告诉她这是张图、多大，不假装看得见。
+    sees = false;
+    result = await run('read_file', { path: 'pictures/a.png' });
+    assert.equal(result.sights, undefined);
+    assert.match(String(result.note), /看不到画面/);
+    sees = true;
+    // 文本照旧读内容；名字像图、内容不是图的如实说。
+    assert.equal((await run('read_file', { path: 'note.txt' })).content, 'hi');
+    assert.match(String((await run('read_file', { path: 'fake.png' })).note), /不是图片/);
+
+    // 画完就看见。
+    result = await run('draw_image', { prompt: 'cat' });
+    assert.ok(String(result.path).startsWith('pictures/'));
+    assert.equal(result.sights![0]!.note, '你刚画的那张');
+    assert.equal(result.sights![0]!.dataUri, picture);
+    sees = false;
+    result = await run('draw_image', { prompt: 'cat' });
+    assert.equal(result.sights, undefined);
+    assert.match(String(result.note), /看不到画面/);
+    sees = true;
+
+    // 翻到带图的朋友圈：图复制进工作目录，也进她的眼睛。
+    await wall.post('him', 'look', 'pictures/a.png', sandbox);
+    const id = wall.notes({ from: 'him' })[0]!.id;
+    result = await run('read_wall', { id });
+    assert.ok(String(result.image).startsWith('wall-'), '图的路径照旧给她');
+    assert.equal((result.sights as { note: string }[])[0]!.note, '朋友圈里的那张图');
+    sees = false;
+    result = await run('read_wall', { id });
+    assert.equal(result.sights, undefined);
+    assert.match(String(result.imageNote), /看不到画面/);
+    assert.ok(String(result.image).startsWith('wall-'));
+  } finally {
+    journal.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

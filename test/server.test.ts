@@ -45,7 +45,6 @@ async function fixture() {
     runtime,
     bridge,
     stickers,
-    webConfigured: () => false,
     channelProbe: async () => ({
       ok: true,
       latencyMs: 1,
