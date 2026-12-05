@@ -23,6 +23,9 @@ export interface EventRow {
 export type Recurrence = 'day' | 'week' | 'month' | 'year';
 const isRecurrence = (value: unknown): value is Recurrence =>
   value === 'day' || value === 'week' || value === 'month' || value === 'year';
+/** 周期心事说出口后，离下一期不到这么久就视为这一期也提过了：同一天不为
+ *  同一件事被拉两次拍。 */
+const RENEW_GRACE_MS = 6 * 3_600_000;
 
 /** 心事（muse 事件的内容）：没说出口的话、惦记的事。有日子的带 dueAt——
  *  到点会把那一拍拉过来；周期性的带 recurring——说出口了自动滚到下一期。 */
@@ -989,10 +992,14 @@ export class Journal {
       const item = alive.get(id);
       if (!item || settled.has(id)) continue;
       if (item.recurring && item.dueAt !== undefined) {
+        let dueAt = nextOccurrence(item.dueAt, item.recurring, now);
+        // 刚提过就别几小时后又提：离下一期太近的这一期算提过了（今天的
+        // 那一期刚问了，或还没到点就提前说了），再往后推一期。
+        if (dueAt - now < RENEW_GRACE_MS) dueAt = nextOccurrence(dueAt, item.recurring, now);
         this.statement('UPDATE kernel_events SET content=? WHERE id=? AND peer=?').run(
           JSON.stringify({
             content: item.content,
-            dueAt: nextOccurrence(item.dueAt, item.recurring, now),
+            dueAt,
             recurring: item.recurring,
             ...(item.unsaid ? { unsaid: true } : {}),
           }),

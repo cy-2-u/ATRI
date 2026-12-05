@@ -61,7 +61,7 @@ test('pullEarlier 只提前不推后：到点的心事把排着的拍拉过来�
   }
 });
 
-test('周期心事说出口即续期：day/week/month/year，落后几期直接追到下一期', () => {
+test('周期心事说出口即续期：day/week/month/year，落后几期直接追到下一期，挨得太近的那期算过', () => {
   const now = Date.UTC(2026, 10, 13);
   const journal = new Journal(':memory:', () => now);
   try {
@@ -97,6 +97,18 @@ test('周期心事说出口即续期：day/week/month/year，落后几期直接�
       journal.setting<string[]>('settled:peer', []),
       [],
       '续期不进了结名单——它还挂着',
+    );
+    // 下一期就在几小时后的（今天那期刚提过，或还没到点就提前说了）：这一期
+    // 算提过了，再往后推一期——同一件事不同一天被拉两次拍。
+    const tonight = journal.worry('peer', null, {
+      content: '每天问他背单词',
+      dueAt: now + 30 * 60_000,
+      recurring: 'day',
+    });
+    journal.settle('peer', [tonight]);
+    assert.equal(
+      journal.worries('peer').find((item) => item.id === tonight)!.dueAt,
+      now + 30 * 60_000 + DAY,
     );
     // 普通心事 settle 后退场；没有日子的周期不是周期。
     const plain = journal.worry('peer', null, { content: '想问他周末有没有空', recurring: 'week' });
