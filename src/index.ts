@@ -34,7 +34,7 @@ import { createServer } from './server.js';
 import { Wall } from './wall.js';
 import { WebDavBackup } from './backup.js';
 import { WorldSim } from './domain/world.js';
-import { Companions } from './domain/companions.js';
+import { People, busyDelay, chatLine } from './domain/people.js';
 
 /** 装配层：把内核、身体、感官与管理面接成一个可运行的进程。
  *  她的一切都在这里获得宿主：数据库、人格、心跳、夜与手眼。 */
@@ -223,8 +223,8 @@ const router = new ModelRouter(() => settings.routes(), httpTransport, {
   },
 });
 
-// 会给她发消息的人：室友、同学、家人。她独处的拍里才翻手机。
-const companions = new Companions(journal, world, router, {
+// 会跟她说话的人：室友在宿舍、同学在课上、爸妈在家。
+const people = new People(journal, world, router, {
   now: Date.now,
   timeZone: () => config().timezone,
   random: Math.random,
@@ -271,7 +271,7 @@ const mind = new Mind(
           if (!response.ok) throw new Error(`短信推送失败（HTTP ${response.status}）`);
         },
       },
-      companions,
+      people,
     },
     Date.now,
   ),
@@ -357,7 +357,7 @@ const material = new LifeMaterial({
   world,
   // 微信的门：她得知道自己发不发得出去。
   wechatRejected: () => bridge.doorClosed,
-  companions,
+  people,
   now: Date.now,
 });
 
@@ -414,11 +414,22 @@ const runtime = new Runtime(journal, mind, {
   timeoutMs: () => config().turnTimeoutMs,
   // 睡着的她收不到消息：睡眠窗内到达的话推迟到醒来——深夜秒回是机器。
   // 离醒来不到半小时的话，他这一声就是闹钟（见 wakeForMessage），她知道
-  // 自己是被吵醒的。白天消息照旧只走 debounce；半句话（连词/逗号收尾）
-  // 多等两秒，下文合并进来一起答，不对着半句抢答。
-  incomingDue: (content: string) => {
+  // 自己是被吵醒的。她在忙也要等：上课时手机搁在抽屉里，和身边的人说话
+  // 时不盯着屏幕（已经在聊了就不挡）。半句话（连词/逗号收尾）多等两秒，
+  // 下文合并进来一起答，不对着半句抢答。
+  incomingDue: (content: string, peer: string) => {
     const c = config();
-    const due = Date.now() + c.debounceMs + trailingDebounce(content);
+    const now = Date.now();
+    const last = journal.conversation(peer, 1).at(-1)?.created_at;
+    const held = busyDelay({
+      inClass: world.inClassAt(now, c.timezone),
+      talking: journal
+        .eventsBetween(peer, ['social'], now - 10 * 60_000, now + 1, 5)
+        .some((event) => chatLine(event)?.via === 'face'),
+      engaged: last !== undefined && now - last < 5 * 60_000,
+      random: Math.random,
+    });
+    const due = now + c.debounceMs + trailingDebounce(content) + held;
     return wakeForMessage(
       due,
       nextWakeAfter(due, c.timezone, c.sleepStart, c.sleepEnd, tonightArousal()),

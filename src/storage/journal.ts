@@ -1236,7 +1236,7 @@ export class Journal {
         this.statement('DELETE FROM kernel_settings WHERE key=?').run(key);
       this.statement('DELETE FROM kernel_settings WHERE key LIKE ?').run(`feel:${old}%`);
       this.statement(
-        "UPDATE OR REPLACE kernel_settings SET key = replace(key, ?1, ?2) WHERE instr(key, ?1) > 0 AND (key LIKE 'settled:%' OR key LIKE 'peer-model:%' OR key LIKE 'notes:%' OR key LIKE 'dm:seen:%')",
+        "UPDATE OR REPLACE kernel_settings SET key = replace(key, ?1, ?2) WHERE instr(key, ?1) > 0 AND (key LIKE 'settled:%' OR key LIKE 'peer-model:%' OR key LIKE 'notes:%' OR key LIKE 'social:seen:%')",
       ).run(old, fresh);
       this.statement('DELETE FROM kernel_peers WHERE id LIKE ?').run(`${old}%`);
     });

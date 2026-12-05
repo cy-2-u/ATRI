@@ -17,8 +17,16 @@ import { dayKeyOf, minutesOfDay } from './rhythm.js';
  *  学期继续过——记得按时往 world.json 里补新学期。 */
 
 export type Scene = 'campus' | 'home';
+/** 她会在的地方：教室、食堂、宿舍、家。谁在身边取决于此刻她在哪。 */
+export type Place = 'class' | 'cafeteria' | 'dorm' | 'home';
+export const PLACE_LABEL: Record<Place, string> = {
+  class: '教室',
+  cafeteria: '食堂',
+  dorm: '宿舍',
+  home: '家',
+};
 /** 会给她发消息的人（chat 存在才算）：style 是说话方式，initiate 是一拍里
- *  主动找她的概率，reply 是她回话后朋友回她的概率（缺省 0.75——已读不回
+ *  主动找她的概率，reply 是她发微信后朋友回她的概率（缺省 0.75——已读不回
  *  也是常态）。 */
 export interface WorldChat {
   style: string;
@@ -30,6 +38,8 @@ export interface WorldCast {
   role: string;
   trait: string;
   where: Scene;
+  /** 这些地方这个人在她身边：室友在宿舍和食堂，同学在教室，爸妈在家。 */
+  near: Place[];
   chat?: WorldChat;
 }
 /** 会给她发消息的人（chat 配置齐全的 cast 成员）。 */
@@ -98,10 +108,21 @@ const weekdayIndex = (at: number, timeZone: string): number =>
   WEEKDAYS.indexOf(
     new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(new Date(at)),
   );
+/** 三顿饭的钟点（分钟）：食堂里室友凑在一桌。 */
+const MEALS: [number, number][] = [
+  [7 * 60, 8 * 60 + 30],
+  [11 * 60 + 30, 13 * 60],
+  [17 * 60, 18 * 60 + 30],
+];
 
 const minute = (wall: string): number => {
   const [h, m] = wall.split(':').map(Number) as [number, number];
   return h * 60 + m;
+};
+const placeOf = (value: unknown, source: string, label: string): Place => {
+  if (value !== 'class' && value !== 'cafeteria' && value !== 'dorm' && value !== 'home')
+    throw new TypeError(`${source}: ${label} 必须是 class、cafeteria、dorm 或 home`);
+  return value;
 };
 
 const sceneOf = (value: unknown, source: string, label: string): Scene => {
@@ -133,11 +154,15 @@ function parseWorld(raw: unknown, source: string): WorldData {
     const chat = c.chat as Record<string, unknown> | undefined;
     if (chat !== undefined && (typeof chat?.style !== 'string' || !chat.style.trim()))
       throw new TypeError(`${source}: cast.${c.name}.chat.style 必须是非空字符串`);
+    const where = sceneOf(c.where, source, `cast.${c.name}.where`);
+    if (!Array.isArray(c.near))
+      throw new TypeError(`${source}: cast.${c.name}.near 必须是地点数组（可空）`);
     return {
       name: c.name as string,
       role: c.role as string,
       trait: c.trait as string,
-      where: sceneOf(c.where, source, `cast.${c.name}.where`),
+      where,
+      near: c.near.map((place, index) => placeOf(place, source, `cast.${c.name}.near[${index}]`)),
       ...(chat
         ? {
             chat: {
@@ -316,6 +341,33 @@ export class WorldSim {
     this.journal.setSetting('world:state', { ...state, stepped: true });
   }
 
+  /** 她此刻在哪：课表上有课就在教室，三顿饭在食堂，其余醒着的时间在
+   *  宿舍（假期整天在家）。粗粒度的钟点够用了——她自己和谁在一起才是要紧的。 */
+  private placeAt(now: number, timeZone: string, term: WorldTerm): Place {
+    if (term.scene === 'home') return 'home';
+    const at = minutesOfDay(now, timeZone);
+    const slots = term.days?.[weekdayIndex(now, timeZone)] ?? [];
+    if (slots.some((slot) => at >= minute(slot.start) && at < minute(slot.end))) return 'class';
+    return MEALS.some(([from, to]) => at >= from && at < to) ? 'cafeteria' : 'dorm';
+  }
+
+  /** 她此刻在不在上课（他的消息要等一等的那会儿）。 */
+  inClassAt(now: number, timeZone: string): boolean {
+    return this.placeAt(now, timeZone, this.termOf(now, timeZone)) === 'class';
+  }
+
+  /** 谁在她身边：室友在宿舍和食堂，同学在课上，爸妈在家。 */
+  presence(now: number, timeZone: string): { place: Place; people: WorldCast[] } {
+    const term = this.termOf(now, timeZone);
+    const place = this.placeAt(now, timeZone, term);
+    return {
+      place,
+      people: this.data.cast.filter(
+        (person) => person.where === term.scene && person.near.includes(place),
+      ),
+    };
+  }
+
   /** 课表此刻：一句资料。假期说假期，考试周说考试周，教学周四态。 */
   private scheduleNow(now: number, timeZone: string, term: WorldTerm): string {
     if (term.scene === 'home') return term.note ?? '放假在家';
@@ -338,6 +390,7 @@ export class WorldSim {
     timeZone: string,
   ): {
     note: string;
+    place: string;
     cast: { name: string; role: string; trait: string }[];
     schedule: string;
     today: string[];
@@ -346,6 +399,7 @@ export class WorldSim {
     const state = this.load(now, timeZone);
     const term = this.termOf(now, timeZone);
     const elapsed = this.elapsedDays(term, now);
+    const { place } = this.presence(now, timeZone);
     const teaching = term.days?.some((day) => day.length);
     const when =
       term.scene === 'home'
@@ -369,6 +423,7 @@ export class WorldSim {
       // 怎么用这份资料（被问今天过得怎么样时有真事可说、不必每拍汇报）
       // 在系统提示里说一次，这里只给此刻的事实。
       note: `现在是${when}${term.note ? `：${term.note}` : ''}。`,
+      place: PLACE_LABEL[place],
       // 人在场就够：chat 里的文风与概率是给 Companions 的，不进她的材料。
       cast: this.data.cast
         .filter((person) => person.where === term.scene)

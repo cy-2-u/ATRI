@@ -22,10 +22,11 @@ export interface RuntimeOptions {
   onComposing?(peer: string, active: boolean): Promise<void>;
   onError(error: unknown): void;
   timeoutMs: number | (() => number);
-  /** 入站消息的可用时刻；参数是这条消息的文本（半句判定用）。缺省
-   *  now+debounce。注入时完全接管——睡眠窗把深夜消息推迟到醒来、
-   *  半句话多等一拍，都是装配层的事，内核不懂时区与语感。 */
-  incomingDue?(content: string): number;
+  /** 入站消息的可用时刻；参数是这条消息的文本（半句判定用）与它的发送
+   *  方。缺省 now+debounce。注入时完全接管——睡眠窗把深夜消息推迟到醒来、
+   *  她在忙时隔一会儿再看、半句话多等一拍，都是装配层的事，内核不懂时区
+   *  与语感。 */
+  incomingDue?(content: string, peer: string): number;
   debounceMs?: number | (() => number);
   concurrency: number | (() => number);
   /** 聊完后的安静期下限：无论节拍怎么算，聊完至少这么久她才可能主动
@@ -178,7 +179,8 @@ export class Runtime {
       peer,
       key,
       content,
-      this.options.incomingDue?.(content) ?? Date.now() + numeric(this.options.debounceMs ?? 0),
+      this.options.incomingDue?.(content, peer) ??
+        Date.now() + numeric(this.options.debounceMs ?? 0),
     );
     if (accepted) {
       this.active.get(peer)?.controller.abort();

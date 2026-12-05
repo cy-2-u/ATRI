@@ -1,5 +1,5 @@
 import type { Journal } from '../storage/journal.js';
-import { chatLine } from './companions.js';
+import { chatLine } from './people.js';
 import { Recollection, type PeerBelief } from './memory.js';
 import { instant } from './rhythm.js';
 import type { ToolHandler } from './mind.js';
@@ -65,8 +65,17 @@ export function lifeTools(
       configured(): boolean;
       push(text: string): Promise<void>;
     };
-    /** 她手机里的人（朋友、家人）：message_friend 的收件人名单。 */
-    companions?: { people(): { name: string; role: string }[] };
+    /** 她身边的人（室友、同学、家人）：say 的对象与回话。 */
+    people?: {
+      people(): { name: string; role: string }[];
+      knows(name: string): boolean;
+      talk(
+        peer: string,
+        turnId: string,
+        who: string,
+        text: string,
+      ): Promise<{ via: 'face' | 'text'; reply?: string }>;
+    };
   },
   /** 时钟：短信的深夜判定与限频读它（测试注入假钟）。 */
   now: () => number = Date.now,
@@ -111,7 +120,7 @@ export function lifeTools(
       definition: {
         name: 'read_history',
         description:
-          '查阅聊天记录：给 ids 就精确取回那几条（记忆或念头 sources 里的原文用它核对），不给则返回最近若干条。',
+          '查阅聊天记录：给 ids 就精确取回那几条（记忆 sources 里的原文用它核对），不给则返回最近若干条。',
         parameters: {
           type: 'object',
           properties: {
@@ -123,8 +132,8 @@ export function lifeTools(
       },
       async execute(args, _options, turn) {
         const render = (row: { id: string; kind: string; content: string; created_at: number }) => {
-          // 朋友的消息不是「他/你」二分的对话：带名字原样给回。
-          const line = row.kind === 'dm' ? chatLine(row) : undefined;
+          // 身边的人的话不是「他/你」二分的对话：带名字原样给回。
+          const line = row.kind === 'social' ? chatLine(row) : undefined;
           if (line)
             return {
               id: row.id,
@@ -559,35 +568,41 @@ export function lifeTools(
     },
     mutates: true,
   });
-  // 给朋友发微信：只往她自己的手机里写一行（dm 事件），不惊动任何人；
-  // 朋友回不回是他们那边的事（Companions）。
-  const friends = deps.companions?.people();
-  if (friends?.length)
+  // 跟身边的人说话：在身边（资料 people 里列着的）就是当面说，对方当场
+  // 回她；不在身边才是发微信，对方有自己的事，隔几拍才可能回（People）。
+  const people = deps.people;
+  const folks = people?.people();
+  if (people && folks?.length)
     tools.push({
       definition: {
-        name: 'message_friend',
-        description: '给朋友发微信：回他们发来的，或主动找谁说说话。朋友有自己的事，不一定马上回。',
+        name: 'say',
+        description:
+          '跟身边的人说句话（室友、同学、家人）。此刻在你身边的就是当面说，对方会回你；不在身边的是发微信，对方有自己的事，不一定马上回。想接着聊就再说一次。',
         parameters: {
           type: 'object',
           properties: {
-            to: {
-              type: 'string',
-              enum: friends.map((person) => person.name),
-              description: '发给谁',
-            },
-            text: { type: 'string', description: '消息正文，一两句' },
+            who: { type: 'string', enum: folks.map((person) => person.name) },
+            text: { type: 'string', description: '你说的话，一两句' },
           },
-          required: ['to', 'text'],
+          required: ['who', 'text'],
           additionalProperties: false,
         },
       },
       async execute(args, _options, turn) {
-        const who = text(args.to, 'to');
-        if (!friends.some((person) => person.name === who))
-          throw new TypeError('这个人不在你的手机里');
+        const who = text(args.who, 'who');
+        if (!people.knows(who)) throw new TypeError('你不认识这个人：名字从资料 people 里照抄');
         const content = text(args.text, 'text').slice(0, 300);
-        journal.appendEvent(turn.peer, turn.id, 'dm', { dir: 'out', who, text: content });
-        return { ok: true, to: who, text: content };
+        const spoken = await people.talk(turn.peer, turn.id, who, content);
+        if (spoken.via === 'text')
+          return {
+            via: 'text',
+            to: who,
+            text: content,
+            note: '微信发出去了，对方有自己的事，有空才回',
+          };
+        return spoken.reply
+          ? { via: 'face', to: who, text: content, reply: spoken.reply }
+          : { via: 'face', to: who, text: content, silent: true, note: `${who}没接话` };
       },
       mutates: true,
     });
@@ -884,7 +899,7 @@ export const TOOL_SETS = {
     'read_wall',
     ...HAND_AND_EYE,
     ...HER_WORLD,
-    'message_friend',
+    'say',
   ],
   beat: [
     'search_memory',
@@ -895,7 +910,7 @@ export const TOOL_SETS = {
     'read_wall',
     ...HAND_AND_EYE,
     ...HER_WORLD,
-    'message_friend',
+    'say',
     'send_sms',
   ],
   diary: ['search_memory', 'read_history', 'remember', 'write_journal'],

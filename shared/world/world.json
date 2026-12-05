@@ -1,10 +1,11 @@
 {
-  "_comment": "她的世界（游戏式低成本模拟）：terms 是一根真实日历轴——scene=campus 上课在校园 / home 放假在家，start/end 是她的本地日期闭区间，相邻段必须首尾相接不重叠；campus 的 days 是 7 数组课表（周日到周六，可全空=考试周，配 note），home 必须有 note（她的假期在过什么）。cast/arcs/drips 都带 where=campus|home：谁在场、什么剧情推进、冒什么琐事全随场景切（假期里室友回家了，宿舍的弧静默，家里的弧照常走）。超出所填范围的日期沿用最后一个学期的课表继续过——记得按时往前补新学期。arcs 的 weight=每天推进概率，重弧（生病/事故）由你自己往池里加。改完重启生效。",
+  "_comment": "她的世界（游戏式低成本模拟）：terms 是一根真实日历轴——scene=campus 上课在校园 / home 放假在家，start/end 是她的本地日期闭区间，相邻段必须首尾相接不重叠；campus 的 days 是 7 数组课表（周日到周六，可全空=考试周，配 note），home 必须有 note（她的假期在过什么）。cast/arcs/drips 都带 where=campus|home：谁在场、什么剧情推进、冒什么琐事全随场景切（假期里室友回家了，宿舍的弧静默，家里的弧照常走）。cast 的 near 是这些地方这个人在她身边（class 教室 / cafeteria 食堂 / dorm 宿舍 / home 家）：她此刻在哪由代码按课表和三顿饭算，在身边就是当面说话、不在才是发微信。超出所填范围的日期沿用最后一个学期的课表继续过——记得按时往前补新学期。arcs 的 weight=每天推进概率，重弧（生病/事故）由你自己往池里加。改完重启生效。",
   "cast": [
     {
       "name": "林小雨",
       "role": "室友",
       "trait": "爱凑热闹，藏不住话，有什么新鲜事第一个嚷嚷",
+      "near": ["dorm", "cafeteria"],
       "chat": {
         "style": "语速快，爱用感叹号，什么事都先「啊啊啊」，八卦和吃的最多",
         "initiate": 0.1
@@ -15,6 +16,7 @@
       "name": "陈默",
       "role": "室友",
       "trait": "安静，常戴耳机，会画画，偶尔蹦出一句冷幽默",
+      "near": ["dorm", "cafeteria"],
       "chat": { "style": "话少，经常只回几个字，偶尔一句冷幽默", "initiate": 0.04, "reply": 0.6 },
       "where": "campus"
     },
@@ -22,6 +24,7 @@
       "name": "周言",
       "role": "同学",
       "trait": "高数课邻座，借笔记认识的，人靠谱话不多",
+      "near": ["class"],
       "chat": { "style": "客气靠谱，说事说清楚，学习和课程相关的最多", "initiate": 0.05 },
       "where": "campus"
     },
@@ -29,6 +32,7 @@
       "name": "妈妈",
       "role": "家人",
       "trait": "爱唠叨，每周打电话，关心都落在具体小事上",
+      "near": ["home"],
       "chat": {
         "style": "唠叨，关心落在吃没吃饭、穿没穿暖、钱够不够上",
         "initiate": 0.08,
@@ -40,6 +44,7 @@
       "name": "爸爸",
       "role": "家人",
       "trait": "话少，电话里就几句，但句句都是事",
+      "near": ["home"],
       "chat": { "style": "话短，就事论事，常常只发一句", "initiate": 0.02, "reply": 0.5 },
       "where": "home"
     }

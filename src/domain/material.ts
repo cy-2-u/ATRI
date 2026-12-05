@@ -28,7 +28,8 @@ import type { EmbeddingClient } from './embeddings.js';
 import type { Stickers } from '../stickers.js';
 import type { Wall } from '../wall.js';
 import type { WorldSim } from './world.js';
-import { chatLine, type Companions } from './companions.js';
+import { PLACE_LABEL } from './world.js';
+import { chatLine, type People } from './people.js';
 
 /** 心思的整套账：情绪（模型宣布、代码计时）、冲动与赌气（纯代码算）。 */
 interface Pulse {
@@ -321,9 +322,9 @@ function renderExperience(
     else if (tool === 'keep_commitment') brief = '记下了一个约定';
     else if (tool === 'resolve_commitment') brief = '了结了一个约定';
     else if (tool === 'write_journal') brief = '写了日记';
-    else if (tool === 'message_friend') {
-      const sent = (result as { to?: string; text?: string } | undefined) ?? {};
-      brief = `给${sent.to ?? '朋友'}发微信——「${(sent.text ?? '').slice(0, 60)}」`;
+    else if (tool === 'say') {
+      const said = (result as { to?: string; text?: string; via?: string } | undefined) ?? {};
+      brief = `跟${said.to ?? '身边的人'}${said.via === 'face' ? '当面' : '发微信'}说——「${(said.text ?? '').slice(0, 60)}」`;
     } else if (tool === 'send_sms') {
       const sms = (result as { text?: string } | undefined)?.text ?? '';
       brief = sms ? `给他发了条短信——「${sms.slice(0, 60)}」` : '给他发了条短信';
@@ -365,8 +366,8 @@ export interface MaterialDeps {
   /** 微信的门：他上次说话以来她的消息被拒过（额度用尽）。装配层给，
    *  没给就当门没拒过。 */
   wechatRejected?(): boolean;
-  /** 朋友的消息：独处的拍里先看有没有人找她，再把她手机上的对话浮进材料。 */
-  companions?: Companions;
+  /** 她身边的人：独处的拍里先看有没有人跟她说话，再把身边与对话浮进材料。 */
+  people?: People;
   now(): number;
 }
 
@@ -861,13 +862,16 @@ export class LifeMaterial {
     // 世界的钟在 beat 拍推进：拍间世界不存在，她的注意力到了世界才走。
     // chat/beat 都注入现成状态——被问「今天过得怎么样」时她有真事可说。
     if (turn.kind === 'beat' && this.deps.world) this.deps.world.step(now, timeZone);
-    // 独处的拍她才翻手机：这会儿有没有人找她（一次小调用，最多一条）。
-    if (turn.kind === 'beat' && this.deps.companions) await this.deps.companions.deliver(peer, now);
-    const friends = this.friends(peer, now, timeZone);
+    // 独处的拍才轮得到身边的人开口（一次小调用，最多一个人）。
+    if (turn.kind === 'beat' && this.deps.people) await this.deps.people.deliver(peer, now);
+    const people = this.deps.people ? this.people(peer, now, timeZone) : undefined;
+    const busy = turn.kind === 'chat' ? this.busyAt(peer, lastReceived, timeZone) : undefined;
     const worries = journal.worries(peer);
     const material = {
       mode: turn.kind,
-      time: renderTimeGap(now, turn.kind === 'chat' ? basis : lastReceived, timeZone),
+      time:
+        renderTimeGap(now, turn.kind === 'chat' ? basis : lastReceived, timeZone) +
+        (busy ? `。${busy}` : ''),
       ...(sleepMissed ? { sleepMissed } : {}),
       ...(wokeFromSleep ? { wokeFromSleep } : {}),
       ...(wokeBy ? { wokeBy } : {}),
@@ -877,7 +881,7 @@ export class LifeMaterial {
       ...(story ? { selfStory: story } : {}),
       ...(him ? { himModel: him } : {}),
       abilities: this.abilities(),
-      ...(friends ? { friends } : {}),
+      ...(people ? { people } : {}),
       ...(workdir?.length ? { workdir: workdir.slice(0, 30) } : {}),
       ...(gallery?.length
         ? {
@@ -966,35 +970,45 @@ export class LifeMaterial {
     return { material };
   }
 
-  /** 她手机上别人的消息（一天内）：没看过的单列（带 id，能当来源引用），
-   *  最近几句作上下文。浮进材料就算看过——游标推进，下回不再算新的。 */
-  private friends(peer: string, now: number, timeZone: string) {
+  /** 身边的人（一天内）：此刻她在哪、谁在身边，他们说过什么。没看过的
+   *  单列（带 id，能当来源引用），最近几句按人归堆。浮进材料就算看过——
+   *  游标推进，下回不再算新的。 */
+  private people(peer: string, now: number, timeZone: string) {
     const journal = this.deps.journal;
-    const cursor = journal.setting<number>(`dm:seen:${peer}`, 0);
+    const presence = this.deps.world?.presence(now, timeZone);
+    const cursor = journal.setting<number>(`social:seen:${peer}`, 0);
     const rows = journal
-      .eventsBetween(peer, ['dm'], now - 24 * 3_600_000, now + 1, 60)
+      .eventsBetween(peer, ['social'], now - 24 * 3_600_000, now + 1, 60)
       .flatMap((event) => {
         const line = chatLine(event);
         return line ? [{ id: event.id, ...line }] : [];
       });
-    if (!rows.length) return undefined;
     const newest = Math.max(cursor, ...rows.filter((row) => row.dir === 'in').map((row) => row.at));
-    if (newest !== cursor) journal.setSetting(`dm:seen:${peer}`, newest);
+    if (newest !== cursor) journal.setSetting(`social:seen:${peer}`, newest);
     const unread = rows.filter((row) => row.dir === 'in' && row.at > cursor);
     // 最近几句按人归堆：几个人的话混在一条流水里读不出谁在跟谁说。
     const threads = new Map<string, string[]>();
     for (const row of rows.slice(-6)) {
       const lines = threads.get(row.who) ?? [];
       const at = hm(minutesOfDay(row.at, timeZone));
-      lines.push(`${row.dir === 'in' ? '对方' : '我'}：${row.text}（${at}）`);
+      lines.push(
+        `${row.dir === 'in' ? row.who : '你'}：${row.text}（${at}${row.via === 'text' ? '，微信' : ''}）`,
+      );
       threads.set(row.who, lines);
     }
     return {
+      ...(presence
+        ? {
+            place: `你此刻在${PLACE_LABEL[presence.place]}`,
+            near: presence.people.map((person) => person.name),
+          }
+        : {}),
       ...(unread.length
         ? {
-            unread: unread.map(({ id, who, text, at }) => ({
+            unread: unread.map(({ id, who, via, text, at }) => ({
               id,
               who,
+              via: via === 'face' ? '当面' : '微信',
               text,
               at: hm(minutesOfDay(at, timeZone)),
             })),
@@ -1002,6 +1016,18 @@ export class LifeMaterial {
         : {}),
       recent: [...threads].map(([who, lines]) => ({ who, lines })),
     };
+  }
+
+  /** 她刚才在忙：他说话时她在上课、或正和身边的人说话——回复晚是晚在
+   *  这上面，材料如实说，她不必为晚回编理由。 */
+  private busyAt(peer: string, at: number | undefined, timeZone: string): string | undefined {
+    if (at === undefined || !this.deps.world) return undefined;
+    if (this.deps.world.inClassAt(at, timeZone))
+      return '他这条消息发来时你在上课，手机静音，刚才才看到';
+    const talking = this.deps.journal
+      .eventsBetween(peer, ['social'], at - 10 * 60_000, at + 1, 5)
+      .some((event) => chatLine(event)?.via === 'face');
+    return talking ? '他发消息时你正和身边的人说话，刚才才看到手机' : undefined;
   }
 
   /** 没送到的气泡（unknown 挂起 + 近一小时 failed 的死件）及其原因：
@@ -1078,14 +1104,14 @@ export class LifeMaterial {
       ? '这是你睡着后的梦：以第一人称回看上面的真实对话，为这一天写日记——日记是你醒来后记得的那部分梦，白天的事在梦里被重新看见、被赋予真实的心情。'
       : '以第一人称回看上面的真实对话，为这一天写日记。';
     const worldToday = this.deps.world?.diaryEvents(now, timeZone) ?? [];
-    // 今天手机上和别人聊了什么：朋友也是她的日子，日记里可以写他们。
+    // 今天和身边的人聊了什么：朋友也是她的日子，日记里可以写他们。
     const friendChats = journal
-      .eventsBetween(peer, ['dm'], now - 36 * 3_600_000, now + 1, 60)
+      .eventsBetween(peer, ['social'], now - 36 * 3_600_000, now + 1, 60)
       .flatMap((event) => {
         const line = chatLine(event);
         return line
           ? [
-              `${line.dir === 'out' ? `我→${line.who}` : line.who}：${line.text}（${clock(line.at, timeZone)}）`,
+              `${line.dir === 'out' ? `我→${line.who}` : line.who}${line.via === 'text' ? '（微信）' : '（当面）'}：${line.text}（${clock(line.at, timeZone)}）`,
             ]
           : [];
       });

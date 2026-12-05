@@ -23,8 +23,14 @@ const CLAMPED = Date.parse('2028-03-01T10:30:00+08:00'); // Intl 实证周三，
 
 const DATA = {
   cast: [
-    { name: '林小雨', role: '室友', trait: '爱凑热闹', where: 'campus' },
-    { name: '妈妈', role: '家人', trait: '爱唠叨', where: 'home' },
+    {
+      name: '林小雨',
+      role: '室友',
+      trait: '爱凑热闹',
+      where: 'campus',
+      near: ['dorm', 'cafeteria'],
+    },
+    { name: '妈妈', role: '家人', trait: '爱唠叨', where: 'home', near: ['home'] },
   ],
   terms: [
     {
