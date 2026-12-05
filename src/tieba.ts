@@ -268,6 +268,26 @@ export interface TiebaFeed {
 export const feedDue = (feed: TiebaFeed | undefined, now: number): boolean =>
   feed === undefined || now - feed.at >= FEED_EVERY_MS;
 
+/** 她收到的赞与回复（平台消息中心 replyme/agreeme 两接口的映射）：打开
+ *  贴吧才拉——平时免打扰攒着，一打开全弹出来，像人解锁手机那样。 */
+export interface TiebaNotice {
+  /** 平台事件 id（回复的楼层号 / 赞的事件号）：水位防重的原料。 */
+  id: string;
+  kind: 'reply' | 'agree';
+  /** 对方（社区昵称优先，用户名垫底）。 */
+  who: string;
+  forum: string;
+  tid: string;
+  title: string;
+  /** 她的那一楼（被回复/被赞的楼层号），逛回去就落在原地。 */
+  pid?: string;
+  /** 对方说的话（回复才有；赞只有「谁赞了哪句」）。 */
+  content?: string;
+  /** 她的原文。 */
+  quote?: string;
+  at: number;
+}
+
 /** 风控熔断专用错误：上层据此区分「今天别再试」与普通失败。 */
 export class TiebaBlocked extends Error {
   constructor(
@@ -476,6 +496,45 @@ export class Tieba {
         this.floorCache.delete(this.floorCache.keys().next().value as string);
       return floors;
     });
+  }
+
+  /** 她的消息中心（c/u/feed/replyme + agreeme）：回复我的与赞我的。两个
+   *  App 读接口把 BDUSS 放进签名参数即认登录态（真机实证 GET/表单同收，
+   *  取 GET——与吧列表同一通道）。打开贴吧才拉，频率由她的动作决定；
+   *  两个接口并发一次拿全，同刻双打由 once 去重。 */
+  async notices(): Promise<TiebaNotice[]> {
+    this.assertOpen();
+    const bduss = bdussOf(this.options.cookie());
+    if (!bduss) throw new TypeError('你的贴吧号没登着');
+    return this.once('notices', async () => {
+      const [replies, agrees] = await Promise.all([
+        this.feedMe('/c/u/feed/replyme', bduss, 'reply_list', mapReplyMe),
+        this.feedMe('/c/u/feed/agreeme', bduss, 'agree_list', mapAgreeMe),
+      ]);
+      return [...replies, ...agrees].sort((a, b) => a.at - b.at);
+    });
+  }
+
+  /** 消息单接口：error_code 非 0 照常报人话；列表缺省视为空（平台的空
+   *  消息中心就是不返回这个 key）。 */
+  private async feedMe(
+    path: string,
+    bduss: string,
+    key: string,
+    map: (list: unknown[]) => TiebaNotice[],
+  ): Promise<TiebaNotice[]> {
+    const { body } = await this.app(path, {
+      BDUSS: bduss,
+      _client_version: CLIENT_VERSION,
+      _phone_imei: '000000000000000',
+    });
+    const data = body as { error_code?: unknown; error_msg?: unknown };
+    if (data.error_code !== undefined && Number(data.error_code) !== 0)
+      throw new Error(
+        `贴吧消息拉取被拒（${data.error_code}）：${String(data.error_msg ?? '未知原因').slice(0, 80)}`,
+      );
+    const list = (body as Record<string, unknown>)[key];
+    return Array.isArray(list) ? map(list) : [];
   }
 
   /** 回帖（tiebac protobuf 发帖）：开关闸在这里收口（回复频率由她自己拿
@@ -730,6 +789,120 @@ export class Tieba {
       }
     });
   }
+}
+
+/** 回复我的（replyme 的 reply_list）：谁回了她的哪一楼，楼号与双方原话
+ *  都随行。pid 取 quote_pid——那是被回复的她的楼，逛回去正落在原地。 */
+export function mapReplyMe(list: unknown[]): TiebaNotice[] {
+  const out: TiebaNotice[] = [];
+  for (const raw of list) {
+    const item = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    const id = String(item.post_id ?? '');
+    const tid = String(item.thread_id ?? '');
+    const at = Number(item.time) * 1000;
+    if (!id || !tid || !Number.isFinite(at)) continue;
+    const who = replyer(item);
+    out.push({
+      id,
+      kind: 'reply',
+      who,
+      forum: String(item.fname ?? '').trim(),
+      tid,
+      title: String(item.title ?? '').trim(),
+      pid: String(item.quote_pid ?? '') || id,
+      content: String(item.content ?? '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 120),
+      quote: String(item.quote_content ?? '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 120),
+      at,
+    });
+  }
+  return out;
+}
+
+/** 赞我的（agreeme 的 agree_list）：谁赞了她的哪一楼。被赞的楼全文在
+ *  post_info.content 的 text 段（与楼层正文同款形态）；平台标了 is_del
+ *  的跳过——删了的赞不该再响。 */
+export function mapAgreeMe(list: unknown[]): TiebaNotice[] {
+  const out: TiebaNotice[] = [];
+  for (const raw of list) {
+    const item = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    const id = String(item.id ?? '');
+    const tid = String(item.thread_id ?? '');
+    const at = Number(item.time ?? item.op_time) * 1000;
+    if (!id || !tid || !Number.isFinite(at) || String(item.is_del ?? '0') === '1') continue;
+    const who =
+      item.agreeer && typeof item.agreeer === 'object'
+        ? String(
+            (item.agreeer as { name_show?: unknown }).name_show ||
+              (item.agreeer as { name?: unknown }).name ||
+              '',
+          ).trim()
+        : '';
+    const info =
+      item.thread_info && typeof item.thread_info === 'object'
+        ? (item.thread_info as Record<string, unknown>)
+        : {};
+    const post =
+      item.post_info && typeof item.post_info === 'object'
+        ? (item.post_info as { content?: unknown })
+        : undefined;
+    const quote = Array.isArray(post?.content)
+      ? (post!.content as unknown[])
+          .map((part) =>
+            part && typeof part === 'object'
+              ? String((part as { text?: unknown }).text ?? '')
+              : String(part),
+          )
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 120)
+      : '';
+    out.push({
+      id,
+      kind: 'agree',
+      who,
+      forum: String(info.fname ?? '').trim(),
+      tid,
+      title: String(info.title ?? '').trim(),
+      pid: String(item.post_id ?? '') || undefined,
+      quote,
+      at,
+    });
+  }
+  return out;
+}
+
+const replyer = (item: Record<string, unknown>): string =>
+  item.replyer && typeof item.replyer === 'object'
+    ? String(
+        (item.replyer as { name_show?: unknown }).name_show ||
+          (item.replyer as { name?: unknown }).name ||
+          '',
+      ).trim()
+    : '';
+
+/** 水位：只弹上次没见过的。首拉只立基线不弹历史（接入那刻之前攒的旧账
+ *  不算「攒下的」）；同秒多条靠平台事件 id 防重；账本封顶，来回滚不膨胀。 */
+export const SEEN_MAX = 100;
+export interface TiebaSeen {
+  at: number;
+  ids: string[];
+}
+export function pickNotices(
+  fresh: TiebaNotice[],
+  seen: TiebaSeen | undefined,
+  now: number,
+): { notices: TiebaNotice[]; seen: TiebaSeen } {
+  const known = new Set(seen?.ids ?? []);
+  const notices = seen === undefined ? [] : fresh.filter((n) => !known.has(n.id));
+  const ids = [...new Set([...fresh.map((n) => n.id), ...known])].slice(-SEEN_MAX);
+  return { notices, seen: { at: now, ids } };
 }
 
 /** App 响应映射为她的世界素材：abstract 是段落数组或字符串（两种形态

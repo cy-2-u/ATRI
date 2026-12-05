@@ -8,14 +8,18 @@ import {
   encodeAddFloor,
   encodeAddPost,
   feedDue,
+  mapAgreeMe,
   mapForum,
+  mapReplyMe,
   mapThread,
   parseAddPost,
   pbFields,
   pcSign,
+  pickNotices,
   stokenOf,
   tiebaSign,
 } from '../src/tieba.js';
+import type { TiebaNotice } from '../src/tieba.js';
 
 test('吧列表映射：thread_list 字段抽取，abstract 双形态兼容，tid 去重', () => {
   const threads = mapForum([
@@ -49,6 +53,96 @@ test('吧列表映射：thread_list 字段抽取，abstract 双形态兼容，ti
   assert.equal(threads[1]!.replies, 1235);
   assert.equal(threads[1]!.excerpt, '所有鲸鱼听我口令：+3');
   assert.deepEqual(mapForum([]), []);
+});
+
+test('消息映射：回复我的带双方原话与她的楼层号，赞我的跳过平台已删', () => {
+  const replies = mapReplyMe([
+    {
+      post_id: '154215894073',
+      thread_id: '11254939200',
+      time: '1796449777',
+      fname: '大肥鱼',
+      title: '鱼们能接受主人喊自己猪吗',
+      content: '懒鱼来了',
+      quote_content: '叫猪可以，喂小鱼干也行。',
+      replyer: { name: 'XHZPVP', name_show: '东百臭鱼王' },
+      quote_pid: '154214090426',
+    },
+    { post_id: '9', thread_id: '9', time: '不是数字' },
+    {},
+  ]);
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0]!.kind, 'reply');
+  assert.equal(replies[0]!.id, '154215894073');
+  assert.equal(replies[0]!.who, '东百臭鱼王');
+  assert.equal(replies[0]!.pid, '154214090426');
+  assert.equal(replies[0]!.forum, '大肥鱼');
+  assert.equal(replies[0]!.content, '懒鱼来了');
+  assert.equal(replies[0]!.quote, '叫猪可以，喂小鱼干也行。');
+  assert.equal(replies[0]!.at, 1796449777 * 1000);
+
+  const agrees = mapAgreeMe([
+    {
+      id: '94552061',
+      thread_id: '11254939200',
+      post_id: '154214090426',
+      time: '1796400652',
+      is_del: '0',
+      agreeer: { name: 'key7869', name_show: '笙岚' },
+      thread_info: { title: '鱼们能接受主人喊自己猪吗', fname: '大肥鱼' },
+      post_info: { content: [{ text: '叫猪可以' }, { text: '喂小鱼干也行。' }] },
+    },
+    { id: '94552062', thread_id: '11254939200', time: '1796400660', is_del: '1' },
+    {},
+  ]);
+  assert.equal(agrees.length, 1);
+  assert.equal(agrees[0]!.kind, 'agree');
+  assert.equal(agrees[0]!.who, '笙岚');
+  assert.equal(agrees[0]!.quote, '叫猪可以 喂小鱼干也行。');
+  assert.deepEqual(mapAgreeMe([]), []);
+});
+
+test('通知水位：首拉立基线不弹历史，之后只弹没见过的，账本封顶不膨胀', () => {
+  const now = 1_800_000_000_000;
+  const fresh: TiebaNotice[] = [
+    { id: 'a1', kind: 'agree', who: '甲', forum: '吧', tid: '1', title: '帖', at: now - 1000 },
+    { id: 'a2', kind: 'agree', who: '乙', forum: '吧', tid: '1', title: '帖', at: now - 999 },
+  ];
+  // 首拉：立基线，一个都不弹——接入那刻之前的旧账不算「攒下的」。
+  const first = pickNotices(fresh, undefined, now);
+  assert.deepEqual(first.notices, []);
+  assert.equal(first.seen.ids.length, 2);
+  // 同一批再拉：不重弹。
+  assert.deepEqual(pickNotices(fresh, first.seen, now).notices, []);
+  // 新货来了：只弹没见过的。
+  const newer: TiebaNotice[] = [
+    ...fresh,
+    {
+      id: 'r1',
+      kind: 'reply',
+      who: '丙',
+      forum: '吧',
+      tid: '1',
+      title: '帖',
+      content: '来了',
+      quote: '原话',
+      at: now,
+    },
+  ];
+  const third = pickNotices(newer, first.seen, now);
+  assert.equal(third.notices.length, 1);
+  assert.equal(third.notices[0]!.id, 'r1');
+  // 账本封顶：最老的滚出去，来回滚不膨胀。
+  const many: TiebaNotice[] = Array.from({ length: 150 }, (_, i) => ({
+    id: `x${i}`,
+    kind: 'agree',
+    who: '',
+    forum: '',
+    tid: '1',
+    title: '',
+    at: now,
+  }));
+  assert.equal(pickNotices(many, undefined, now).seen.ids.length, 100);
 });
 
 test('楼层映射：content 数组拼正文，pid/楼层号/作者身份随行，坏形状跳过', () => {

@@ -386,6 +386,95 @@ test('贴吧回帖受平台的防沉迷管着：一天两条、过了她的午�
   assert.equal(posted, 3);
 });
 
+test('打开贴吧通知立刻弹：回执带上攒下的赞与回复，没有新货不带字段', async () => {
+  const journal = new Journal(':memory:');
+  const TURN = { id: 't', peer: 'peer', version: 0, kind: 'beat' as const };
+  try {
+    const notices = [
+      {
+        id: '1',
+        kind: 'reply' as const,
+        who: '东百臭鱼王',
+        forum: '大肥鱼',
+        tid: '112',
+        title: '帖',
+        pid: '456',
+        content: '懒鱼来了',
+        quote: '原话',
+        at: 1_800_000_000_000,
+      },
+    ];
+    const loud = new Map(
+      lifeTools(journal, {
+        tiebaReply: {
+          browse: async (forum: string) => ({ forum, threads: [] }),
+          reply: async () => ({}),
+          read: async () => [],
+          sign: async () => ({ count: 1 }),
+          like: async () => {},
+          notices: async () => notices,
+        },
+      }).map((t) => [t.definition.name, t]),
+    );
+    const open = (await loud
+      .get('tieba_browse')!
+      .execute({ forum: '大肥鱼' }, options(), TURN)) as {
+      notices?: { id: string }[];
+    };
+    assert.equal(open.notices?.length, 1);
+    assert.equal(open.notices![0]!.id, '1');
+    const read = (await loud.get('tieba_read')!.execute({ tid: '112' }, options(), TURN)) as {
+      notices?: unknown[];
+    };
+    assert.equal(read.notices?.length, 1);
+    const liked = (await loud.get('tieba_like')!.execute({ tid: '112' }, options(), TURN)) as {
+      liked?: boolean;
+      notices?: unknown[];
+    };
+    assert.equal(liked.liked, true);
+    assert.equal(liked.notices?.length, 1);
+    // 没有新货：回执不带 notices 字段——不占她的注意力。
+    const quiet = new Map(
+      lifeTools(journal, {
+        tiebaReply: {
+          browse: async (forum: string) => ({ forum, threads: [] }),
+          reply: async () => ({}),
+          read: async () => [],
+          sign: async () => ({ count: 1 }),
+          like: async () => {},
+          notices: async () => [],
+        },
+      }).map((t) => [t.definition.name, t]),
+    );
+    const none = (await quiet
+      .get('tieba_browse')!
+      .execute({ forum: '大肥鱼' }, options(), TURN)) as {
+      notices?: unknown;
+    };
+    assert.equal('notices' in none, false);
+    // dep 没配 notices（旧形态的 stub）：同样安静。
+    const dead = new Map(
+      lifeTools(journal, {
+        tiebaReply: {
+          browse: async (forum: string) => ({ forum, threads: [] }),
+          reply: async () => ({}),
+          read: async () => [],
+          sign: async () => ({ count: 1 }),
+          like: async () => {},
+        },
+      }).map((t) => [t.definition.name, t]),
+    );
+    const absent = (await dead
+      .get('tieba_browse')!
+      .execute({ forum: '大肥鱼' }, options(), TURN)) as {
+      notices?: unknown;
+    };
+    assert.equal('notices' in absent, false);
+  } finally {
+    journal.close();
+  }
+});
+
 test('她看得见自己的图：打开图片、画完、翻到带图的朋友圈，画面都递到眼前', async () => {
   const root = mkdtempSync(join(tmpdir(), 'atri-tools-'));
   const journal = new Journal(':memory:');

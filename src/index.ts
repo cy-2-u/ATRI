@@ -28,7 +28,7 @@ import { WechatBridge } from './wechat/bridge.js';
 import { Stickers } from './stickers.js';
 import { Sandbox } from './sandbox.js';
 import { TavilyWeb } from './web.js';
-import { Tieba, feedDue, type TiebaFeed } from './tieba.js';
+import { Tieba, feedDue, pickNotices, type TiebaFeed, type TiebaSeen } from './tieba.js';
 import { ImagePainter } from './image.js';
 import { createServer } from './server.js';
 import { Wall } from './wall.js';
@@ -250,6 +250,23 @@ const mind = new Mind(
         read: (tid) => tieba.fetchThread(tid, 6),
         sign: (forum) => tieba.sign(forum),
         like: (tid, pid) => tieba.like(tid, pid),
+        // 打开贴吧就弹的通知（攒下的赞与回复）：水位记在 kernel_settings——
+        // 重启不清零，弹过的不再重弹；首拉只立基线，接入前的旧账不重放。
+        // 拉取失败不挡她逛吧：这一下没响而已。
+        notices: async () => {
+          const c = config();
+          if (!c.tieba.enabled || !c.tieba.bduss) return undefined;
+          const seen = journal.setting<TiebaSeen | undefined>('tieba:notices', undefined);
+          let fresh;
+          try {
+            fresh = await tieba.notices();
+          } catch {
+            return undefined;
+          }
+          const { notices, seen: next } = pickNotices(fresh, seen, Date.now());
+          journal.setSetting('tieba:notices', next);
+          return notices;
+        },
       },
       // 短信 = timelynotify 设备推送（ATRI_SMS_KEY 是 device_key，留空=她没有短信）。
       notify: {
