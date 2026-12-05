@@ -124,7 +124,7 @@ export function lifeTools(
       ): Promise<{ via: 'face' | 'text'; reply?: string }>;
     };
   },
-  /** 时钟：短信的深夜判定与限频读它（测试注入假钟）。 */
+  /** 时钟：短信的深夜判定读它（测试注入假钟）。 */
   now: () => number = Date.now,
 ): ToolHandler[] {
   const recollection = new Recollection(journal);
@@ -520,13 +520,13 @@ export function lifeTools(
     );
   }
   // 短信是撒手锏：微信发不出去（他不开口她这边送不到），或者她气得不想
-  // 在微信里好好说——敲他一下。会响铃：深夜不发，四小时内一条；限频是
-  // 安全栏不是配额——短信的稀有价值就是它的全部价值。
+  // 在微信里好好说——敲他一下。会响铃，所以深夜不发；发不发、发几条是她
+  // 自己的事（这条路没有风控也不要钱），不设限频。
   tools.push({
     definition: {
       name: 'send_sms',
       description:
-        '给他发一条短信（手机通知，会响铃）：微信发不出去，或者你气得不想在微信里好好说的时候用——短，狠一点也行，一句话。会响铃，所以深夜别发。短信是撒手锏：四小时内只发得出一条，连着发就不狠了。',
+        '给他发一条短信（手机通知，会响铃）：微信发不出去，或者你气得不想在微信里好好说的时候用——短，狠一点也行，一句话。会响铃，所以深夜别发。',
       parameters: {
         type: 'object',
         properties: { content: { type: 'string', description: '短信内容，一句话' } },
@@ -534,30 +534,12 @@ export function lifeTools(
         additionalProperties: false,
       },
     },
-    async execute(args, _options, turn) {
+    async execute(args, _options, _turn) {
       const content = text(args.content, 'content');
       if (content.length > 100) throw new TypeError('短信太长了：一句话，几十个字以内');
       if (!deps.notify?.configured()) throw new TypeError('你发不出短信：这条路没通');
-      const current = now();
-      const hour = hourOf(current, herZone());
+      const hour = hourOf(now(), herZone());
       if (hour >= 23 || hour < 8) throw new TypeError('这么晚发短信会把他吵醒：想说的留到早上');
-      // 4h 限频：成功与失败都计数——失败的尝试同样不该变成对死信道的轰炸。
-      const recent = journal.eventsBetween(
-        turn.peer,
-        ['experienced', 'attempted'],
-        current - 4 * 3_600_000,
-        current + 1,
-        50,
-      );
-      const sent = recent.filter((event) => {
-        try {
-          return (JSON.parse(event.content) as { tool?: string }).tool === 'send_sms';
-        } catch {
-          return false;
-        }
-      });
-      if (sent.length)
-        throw new TypeError('刚发过一条短信了：撒手锏连着用就不狠了，剩下的去微信说，或者忍一忍');
       await deps.notify.push(content);
       return { ok: true, text: content };
     },

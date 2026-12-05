@@ -268,68 +268,6 @@ export class Journal {
     createSchema(this.sql);
   }
 
-  /** 旧库升级（幂等）：从前的「念头/期待」表与「约定」表并进 muse 事件——
-   *  心事只有一种，有日子的到点提醒、周期性的说出口自动续期；表达效果
-   *  快照、到点提醒的独立排期、三轴心情随之退场。 */
-  upgrade(): void {
-    const tables = new Set(
-      (
-        this.sql.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as {
-          name: string;
-        }[]
-      ).map((row) => row.name),
-    );
-    if (tables.has('kernel_thoughts')) {
-      const legacy = this.sql
-        .prepare('SELECT peer,value FROM kernel_thoughts')
-        .all() as unknown as { peer: string; value: string }[];
-      // 先把还活着的期待写成心事，再拆旧表：中途崩溃顶多重写一遍。
-      for (const row of legacy) {
-        const thought = JSON.parse(row.value) as {
-          topic?: string;
-          meaning?: string;
-          dueAt?: number;
-          state?: string;
-        };
-        if (thought.state !== 'idle' || !thought.topic || !thought.meaning) continue;
-        this.appendEvent(row.peer, null, 'muse', {
-          content: `${thought.topic}：${thought.meaning}`,
-          ...(thought.dueAt ? { dueAt: thought.dueAt } : {}),
-        });
-      }
-      this.sql.exec('DROP TABLE kernel_thoughts');
-    }
-    if (tables.has('kernel_commitments')) {
-      // 还挂着的约定搬成心事（没日子的就是普通的惦记，有日子的到点提醒、
-      // 周期性的续期）；worry() 认内容相同的只留一条，中途崩溃重跑不会重。
-      const legacy = this.sql
-        .prepare('SELECT peer,value FROM kernel_commitments')
-        .all() as unknown as { peer: string; value: string }[];
-      for (const row of legacy) {
-        const item = JSON.parse(row.value) as {
-          state?: string;
-          content?: string;
-          dueAt?: number;
-          recurring?: string;
-        };
-        if (item.state !== 'open' || !item.content?.trim()) continue;
-        this.worry(row.peer, null, {
-          content: item.content.trim(),
-          ...(item.dueAt && item.dueAt > 0 ? { dueAt: item.dueAt } : {}),
-          ...(isRecurrence(item.recurring) ? { recurring: item.recurring } : {}),
-        });
-      }
-      this.sql.exec('DROP TABLE kernel_commitments');
-    }
-    this.transaction(() => {
-      this.sql.exec('DROP TABLE IF EXISTS kernel_effects');
-      this.sql.exec("DELETE FROM kernel_jobs WHERE kind IN ('reminder','world')");
-      this.sql.exec(
-        "DELETE FROM kernel_settings WHERE key LIKE 'mood:%' OR key LIKE 'mood-history:%' OR key LIKE 'plan:%'",
-      );
-    });
-  }
-
   private statement(sql: string): StatementSync {
     let statement = this.statements.get(sql);
     if (!statement) {

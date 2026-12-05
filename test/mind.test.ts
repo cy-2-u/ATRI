@@ -264,8 +264,8 @@ test('mutates 幂等：同轮同参回放缓存不重跑，纯读每次真跑', 
 });
 
 test('闸拒不落回执：不存在与本拍不可用的调用不进经历账', async () => {
-  // 回执是「她经历过」的账，也被 send_sms 的限频数进去。被闸拒的调用
-  // 此前也记一笔 attempted——没发出去的短信照样占四小时限频的名额。
+  // 回执是「她经历过」的账。被闸拒的调用此前也记一笔 attempted——她没做过的
+  // 事会以「想做，没成」的样子出现在她回看的经历里。
   const journal = new Journal(':memory:');
   const model: Model = {
     async complete(_messages) {

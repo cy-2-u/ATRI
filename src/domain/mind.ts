@@ -360,8 +360,7 @@ export class Mind {
           let result: unknown;
           let succeeded = false;
           // 没真正执行的调用（不存在/本拍不可用/次数用完）不落回执：回执是
-          // 「她经历过」的账，也会被 send_sms 的限频数进去——被闸拒的一条
-          // 调用不该锁她四小时。
+          // 「她经历过」的账——被闸拒的调用什么都没发生，不算她的经历。
           const refused = !handler || used >= 4 || !allowedNames.has(call.name);
           if (refused)
             result = {

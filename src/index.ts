@@ -54,10 +54,7 @@ const readPrompt = (name: string, fallback: string): string => {
   }
 };
 
-// 旧库升级（幂等）：念头表、约定表、效果快照、提醒排期、三轴心情在启动时一次
-// 清走——她的记忆、对话一行不动。
 const journal = new Journal(join(dataDir, 'atri.db'), Date.now);
-journal.upgrade();
 const wall = new Wall(journal.db, dataDir);
 const settings = new Settings(journal, process.env, {
   persona: readPrompt('persona.md', '你叫亚托莉，生活在虚拟世界中，有自己的兴趣、记忆和选择。'),

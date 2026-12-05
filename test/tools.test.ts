@@ -212,7 +212,7 @@ test('read_wall 必须在 chat/beat 白名单里：提示牌的引导才不落�
   }
 });
 
-test('send_sms：未配置报错、超长打回、深夜不发、成功后 4h 限频（失败尝试也计数）', async () => {
+test('send_sms：未配置报错、超长打回、深夜不发；想连着发就连着发，没有限频', async () => {
   // 假钟：上海 15:00，白天。短信会响铃，深夜判定读她的时区。
   let now = Date.parse('2026-12-05T15:00:00+08:00');
   const journal = new Journal(':memory:', () => now);
@@ -265,20 +265,13 @@ test('send_sms：未配置报错、超长打回、深夜不发、成功后 4h �
     };
     assert.deepEqual(result, { ok: true, text: '该吃饭了' });
     assert.deepEqual(pushed, ['该吃饭了']);
-    // 模拟 mind 层落账（experienced）：4h 内第二条被拒。
+    // 这条路没有风控也不要钱：刚发过一条，紧接着再发照样发得出。
     journal.receipt(turn, 'send_sms', result, true);
-    await assert.rejects(sms.execute({ content: '又想了下你' }, options(), turn), /刚发过一条短信/);
-    // 失败尝试（attempted）同样计数：推送出口挂掉时不对死信道轰炸。
-    now += 3_600_000;
-    journal.receipt(turn, 'send_sms', {}, false);
-    await assert.rejects(sms.execute({ content: '还在吗' }, options(), turn), /刚发过一条短信/);
-    // 四小时过去：又是一条自由的短信。
-    now += 4 * 3_600_000 + 1000;
-    assert.deepEqual(await sms.execute({ content: '晚安' }, options(), turn), {
+    assert.deepEqual(await sms.execute({ content: '又想了下你' }, options(), turn), {
       ok: true,
-      text: '晚安',
+      text: '又想了下你',
     });
-    assert.deepEqual(pushed, ['该吃饭了', '晚安']);
+    assert.deepEqual(pushed, ['该吃饭了', '又想了下你']);
   } finally {
     journal.close();
   }
