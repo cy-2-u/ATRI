@@ -466,9 +466,15 @@ export function lifeTools(
           const tid = text(args.tid, 'tid');
           const content = text(args.content, 'content').slice(0, 200);
           const pid = args.pid ? text(args.pid, 'pid') : undefined;
+          // 回执带上吧名与原话：当拍的她和以后翻经历的她都知道自己回的是哪、回了什么。
           const result = await tieba.reply(forum, tid, content, pid);
           // 降级（楼太深回成了主楼）要如实进回执：她得知道自己回应的实际落点
-          return result.fallback ? { replied: true, note: result.fallback } : { replied: true };
+          return {
+            replied: true,
+            forum,
+            content,
+            ...(result.fallback ? { note: result.fallback } : {}),
+          };
         },
         mutates: true,
       },
@@ -486,8 +492,9 @@ export function lifeTools(
           },
         },
         async execute(args) {
-          const { count } = await tieba.sign(text(args.forum, 'forum'));
-          return { signed: true, count };
+          const forum = text(args.forum, 'forum');
+          const { count } = await tieba.sign(forum);
+          return { signed: true, forum, count };
         },
         mutates: true,
       },

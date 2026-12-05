@@ -7,9 +7,10 @@ const form = document.getElementById('post'); // 只有登录后才有：能看�
 const signedIn = Boolean(form);
 const box = form?.querySelector('#text');
 const button = form?.querySelector('button');
-const lightbox = document.getElementById('lightbox');
-const lightImg = lightbox.querySelector('img');
 const signin = document.getElementById('signin');
+// 灯箱只有登录后才有：未登录的页面连便签列表都不渲染。
+const lightbox = signedIn ? document.getElementById('lightbox') : null;
+const lightImg = lightbox?.querySelector('img');
 const timeText = (at) => {
   const date = new Date(at);
   const today = new Date();
@@ -24,10 +25,12 @@ const closeLightbox = () => {
   // 置空字符串会让 src 解析回文档 URL：浏览器拿 HTML 当图片解码报错。
   lightImg.removeAttribute('src');
 };
-lightbox.addEventListener('click', closeLightbox);
-document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !lightbox.hidden) closeLightbox();
-});
+if (lightbox) {
+  lightbox.addEventListener('click', closeLightbox);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !lightbox.hidden) closeLightbox();
+  });
+}
 
 // 轮询重画整墙：输入框里打着字的评论不能被冲掉，按下它所在的便签 id 暂存。
 const drafts = new Map();

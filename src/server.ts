@@ -194,10 +194,10 @@ export function createServer(options: ServerOptions) {
 <link rel="stylesheet" href="/wall.css"></head>
 <body><main id="app">
 <header class="head"><h1>我们的朋友圈</h1><p class="sub">这里只有你们俩：随手发一条，有画就晒出来。</p></header>
-<ol id="notes" aria-live="polite"></ol>
 ${
   signedIn
-    ? `<form id="post"><textarea id="text" maxlength="500" rows="2" placeholder="发点什么…" required></textarea>
+    ? `<ol id="notes" aria-live="polite"></ol>
+<form id="post"><textarea id="text" maxlength="500" rows="2" placeholder="发点什么…" required></textarea>
 <button type="submit">发出去</button></form>`
     : `<form id="signin" class="signin">
 <p class="signin-title">登录后才能看</p>
@@ -206,7 +206,11 @@ ${
 <p id="signin-error" class="signin-error" hidden></p>
 </form>`
 }</main>
-<div id="lightbox" hidden><img alt="朋友圈里的图片" src=""><span class="tip">长按图片可保存 · 点任意处关闭</span></div>
+${
+  signedIn
+    ? `<div id="lightbox" hidden><img alt="朋友圈里的图片" src=""><span class="tip">长按图片可保存 · 点任意处关闭</span></div>`
+    : ''
+}
 <script src="/wall.js"></script></body></html>`;
   app.get('/wall', async (request, reply) => {
     reply.header('content-type', 'text/html; charset=utf-8');

@@ -12,6 +12,19 @@ export interface Bubble {
   path?: string;
 }
 
+/** 事件行：对话、经历、心事都读自 kernel_events，共用这一个形状。 */
+export interface EventRow {
+  id: string;
+  kind: string;
+  content: string;
+  created_at: number;
+}
+
+/** 逐字历史的条数上限（历史消息与材料读同一份账）。两天左右的对话——
+ *  更早的话题由夜间蒸馏的话题笔记和记忆接住，带着遗忘与情绪回来；
+ *  逐字记得越久，她越像在背聊天记录，每一拍也越贵。 */
+export const HISTORY_LIMIT = 80;
+
 /** 某时刻在某时区的 UTC 偏移（分钟，东正西负）：用量按天分组用。 */
 function zoneOffsetMinutes(at: number, timeZone: string): number {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -551,23 +564,14 @@ export class Journal {
   }
 
   /** 日夜共用的事件读取（日记、整理材料的取材来源）。 */
-  recentEvents(
-    peer: string,
-    kinds: string[],
-    limit = 40,
-  ): { id: string; kind: string; content: string; created_at: number }[] {
+  recentEvents(peer: string, kinds: string[], limit = 40): EventRow[] {
     if (!kinds.length) return [];
     const placeholders = kinds.map(() => '?').join(',');
     const size = Math.max(1, Math.min(500, Math.floor(limit)));
     return (
       this.statement(
         `SELECT id,kind,content,created_at FROM kernel_events WHERE peer=? AND kind IN (${placeholders}) ORDER BY seq DESC LIMIT ?`,
-      ).all(peer, ...kinds, size) as unknown as {
-        id: string;
-        kind: string;
-        content: string;
-        created_at: number;
-      }[]
+      ).all(peer, ...kinds, size) as unknown as EventRow[]
     ).reverse();
   }
 
@@ -697,46 +701,28 @@ export class Journal {
     }[];
   }
 
-  experiences(
-    peer: string,
-    limit = 20,
-  ): { id: string; kind: string; content: string; created_at: number }[] {
+  experiences(peer: string, limit = 20): EventRow[] {
     return (
       this.statement(
         "SELECT id,kind,content,created_at FROM kernel_events WHERE peer=? AND kind IN ('experienced','attempted') ORDER BY seq DESC LIMIT ?",
-      ).all(peer, Math.max(1, Math.min(100, Math.floor(limit)))) as unknown as {
-        id: string;
-        kind: string;
-        content: string;
-        created_at: number;
-      }[]
+      ).all(peer, Math.max(1, Math.min(100, Math.floor(limit)))) as unknown as EventRow[]
     ).reverse();
   }
 
-  conversation(
-    peer: string,
-    limit = 160,
-  ): { id: string; kind: string; content: string; created_at: number }[] {
+  /** 逐字历史的条数上限：历史消息与读同一份账的材料共用一个窗口（定义
+   *  见 HISTORY_LIMIT）。 */
+  conversation(peer: string, limit = HISTORY_LIMIT): EventRow[] {
     const size = Math.max(1, Math.min(500, Math.floor(limit)));
     return (
       this.statement(
         "SELECT id,kind,content,created_at FROM kernel_events WHERE peer=? AND kind IN ('received','said') ORDER BY seq DESC LIMIT ?",
-      ).all(peer, size) as unknown as {
-        id: string;
-        kind: string;
-        content: string;
-        created_at: number;
-      }[]
+      ).all(peer, size) as unknown as EventRow[]
     ).reverse();
   }
 
   /** 管理页事件读取。事件流只增不减（muse 每轮都可能写一条），默认只给
    *  最近 500 条——4 秒轮询不该随相处年限线性变贵。 */
-  events(
-    peer: string,
-    kinds?: string[],
-    limit = 500,
-  ): { id: string; kind: string; content: string; created_at: number }[] {
+  events(peer: string, kinds?: string[], limit = 500): EventRow[] {
     const size = Math.max(1, Math.min(2000, Math.floor(limit)));
     const rows = (kinds?.length
       ? this.statement(
@@ -744,12 +730,7 @@ export class Journal {
         ).all(peer, ...kinds, size)
       : this.statement(
           'SELECT id,kind,content,created_at FROM kernel_events WHERE peer=? ORDER BY seq DESC LIMIT ?',
-        ).all(peer, size)) as unknown as {
-      id: string;
-      kind: string;
-      content: string;
-      created_at: number;
-    }[];
+        ).all(peer, size)) as unknown as EventRow[];
     return rows.reverse();
   }
 
@@ -764,44 +745,31 @@ export class Journal {
   }
 
   /** 时间窗内的事件（往年今天、当晚唤醒度统计都用它）。半开区间 [from, to)。 */
-  eventsBetween(
-    peer: string,
-    kinds: string[],
-    from: number,
-    to: number,
-    limit = 100,
-  ): { id: string; kind: string; content: string; created_at: number }[] {
+  eventsBetween(peer: string, kinds: string[], from: number, to: number, limit = 100): EventRow[] {
     if (!kinds.length || from >= to) return [];
     const placeholders = kinds.map(() => '?').join(',');
     return this.statement(
       `SELECT id,kind,content,created_at FROM kernel_events
        WHERE peer=? AND kind IN (${placeholders}) AND created_at>=? AND created_at<?
        ORDER BY seq LIMIT ?`,
-    ).all(peer, ...kinds, from, to, Math.max(1, Math.min(500, Math.floor(limit)))) as unknown as {
-      id: string;
-      kind: string;
-      content: string;
-      created_at: number;
-    }[];
+    ).all(
+      peer,
+      ...kinds,
+      from,
+      to,
+      Math.max(1, Math.min(500, Math.floor(limit))),
+    ) as unknown as EventRow[];
   }
 
   /** seq 大于 after 的对话事件（话题笔记的增量查询）。 */
-  conversationAfter(
-    peer: string,
-    after: number,
-    limit = 200,
-  ): { id: string; seq: number; kind: string; content: string; created_at: number }[] {
+  conversationAfter(peer: string, after: number, limit = 200): (EventRow & { seq: number })[] {
     return this.statement(
       `SELECT id,seq,kind,content,created_at FROM kernel_events
        WHERE peer=? AND kind IN ('received','said') AND seq>?
        ORDER BY seq LIMIT ?`,
-    ).all(peer, after, Math.max(1, Math.min(500, Math.floor(limit)))) as unknown as {
-      id: string;
+    ).all(peer, after, Math.max(1, Math.min(500, Math.floor(limit)))) as unknown as (EventRow & {
       seq: number;
-      kind: string;
-      content: string;
-      created_at: number;
-    }[];
+    })[];
   }
 
   /** 第一条收到消息的时刻：你们认识的纪元（里程碑资料用）。 */
@@ -925,14 +893,6 @@ export class Journal {
       this.statement('DELETE FROM kernel_tool_runs WHERE at<?').run(this.now() - olderThanMs)
         .changes,
     );
-  }
-
-  /** 该联系人的对话事件总数（received+said，历史窗口自适应用）。 */
-  conversationCount(peer: string): number {
-    const row = this.statement(
-      "SELECT COUNT(*) AS n FROM kernel_events WHERE peer=? AND kind IN ('received','said')",
-    ).get(peer);
-    return Number(row?.n ?? 0);
   }
 
   /** 她近两天主动开过的口（心跳拍产出的气泡）：防同一话头反复出现的

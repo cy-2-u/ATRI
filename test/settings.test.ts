@@ -38,10 +38,12 @@ test('贴吧配置：BDUSS 留空保持已存，公开配置脱敏，未知项�
     const publicConfig = JSON.stringify(settings.public());
     assert.ok(!publicConfig.includes('super-secret-bduss'));
     assert.equal((settings.public().tieba as { hasBduss: boolean }).hasBduss, true);
-    // 退役键（forum/replyLimit/hour）静默丢弃：旧库配置读取不炸
-    settings.update({ tieba: { enabled: false, forum: '大肥鱼', hour: 16, replyLimit: 3 } });
+    // 不带 bduss = 保持已存；吧名是工具参数，配置里没有这一项——退役键
+    // （forum/replyLimit/hour）不再被静默吞掉，与其余未知键同样拒绝。
+    settings.update({ tieba: { enabled: false } });
     assert.equal(settings.get().tieba.bduss, 'super-secret-bduss');
     assert.equal(settings.get().tieba.enabled, false);
+    assert.throws(() => settings.update({ tieba: { forum: '大肥鱼' } }), /未知贴吧配置项/);
     assert.throws(() => settings.update({ tieba: { nonsense: 1 } }), /未知贴吧配置项/);
     // 回帖开关独立
     settings.update({ tieba: { replyEnabled: true } });

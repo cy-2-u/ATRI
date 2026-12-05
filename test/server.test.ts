@@ -119,12 +119,14 @@ test('朋友圈：只有登录才看得到，看与写一个门；登录后能�
   const env = await fixture();
   const signed = { headers: { cookie: env.cookie } };
   try {
-    // 游客：页面只剩一把登录框，列表、图片、点赞、发帖一律 401。
+    // 游客：页面只剩一把登录框——列表、灯箱、发布框都不渲染；数据一律 401。
     const page = await env.app.inject('/wall');
     assert.equal(page.statusCode, 200);
     assert.ok(page.body.includes('wall.css'));
     assert.ok(page.body.includes('id="signin"'), '未登录页渲染登录框');
     assert.ok(!page.body.includes('id="post"'), '未登录页不渲染发布表单');
+    assert.ok(!page.body.includes('id="notes"'), '未登录页不渲染便签列表');
+    assert.ok(!page.body.includes('id="lightbox"'), '未登录页不渲染灯箱');
     for (const request of [
       { method: 'GET', url: '/api/wall' },
       { method: 'POST', url: '/api/wall', payload: { text: '冒充他的留言' } },
@@ -155,8 +157,10 @@ test('朋友圈：只有登录才看得到，看与写一个门；登录后能�
     assert.equal(fresh.statusCode, 200);
     assert.match(String(fresh.headers['set-cookie']), /atri_session=/);
 
-    // 登录后：页面有发布框；她发过一条（直接落库），他发一条、点赞、评论。
+    // 登录后：页面有便签列表、发布框与灯箱；她发过一条（直接落库），他发一条、点赞、评论。
     const signedPage = await env.app.inject({ url: '/wall', ...signed });
+    assert.ok(signedPage.body.includes('id="notes"'));
+    assert.ok(signedPage.body.includes('id="lightbox"'));
     assert.ok(signedPage.body.includes('id="post"'), '登录页渲染发布表单');
     assert.ok(!signedPage.body.includes('id="signin"'));
     await env.wall.post('her', '她晒的画');

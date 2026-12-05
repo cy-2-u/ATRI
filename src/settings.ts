@@ -311,10 +311,7 @@ function webdavConfig(
 
 function tiebaConfig(value: unknown, previous: TiebaConfig): TiebaConfig {
   const patch = record(value);
-  // forum/replyLimit/hour 已退役（2026-12-04 裁决：她的世界没有时段与配额，
-  // 吧名是工具参数）——旧库/旧管理页提交里带着这三个键，读入静默丢弃，
-  // 其余未知键照旧拒绝。
-  const allowed = new Set(['bduss', 'enabled', 'replyEnabled', 'forum', 'replyLimit', 'hour']);
+  const allowed = new Set(['bduss', 'enabled', 'replyEnabled']);
   for (const key of Object.keys(patch))
     if (!allowed.has(key)) throw new TypeError(`未知贴吧配置项：${key}`);
   // BDUSS 留空保持旧值（与模型密钥同一语义）；真实凭证不回显前端。
@@ -341,7 +338,7 @@ export class Settings {
       vision: env.LLM_VISION === 'true',
       timeoutMs: 45_000,
       maxTokens: 3000,
-      // 她的思考一轮 = 人格 + 素材 + 160 条历史 + 工具定义，24000 的预算
+      // 她的思考一轮 = 人格 + 素材 + 两天左右的逐字历史 + 工具定义，24000 的预算
       // 连心跳都装不下（生产实锤：连续 budget failure）。
       inputTokens: 256_000,
       retries: 2,

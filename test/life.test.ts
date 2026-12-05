@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Journal } from '../src/storage/journal.js';
+import { HISTORY_LIMIT, Journal } from '../src/storage/journal.js';
 import { Mind, parseThought, type ToolHandler } from '../src/domain/mind.js';
 import { LifeMaterial, silenceBasis } from '../src/domain/material.js';
 import {
@@ -970,28 +970,32 @@ test('墙撞着时想说的话不丢：存成心事，他来了浮回材料', as
 test('材料：被他的消息叫醒是事实——离醒来不到半小时的那一声就是闹钟', async () => {
   const midnight = Date.parse('2026-11-18T00:00:00+08:00');
   const wake = midnight + sleepWindow('2026-11-18', 60, 420).endMin * 60_000;
-  let at = wake - 20 * 60_000;
-  const journal = new Journal(':memory:', () => at);
-  try {
-    journal.receive('peer', 'k1', '醒了没');
-    at += 2 * 60_000;
-    const life = new LifeMaterial(
-      bare(journal, () => at, { sleepStart: () => 60, sleepEnd: () => 420 }),
-    );
-    const build = () =>
-      life.build('peer', { id: 't', peer: 'peer', version: 0, kind: 'chat' }) as Promise<{
-        material: { wokeBy?: string };
-      }>;
-    assert.match((await build()).material.wokeBy ?? '', /被他的消息弄醒/);
-    assert.match((await build()).material.wokeBy!, /再睡约 20 分钟/);
-    // 凌晨三点来的不是闹钟：她睡着，醒来才看到——那条走 sleepMissed。
-    at = wake - 3 * 60 * 60_000;
-    journal.receive('peer', 'k2', '睡不着');
-    at += 60_000;
-    assert.equal((await build()).material.wokeBy, undefined);
-  } finally {
-    journal.close();
-  }
+  // 每个场景一本新账：不把假钟往回拨（倒拨后"最后插入"与"时刻最晚"分叉）。
+  const wokeByAfter = async (receivedAt: number, text: string) => {
+    let at = receivedAt;
+    const journal = new Journal(':memory:', () => at);
+    try {
+      journal.receive('peer', 'k1', text);
+      at += 2 * 60_000;
+      const life = new LifeMaterial(
+        bare(journal, () => at, { sleepStart: () => 60, sleepEnd: () => 420 }),
+      );
+      const { material } = (await life.build('peer', {
+        id: 't',
+        peer: 'peer',
+        version: 0,
+        kind: 'chat',
+      })) as { material: { wokeBy?: string } };
+      return material.wokeBy;
+    } finally {
+      journal.close();
+    }
+  };
+  const wokeBy = await wokeByAfter(wake - 20 * 60_000, '醒了没');
+  assert.match(wokeBy ?? '', /被他的消息弄醒/);
+  assert.match(wokeBy!, /再睡约 20 分钟/);
+  // 凌晨三点来的不是闹钟：她睡着，醒来才看到——那条走 sleepMissed。
+  assert.equal(await wokeByAfter(wake - 3 * 60 * 60_000, '睡不着'), undefined);
 });
 
 test('约定在材料里带着到点的事实：没到写还剩多久，到了写「已到」，问过的标出来', async () => {
@@ -1041,3 +1045,62 @@ test('约定在材料里带着到点的事实：没到写还剩多久，到了�
     journal.close();
   }
 });
+
+test('材料：经历只留做过的事；窗口里只剩她的话时，他多久没回仍是事实', async () => {
+  let at = Date.parse('2026-12-05T14:00:00+08:00');
+  const journal = new Journal(':memory:', () => at);
+  const life = new LifeMaterial(bare(journal, () => at));
+  const build = async () =>
+    (await life.build('peer', { id: 't', peer: 'peer', version: 0, kind: 'beat' })).material as {
+      time: string;
+      lifeLog: string[];
+      sources: { id: string; kind: string; content: string; at?: number }[];
+      waitingDrafts?: unknown;
+    };
+  try {
+    journal.receive('peer', 'k1', '我去上课了');
+    at += 60_000;
+    // 翻目录、翻墙是当拍用过就完的事：不占「最近做过的事」的位。
+    const turn = journal.begin('peer', 'beat');
+    journal.receipt(turn, 'list_files', ['a.txt'], true);
+    journal.receipt(turn, 'read_wall', [{ id: 'n1' }], true);
+    journal.receipt(turn, 'draw_image', { path: 'pictures/cat.png' }, true);
+    journal.fail(turn, '收口');
+    const first = await build();
+    assert.deepEqual(first.lifeLog, [`做了：draw_image——画了 pictures/cat.png（${clockOf(at)}）`]);
+    // 构建材料时待发队列必空（上一轮的残件先发完才会开始想）：字段不该存在。
+    assert.equal(first.waitingDrafts, undefined);
+    assert.deepEqual(
+      first.sources.map((item) => [item.kind, item.content]),
+      [['received', '我去上课了']],
+    );
+    assert.ok(!('at' in first.sources[0]!), '出处索引不带毫秒时间戳：她读不懂也用不上');
+    // 她单方面说满一个窗口：他那一声早被挤出逐字历史，但「他多久没回」是事实。
+    for (let i = 0; i < HISTORY_LIMIT + 5; i++) {
+      const said = journal.begin('peer', 'beat');
+      journal.draft(said, [{ type: 'text', text: `第${i}句` }]);
+      for (const item of journal.pending('peer')) {
+        journal.startDelivery(item.id);
+        journal.delivery(item.id, 'sent');
+      }
+      at += 60_000;
+    }
+    assert.equal(journal.conversation('peer').length, HISTORY_LIMIT);
+    const later = await build();
+    assert.match(later.time, /距上一条消息约 \d+ 小时/);
+    assert.ok(!later.time.includes('你们还没有聊过天'), later.time);
+  } finally {
+    journal.close();
+  }
+});
+
+/** 材料里经历的时刻写法（月-日 时:分，上海时间）。 */
+const clockOf = (at: number): string =>
+  new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(at);

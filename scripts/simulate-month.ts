@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +22,7 @@ import {
 import type { Model, Message } from '../src/model/types.js';
 
 /** 机制月度模拟：假时钟把 30 天压缩进几秒，验证节律、诚实材料、日记、
- *  念头、失败为零与气泡节奏的机制分布。不接真实模型——台词长短刻意
+ *  心事、失败为零与气泡节奏的机制分布。不接真实模型——台词长短刻意
  *  不均，人味断言只针对机制能保证的部分。 */
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -431,7 +431,7 @@ const checks: [string, boolean][] = [
     perDay.length > 0 && Math.max(...perDay) <= 12 && Math.min(...perDay) >= 2,
   ],
   ['日记夜夜在写', diaries.length >= 25],
-  ['有念头存着', muses.length >= 3],
+  ['有心事存着', muses.length >= 3],
   ['失败任务为零', failures.length === 0],
   [
     '到点的约定把下一拍拉到点上',
@@ -450,13 +450,8 @@ const checks: [string, boolean][] = [
   ],
 ];
 
-writeFileSync(
-  join(root, 'simulation-month-transcript.md'),
-  `# 机制月度模拟转写（new 内核）\n\n${transcript.join('\n')}\n`,
-  'utf8',
-);
 console.log(
-  `模拟 30 天完成：他 ${received.length} 条，她 ${said.length} 条，日记 ${diaries.length} 段，念头 ${muses.length}，失败 ${failures.length}，模型调用 ${modelCalls}`,
+  `模拟 30 天完成：他 ${received.length} 条，她 ${said.length} 条，日记 ${diaries.length} 段，心事 ${muses.length}，失败 ${failures.length}，模型调用 ${modelCalls}`,
 );
 console.log(
   `深夜主动 ${deepNight} 条；气泡长度 σ=${stdev.toFixed(1)} 字；每日 ${Math.min(...perDay)}–${Math.max(...perDay)} 条`,
@@ -471,10 +466,12 @@ for (const [name, ok] of checks) {
   console.log(`${ok ? '✔' : '✖'} ${name}`);
   if (!ok) failed++;
 }
-try {
-  rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-} catch {
-  /* 句柄释放滞后 */
-}
+// 逐日转写只在有断言没过时打到输出里：平时不往仓库根拉文件。
+if (failed) console.log(transcript.join('\n'));
+// 句柄先放手再删目录：库还开着时 Windows 删不掉，静默吞掉就是每跑一次
+// 漏一个 sim-* 目录。删不掉就让 check 失败，不留尸体。
+await runtime.stop();
+journal.close();
 Date.now = realDateNow;
+rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 process.exit(failed ? 1 : 0);

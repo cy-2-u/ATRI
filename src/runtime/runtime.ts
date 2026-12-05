@@ -230,13 +230,13 @@ export class Runtime {
     return future.length ? Math.min(...future.map((job) => job.due_at)) : undefined;
   }
 
-  /** 历史消息：received/said 事件还原成对话；视觉开启时**最近两条**
+  /** 历史消息：received/said 事件还原成对话（条数上限见 HISTORY_LIMIT）；视觉开启时**最近两条**
    *  含图消息的图片以 data URI 注入（每条 ≤2 张、≤5 MB，读不到就只留
    *  文字标记）。更早的图只留标记：人不会记得三个月前那张图的样子，
    *  而历史图片每拍全价计费等于反复为同一张图买单。 */
   private async history(peer: string): Promise<Message[]> {
     const vision = this.options.vision();
-    const conversation = this.journal.conversation(peer, 160);
+    const conversation = this.journal.conversation(peer);
     const visualIds = new Set<string>();
     if (vision)
       for (let i = conversation.length - 1; i >= 0 && visualIds.size < 2; i--) {

@@ -1,4 +1,4 @@
-import type { Journal, Turn } from '../storage/journal.js';
+import type { EventRow, Journal, Turn } from '../storage/journal.js';
 import { Recollection, grams } from './memory.js';
 import { motives, type SelfState } from './state.js';
 import {
@@ -288,15 +288,26 @@ function renderBoredom(state: SelfState, now: number, awakeSince?: number): stri
   return bored === 2 ? '闲得发慌，手机拿起来又放下' : bored === 1 ? '有点闲，做事提不起劲' : '';
 }
 
-function renderExperience(
-  event: { id: string; kind: string; content: string; created_at: number },
-  timeZone: string,
-): string {
+/** 查询类工具不进经历：结果当拍就用过了，她不需要记得自己几点列过目录、
+ *  翻过墙。留下的是做过的事——画了什么、发了什么、跟谁说了什么。 */
+const LOOKUPS = new Set([
+  'search_memory',
+  'read_history',
+  'list_files',
+  'read_file',
+  'read_wall',
+  'tieba_browse',
+  'tieba_read',
+]);
+
+/** 一条经历说成人话（给后续拍的她看：自己刚做过什么）。查询类返回空。 */
+function renderExperience(event: EventRow, timeZone: string): string | undefined {
   let tool = '',
     brief = '';
   try {
     const parsed = JSON.parse(event.content) as { tool?: string; result?: unknown };
     tool = parsed.tool ?? '';
+    if (LOOKUPS.has(tool)) return undefined;
     const result = parsed.result;
     if (tool === 'run_command' && result && typeof result === 'object') {
       const r = result as { ok?: boolean; command?: string; stdout?: string; timedOut?: boolean };
@@ -317,8 +328,11 @@ function renderExperience(
     } else if (tool === 'write_file' || tool === 'delete_file') {
       const r = result as { path?: string };
       brief = `${tool === 'write_file' ? '写了' : '删了'} ${r.path ?? ''}`;
-    } else if (tool === 'remember') brief = '记下了一条记忆';
+    } else if (tool === 'draw_image') brief = `画了 ${(result as { path?: string }).path ?? ''}`;
+    else if (tool === 'publish') brief = '发了一条朋友圈';
+    else if (tool === 'remember') brief = '记下了一条记忆';
     else if (tool === 'update_peer_model') brief = '更新了对他的认识';
+    else if (tool === 'update_topic_notes') brief = '记下了话题笔记';
     else if (tool === 'keep_commitment') brief = '记下了一个约定';
     else if (tool === 'resolve_commitment') brief = '了结了一个约定';
     else if (tool === 'write_journal') brief = '写了日记';
@@ -336,7 +350,13 @@ function renderExperience(
     } else if (tool === 'send_sms') {
       const sms = (result as { text?: string } | undefined)?.text ?? '';
       brief = sms ? `给他发了条短信——「${sms.slice(0, 60)}」` : '给他发了条短信';
-    } else brief = JSON.stringify(result)?.slice(0, 160) ?? '';
+    } else if (tool === 'tieba_reply') {
+      const r = (result as { forum?: string; content?: string } | undefined) ?? {};
+      brief = `在${r.forum ?? ''}吧回帖「${(r.content ?? '').slice(0, 60)}」`;
+    } else if (tool === 'tieba_sign')
+      brief = `在${(result as { forum?: string })?.forum ?? ''}吧签了到`;
+    else if (tool === 'tieba_like') brief = '给一个帖子点了赞';
+    else brief = JSON.stringify(result)?.slice(0, 160) ?? '';
   } catch {
     brief = event.content.slice(0, 200);
   }
@@ -726,7 +746,10 @@ export class LifeMaterial {
       const own = this.deps.journal
         .experiences(peer, 4)
         .slice(-2)
-        .map((event) => renderExperience(event, this.deps.timeZone()));
+        .flatMap((event) => {
+          const line = renderExperience(event, this.deps.timeZone());
+          return line ? [line] : [];
+        });
       return [self.activity, self.pursuit, ...worries, ...own].filter(Boolean).join('\n');
     }
     const recent = this.deps.journal
@@ -809,14 +832,13 @@ export class LifeMaterial {
     const now = this.deps.now();
     const timeZone = this.deps.timeZone();
     const self = journal.self();
-    // 历史超卷时收窄逐字窗口：氛围职责已移交给话题笔记（夜间蒸馏），
-    // 硬窗口只留逐字事实——160 条全量注入随历史增长会把每轮请求拖爆。
-    const total = journal.conversationCount(peer);
-    const conversation = journal.conversation(peer, total > 2000 ? 120 : 160);
+    // 逐字窗口是最近两天的对话（HISTORY_LIMIT）；更早的话题由话题笔记与记忆接住。
+    const conversation = journal.conversation(peer);
     const basis = silenceBasis(
       conversation.map((e) => ({ kind: e.kind, created_at: e.created_at })),
     );
-    const lastReceived = [...conversation].reverse().find((e) => e.kind === 'received')?.created_at;
+    // 「他多久没回」不随历史窗口走：窗口里要是只剩她单方面的话，这仍是事实。
+    const lastReceived = journal.recentEvents(peer, ['received'], 1).at(-1)?.created_at;
     const recall = await this.recall(peer, turn);
     // 翻日记：beat 拍她独处，自己的心事是天然的检索词——写到过的心事
     // 浮回来；chat 拍只有在记忆召回很薄（<2 条）时补一条，不抢记忆的戏。
@@ -905,7 +927,14 @@ export class LifeMaterial {
           }
         : {}),
       ...(hoursLine ? { hisHours: hoursLine } : {}),
-      lifeLog: journal.experiences(peer, 8).map((e) => renderExperience(e, timeZone)),
+      // 最近做过的事（查询类不占位：结果当拍就用过了）。
+      lifeLog: journal
+        .experiences(peer, 16)
+        .flatMap((e) => {
+          const line = renderExperience(e, timeZone);
+          return line ? [line] : [];
+        })
+        .slice(-6),
       // 心事：没说出口的话、惦记的事。说出来了（settled）就不再浮回来。
       ...(worries.length
         ? {
@@ -932,12 +961,11 @@ export class LifeMaterial {
       ...(thisDay.length ? { onThisDay: thisDay } : {}),
       ...(words.length >= 2 ? { hisWords: `他最近常说的词：${words.join('、')}` } : {}),
       // 最近对话的出处索引：正文历史里已有全文，这里只留开头几个字够她
-      // 对上是哪一句——此前整段重发一遍，只为给消息挂上 id。
+      // 对上是哪一句——remember 的 sources 从这里照抄 id。
       sources: conversation.slice(-12).map((e) => ({
         id: e.id,
         kind: e.kind,
-        content: plainText(e, this.stickerNames()).slice(0, 40),
-        at: e.created_at,
+        content: plainText(e, this.stickerNames()).slice(0, 24),
       })),
       // 表情目录已移入系统提示的稳定前缀（前缀缓存），不再逐轮进材料。
       // 没送到的气泡带上为什么：她看到事实自己决定重发还是改口——
@@ -987,7 +1015,6 @@ export class LifeMaterial {
         };
       })(),
       ...(this.deps.world ? { world: this.deps.world.block(now, timeZone) } : {}),
-      waitingDrafts: journal.pending(peer),
     };
     return { material };
   }
