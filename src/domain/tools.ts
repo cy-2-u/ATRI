@@ -205,7 +205,7 @@ export function lifeTools(
       definition: {
         name: 'update_peer_model',
         description:
-          '把你此刻对"他"的认识整批重写（最多八条，每条一句话、带真实依据：消息/事件/记忆 ID）。夜里整理时用；写下的东西会带着"最后核实时间"出现在你之后的资料里。',
+          '整批重写你此刻对"他"的认识（最多八条，每句一条，basis 写真实依据的消息／事件／记忆 ID）。',
         parameters: {
           type: 'object',
           properties: {
@@ -325,8 +325,7 @@ export function lifeTools(
       {
         definition: {
           name: 'tieba_browse',
-          description:
-            '打开手机上的贴吧（开着免打扰，想起才看一眼）：看看某个吧现在有什么帖子。吧名自由；看上哪个帖子用 tieba_read 读完，看一会儿就放下。',
+          description: '看看某个贴吧现在有什么帖子（吧名随意）；看上哪个用 tieba_read 读完。',
           parameters: {
             type: 'object',
             properties: {
@@ -346,8 +345,7 @@ export function lifeTools(
       {
         definition: {
           name: 'tieba_read',
-          description:
-            '把贴吧里的一个帖子读完——回帖前必读，也适合读完只是想想。返回最近楼层的 ID/楼层号/作者/正文。',
+          description: '读完一个贴吧帖子（回帖前必读），返回各楼层的 ID／作者／正文。',
           parameters: {
             type: 'object',
             properties: {
