@@ -1,5 +1,5 @@
-/* 留言墙 · 便利贴形态：便签卡错落贴在奶油色墙上，图片是拍立得。
- * 墙是场所不是信道——便签彼此独立，没有左右、没有时序列。 */
+/* 朋友圈 · 便利贴形态：便签卡错落贴在奶油色墙上，图片是拍立得。
+ * 朋友圈是场所不是信道——便签彼此独立，没有左右、没有时序列。 */
 
 * {
   box-sizing: border-box;
@@ -145,13 +145,97 @@ h1 {
   padding: 48px 0;
 }
 
-/* 游客看到的一行提示：墙随便看，贴要登录。 */
-.guest-hint {
+/* 未登录：只有一把登录框（朋友圈只有他们俩看得到）。 */
+.signin {
+  max-width: 320px;
+  margin: 36px auto 0;
+  padding: 22px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--tone-a);
+  box-shadow:
+    0 1px 2px rgb(43 40 35 / 0.12),
+    0 4px 10px rgb(43 40 35 / 0.08);
   text-align: center;
-  font-size: 13px;
+}
+
+.signin-title {
+  margin: 0;
+  font-size: 14px;
   color: var(--text-dim);
-  padding: 28px 0 8px;
-  border-top: 1px dashed var(--border);
+}
+
+.signin input {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+}
+
+.signin-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--accent-ink);
+}
+
+/* ---------- 便签底下：谁赞过、说了什么、能不能回 ---------- */
+
+#notes .reactions {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed rgb(43 40 35 / 0.14);
+  font-size: 12px;
+}
+
+#notes .likes {
+  display: block;
+  color: var(--accent-ink);
+}
+
+#notes .comment {
+  margin: 4px 0 0;
+  color: var(--text);
+}
+
+#notes .actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+#notes .actions button {
+  align-self: center;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+#notes .actions button.like {
+  background: #fff;
+  color: var(--accent-ink);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+#notes .actions button.like.on {
+  background: var(--accent);
+  color: #fff;
+}
+
+#notes .actions input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
 }
 
 /* ---------- 底部输入条：一张待写的新便签 ---------- */

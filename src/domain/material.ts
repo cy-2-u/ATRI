@@ -325,6 +325,14 @@ function renderExperience(
     else if (tool === 'say') {
       const said = (result as { to?: string; text?: string; via?: string } | undefined) ?? {};
       brief = `跟${said.to ?? '身边的人'}${said.via === 'face' ? '当面' : '发微信'}说——「${(said.text ?? '').slice(0, 60)}」`;
+    } else if (tool === 'react') {
+      const r = (result as { liked?: boolean; commented?: string } | undefined) ?? {};
+      brief = [
+        r.liked === true ? '点了赞' : r.liked === false ? '取消了赞' : '',
+        r.commented ? `评论「${r.commented.slice(0, 40)}」` : '',
+      ]
+        .filter(Boolean)
+        .join('，');
     } else if (tool === 'send_sms') {
       const sms = (result as { text?: string } | undefined)?.text ?? '';
       brief = sms ? `给他发了条短信——「${sms.slice(0, 60)}」` : '给他发了条短信';
@@ -935,18 +943,32 @@ export class LifeMaterial {
       // 没送到的气泡带上为什么：她看到事实自己决定重发还是改口——
       // 对着无声的 failed 猜（"是不是太小了"）才有了今天这种死循环。
       ...(undelivered.length ? { undelivered } : {}),
-      // 墙是场所不是信道：他的新便签不推全文，只挂一行提示牌——看不看
-      // 是她凑近的事（read_wall），不看不欠。上次凑近的时刻墙自己记着。
+      // 朋友圈是场所不是信道：他的新动态不推全文，只挂一行提示牌——看不看
+      // 是她凑近的事（read_wall），不看不欠。他给她点过的赞、写过的评论也
+      // 挂在这里，自她上次翻过之后。上次凑近的时刻墙自己记着。
       ...(() => {
         if (!this.deps.wall) return {};
         const { count, latest } = this.deps.wall.unseenByHim();
+        const reactions = this.deps.wall.reactionsForHer();
         const wallSign =
-          count > 0
+          count > 0 || reactions.length
             ? {
-                unseen: count,
-                latest: latest
-                  ? { text: latest.text.slice(0, 40), at: clock(latest.at, timeZone) }
-                  : undefined,
+                ...(count > 0
+                  ? {
+                      unseen: count,
+                      latest: latest
+                        ? { text: latest.text.slice(0, 40), at: clock(latest.at, timeZone) }
+                        : undefined,
+                    }
+                  : {}),
+                ...(reactions.length
+                  ? {
+                      hisReactions: reactions.map(
+                        (item) =>
+                          `${item.kind === 'like' ? '他赞了' : '他评论了'}${item.note ? `你发的「${item.note}」` : '你发的那张图'}${item.text ? `：「${item.text.slice(0, 60)}」` : ''}（${clock(item.at, timeZone)}）`,
+                      ),
+                    }
+                  : {}),
               }
             : undefined;
         // 她贴出去的作品与"他看墙的时刻"对表：48 小时内有信息量才挂——

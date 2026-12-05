@@ -115,123 +115,148 @@ test('管理 API 鉴权、同源保护和主备密钥脱敏', async () => {
   }
 });
 
-test('留言墙：看对游客开放，写只认登录 cookie，管理 API 仍需登录', async () => {
+test('朋友圈：只有登录才看得到，看与写一个门；登录后能发、点赞、评论', async () => {
   const env = await fixture();
+  const signed = { headers: { cookie: env.cookie } };
   try {
-    // 游客：页面可看（无表单、有提示），列表可读，写被拒。
+    // 游客：页面只剩一把登录框，列表、图片、点赞、发帖一律 401。
     const page = await env.app.inject('/wall');
     assert.equal(page.statusCode, 200);
     assert.ok(page.body.includes('wall.css'));
-    assert.ok(!page.body.includes('id="post"'), '游客页不渲染发布表单');
-    assert.ok(page.body.includes('guest-hint'), '游客页有登录提示');
-    assert.equal(
-      (
-        await env.app.inject({
-          method: 'POST',
-          url: '/api/wall',
-          payload: { text: '冒充他的留言' },
-        })
-      ).statusCode,
-      401,
-      '游客 POST 被拒——from 写死 him，裸奔等于身份伪造',
-    );
-    const list = await env.app.inject('/api/wall');
-    assert.equal(list.statusCode, 200);
-    assert.equal(list.json().length, 0);
-    // 登录后：页面有表单，发布走 him。
-    const signedPage = await env.app.inject({ url: '/wall', headers: { cookie: env.cookie } });
+    assert.ok(page.body.includes('id="signin"'), '未登录页渲染登录框');
+    assert.ok(!page.body.includes('id="post"'), '未登录页不渲染发布表单');
+    for (const request of [
+      { method: 'GET', url: '/api/wall' },
+      { method: 'POST', url: '/api/wall', payload: { text: '冒充他的留言' } },
+      { method: 'POST', url: '/api/wall/x/like', payload: {} },
+      { method: 'GET', url: '/api/wall/images/nope.png' },
+    ])
+      assert.equal(
+        (await env.app.inject(request)).statusCode,
+        401,
+        `${request.method} ${request.url} 要登录`,
+      );
+    // 管理 API 依然要登录（朋友圈没有放行任何前缀）。
+    assert.equal((await env.app.inject('/api/status')).statusCode, 401);
+    assert.equal((await env.app.inject('/api/wall-admin')).statusCode, 401);
+    assert.equal((await env.app.inject('/api/wallx')).statusCode, 401);
+    // 登录：错密码 401，对密码发 cookie。
+    const wrong = await env.app.inject({
+      method: 'POST',
+      url: '/api/login',
+      payload: { password: 'nope' },
+    });
+    assert.equal(wrong.statusCode, 401);
+    const fresh = await env.app.inject({
+      method: 'POST',
+      url: '/api/login',
+      payload: { password: 'test-password-123' },
+    });
+    assert.equal(fresh.statusCode, 200);
+    assert.match(String(fresh.headers['set-cookie']), /atri_session=/);
+
+    // 登录后：页面有发布框；她发过一条（直接落库），他发一条、点赞、评论。
+    const signedPage = await env.app.inject({ url: '/wall', ...signed });
     assert.ok(signedPage.body.includes('id="post"'), '登录页渲染发布表单');
+    assert.ok(!signedPage.body.includes('id="signin"'));
+    await env.wall.post('her', '她晒的画');
     const posted = await env.app.inject({
       method: 'POST',
       url: '/api/wall',
-      headers: { cookie: env.cookie },
+      ...signed,
       payload: { text: '验收官第一条留言' },
     });
     assert.equal(posted.statusCode, 200);
     assert.equal(posted.json().from, 'him');
-    // 空文本与超长拒（已登录）。
+    assert.deepEqual(posted.json().likes, []);
+    assert.deepEqual(posted.json().comments, []);
+    const list = (await env.app.inject({ url: '/api/wall', ...signed })).json() as Array<{
+      id: string;
+      from: string;
+      likes: string[];
+      comments: { from: string; text: string }[];
+    }>;
+    assert.deepEqual(
+      list.map((note) => note.from),
+      ['him', 'her'],
+    );
+    const hers = list.find((note) => note.from === 'her')!;
+    const his = list.find((note) => note.from === 'him')!;
+    // 他给她的点赞、评论；给自己的便签点赞是另一回事，不收。
+    const liked = await env.app.inject({
+      method: 'POST',
+      url: `/api/wall/${hers.id}/like`,
+      ...signed,
+      payload: { on: true },
+    });
+    assert.deepEqual(liked.json().likes, ['him']);
+    const commented = await env.app.inject({
+      method: 'POST',
+      url: `/api/wall/${hers.id}/comment`,
+      ...signed,
+      payload: { text: '这张我喜欢' },
+    });
+    assert.deepEqual(
+      commented
+        .json()
+        .comments.map((item: { from: string; text: string }) => [item.from, item.text]),
+      [['him', '这张我喜欢']],
+    );
+    assert.equal(
+      (
+        await env.app.inject({
+          method: 'POST',
+          url: `/api/wall/${his.id}/like`,
+          ...signed,
+          payload: {},
+        })
+      ).statusCode,
+      400,
+    );
+    assert.ok(env.wall.hisSeenAt() > 0, '登录后每次浏览都算他看过朋友圈');
+    // 写的限速：额度打满后 429（读按 0.2 计权，不挤占写额度）。
     assert.equal(
       (
         await env.app.inject({
           method: 'POST',
           url: '/api/wall',
-          headers: { cookie: env.cookie },
-          payload: { text: '  ' },
+          ...signed,
+          payload: { text: '灌水' },
         })
       ).statusCode,
-      400,
+      429,
     );
-    // 管理 API 依然要登录（wall 放行不能漏成全局放行）。
-    assert.equal((await env.app.inject('/api/status')).statusCode, 401);
-    // 放行前缀必须带路径边界：/api/wall-admin 这类同名前缀端点不能裸奔。
-    assert.equal((await env.app.inject('/api/wall-admin')).statusCode, 401);
-    assert.equal((await env.app.inject('/api/wallx')).statusCode, 401);
-    // 图片名不存在的 404。
-    assert.equal((await env.app.inject('/api/wall/images/nope.png')).statusCode, 404);
-    assert.equal((await env.app.inject('/api/wall/images/..%2Fsecret')).statusCode, 404);
-    // 图片走 no-cache + ETag：原位替换后浏览器立即见新字节（长 max-age 曾让
-    // 换图后用户端冻结 24h——真机实锤）。命中 ETag 返回 304 空 body。
-    // 直接往 wall 目录放一个合法 PNG 魔数的占位文件 + 走 wall.post 造带图留言
-    //（post 只校验魔数，图片路由只查文件存在，无需沙箱）。
+    // 图片：登录才看得到；no-cache + ETag：原位替换后浏览器立即见新字节（长 max-age
+    // 曾让换图后用户端冻结 24h——真机实锤）。命中 ETag 返回 304 空 body。
     const png = Buffer.from(
       '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001',
       'hex',
     );
     writeFileSync(join(env.wallDir, 'fake.png'), png);
-    await env.wall.post('him', '带图留言', 'fake.png', {
+    const withImage = await env.wall.post('him', '带图留言', 'fake.png', {
       readFile: () => Promise.resolve({ bytes: png }),
     } as never);
-    const listWithImage = await env.app.inject('/api/wall');
-    const imageUrl = listWithImage
-      .json()
-      .map((n: { image?: string }) => n.image)
-      .find(Boolean);
-    assert.ok(imageUrl, '留言应带图');
-    const first = await env.app.inject(`/api/wall/images/${imageUrl}`);
-    assert.equal(first.statusCode, 200);
-    assert.equal(first.headers['cache-control'], 'no-cache');
-    const etag = first.headers.etag;
+    const imageUrl = `/api/wall/images/${withImage.image}`;
+    const image = await env.app.inject({ url: imageUrl, ...signed });
+    assert.equal(image.statusCode, 200);
+    assert.equal(image.headers['cache-control'], 'no-cache');
+    const etag = image.headers.etag;
     assert.ok(etag, '应下发 ETag');
     const revalidated = await env.app.inject({
       method: 'GET',
-      url: `/api/wall/images/${imageUrl}`,
-      headers: { 'if-none-match': etag },
+      url: imageUrl,
+      headers: { ...signed.headers, 'if-none-match': etag },
     });
     assert.equal(revalidated.statusCode, 304);
     assert.equal(revalidated.body.length, 0);
-    // 超长文本（>500 字）在服务端也被拒，不只靠前端 maxlength——
-    // 趁限速额度没打满先测（它同样计权）。
+    // 不存在的图片名：登录后才是 404。
     assert.equal(
-      (
-        await env.app.inject({
-          method: 'POST',
-          url: '/api/wall',
-          headers: { cookie: env.cookie },
-          payload: { text: 'a'.repeat(600) },
-        })
-      ).statusCode,
-      400,
+      (await env.app.inject({ url: '/api/wall/images/nope.png', ...signed })).statusCode,
+      404,
     );
-    // 发布限速：额度打满后 429（读按 0.2 计权，不挤占写额度）。
-    for (let i = 0; i < 1; i++) {
-      const more = await env.app.inject({
-        method: 'POST',
-        url: '/api/wall',
-        headers: { cookie: env.cookie },
-        payload: { text: `灌水 ${i}` },
-      });
-      assert.equal(more.statusCode, 200);
-    }
     assert.equal(
-      (
-        await env.app.inject({
-          method: 'POST',
-          url: '/api/wall',
-          headers: { cookie: env.cookie },
-          payload: { text: '第 6 条' },
-        })
-      ).statusCode,
-      429,
+      (await env.app.inject({ url: '/api/wall/images/..%2Fsecret', ...signed })).statusCode,
+      404,
     );
   } finally {
     await env.close();

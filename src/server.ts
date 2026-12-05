@@ -49,7 +49,8 @@ export interface ServerOptions {
   assetsRoot: string;
   /** 自定义表情文件的根（dataDir/custom）：管理页预览用。 */
   customStickersRoot: string;
-  /** 留言墙（免登录公开页 /wall）：她 publish、他直接写。 */
+  /** 朋友圈（/wall，登录才看得到——这里只有他们俩）：她 publish、他直接发，
+   *  两个人都能点赞评论。 */
   wall?: Wall;
   /** WebDAV 每日备份：管理页透出状态与"立即备份"。 */
   backup?: WebDavBackup;
@@ -122,9 +123,6 @@ export function createServer(options: ServerOptions) {
     if (
       request.url === '/healthz' ||
       request.url === '/api/login' ||
-      // 墙公开的只有看：列表与图片。写（POST /api/wall）要登录——from 写死
-      // 'him'，裸奔等于任何游客都能冒充他发便签、触发她的提示牌。
-      (/^\/api\/wall(\/|$)/.test(request.url) && request.method === 'GET') ||
       !request.url.startsWith('/api/')
     )
       return;
@@ -187,25 +185,29 @@ export function createServer(options: ServerOptions) {
 
   app.get('/healthz', async () => ({ ok: true }));
 
-  // ---------- 留言墙：看对所有人开放，写只属于登录的他 ----------
+  // ---------- 朋友圈：只有他们俩，看与写都要登录 ----------
   const wallRate = new Map<string, { count: number; resetAt: number }>();
   const wallHtml = (signedIn: boolean) => `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>留言墙</title>
+<title>我们的朋友圈</title>
 <link rel="stylesheet" href="/wall.css"></head>
 <body><main id="app">
-<header class="head"><h1>我们的留言墙</h1><p class="sub">随手留一句话，有画就挂出来。</p></header>
+<header class="head"><h1>我们的朋友圈</h1><p class="sub">这里只有你们俩：随手发一条，有画就晒出来。</p></header>
 <ol id="notes" aria-live="polite"></ol>
 ${
   signedIn
-    ? `<form id="post"><textarea id="text" maxlength="500" rows="2" placeholder="写点什么贴上墙…" required></textarea>
-<button type="submit">贴上墙</button></form>`
-    : '<p class="guest-hint">想留一句话？登录之后才能贴。</p>'
+    ? `<form id="post"><textarea id="text" maxlength="500" rows="2" placeholder="发点什么…" required></textarea>
+<button type="submit">发出去</button></form>`
+    : `<form id="signin" class="signin">
+<p class="signin-title">登录后才能看</p>
+<input id="password" type="password" placeholder="管理密码" autocomplete="current-password" required>
+<button type="submit">登录</button>
+<p id="signin-error" class="signin-error" hidden></p>
+</form>`
 }</main>
-<div id="lightbox" hidden><img alt="墙上的图片" src=""><span class="tip">长按图片可保存 · 点任意处关闭</span></div>
+<div id="lightbox" hidden><img alt="朋友圈里的图片" src=""><span class="tip">长按图片可保存 · 点任意处关闭</span></div>
 <script src="/wall.js"></script></body></html>`;
-  const wallGet = async () => options.wall?.list() ?? [];
   app.get('/wall', async (request, reply) => {
     reply.header('content-type', 'text/html; charset=utf-8');
     return wallHtml(loggedIn(request));
@@ -227,23 +229,35 @@ ${
     return undefined;
   };
   app.get('/api/wall', async (request, reply) => {
-    // 读也要限速：列表是一次 SQL 查询，公开端点不白送。
+    if (!options.wall) return reply.code(404).send({ error: '没有墙' });
+    // 读也要限速：列表是一次 SQL 查询 + 整张反应表。
     if (wallLimit(request, reply, 0.2) !== undefined) return;
-    // 公开页的每次浏览都是"他看过墙"的事实：她作品的回执数据面。
-    options.wall?.markHisView();
-    return wallGet();
+    // 登录后每次浏览都是「他看过墙」的事实：她作品的回执数据面。
+    options.wall.markHisView();
+    return options.wall.list();
   });
   app.post('/api/wall', async (request, reply) => {
     if (!options.wall) return reply.code(404).send({ error: '没有墙' });
-    // 登录门禁在 onRequest hook（放行只给 GET）；这里再挡一次不是冗余：
-    // from 写死 'him'，这行的存在本身声明"能走到这的都是他"。
-    if (!loggedIn(request)) return reply.code(401).send({ error: '登录后才能贴便签' });
     if (wallLimit(request, reply) !== undefined) return;
     const body = request.body as { text?: unknown } | undefined;
     if (typeof body?.text !== 'string' || !body.text.trim())
       throw new TypeError('留言必须是非空文本');
     if (body.text.length > 500) throw new TypeError('留言最长 500 字');
     return options.wall.post('him', body.text);
+  });
+  app.post<{ Params: { id: string } }>('/api/wall/:id/like', async (request, reply) => {
+    if (!options.wall) return reply.code(404).send({ error: '没有墙' });
+    if (wallLimit(request, reply) !== undefined) return;
+    const body = request.body as { on?: unknown } | undefined;
+    return options.wall.like(String(request.params.id), 'him', body?.on !== false);
+  });
+  app.post<{ Params: { id: string } }>('/api/wall/:id/comment', async (request, reply) => {
+    if (!options.wall) return reply.code(404).send({ error: '没有墙' });
+    if (wallLimit(request, reply) !== undefined) return;
+    const body = request.body as { text?: unknown } | undefined;
+    if (typeof body?.text !== 'string' || !body.text.trim())
+      throw new TypeError('评论必须是非空文本');
+    return options.wall.comment(String(request.params.id), 'him', body.text);
   });
   app.get('/api/wall/images/:name', async (request, reply) => {
     const name = String((request.params as { name: string }).name);

@@ -6,7 +6,7 @@ import type { ToolHandler } from './mind.js';
 import type { Sandbox } from '../sandbox.js';
 import type { WebTools } from '../web.js';
 import type { ImagePainter } from '../image.js';
-import type { Wall } from '../wall.js';
+import type { Wall, WallNote } from '../wall.js';
 import type { Stickers } from '../stickers.js';
 
 function text(value: unknown, name: string): string {
@@ -774,16 +774,24 @@ export function lifeTools(
       mutates: true,
     });
   }
-  // 留言墙需要手：贴图是沙箱文件的快照，没有手就没有图。
+  // 朋友圈需要手：贴图是沙箱文件的快照，没有手就没有图。
   if (deps.wall && deps.sandbox) {
     const wall = deps.wall;
     const sandbox = deps.sandbox;
     const stickers = deps.stickers;
+    const reactionsOf = (note: WallNote) => ({
+      likes: note.likes,
+      comments: note.comments.map((item) => ({
+        from: item.from,
+        text: item.text,
+        at: item.at,
+      })),
+    });
     tools.push({
       definition: {
         name: 'publish',
         description:
-          '往留言墙贴一张便签：text 是便签上的话（500 字内）；配图二选一——sticker 给表情包 slug、path 给沙箱里的图片路径；都不给就是纯文字。',
+          '往你们的朋友圈发一条：text 是配文（500 字内）；配图二选一——sticker 给表情包 slug、path 给沙箱里的图片路径；都不给就是纯文字。',
         parameters: {
           type: 'object',
           properties: {
@@ -809,7 +817,11 @@ export function lifeTools(
           sandbox,
           bytes,
         );
-        return { posted: true, at: note.at, note: '已贴上墙。想看墙上还有什么，用 read_wall。' };
+        return {
+          posted: true,
+          at: note.at,
+          note: '发出去了。想看朋友圈里还有什么，用 read_wall。',
+        };
       },
       mutates: true,
     });
@@ -817,7 +829,7 @@ export function lifeTools(
       definition: {
         name: 'read_wall',
         description:
-          '凑近看墙：不带参数返回最近的便签目录；给 id 看单张全文（图会复制进沙箱）；from/limit 翻指定的人的更多便签。翻过之后墙上的新东西就都算你看过了。',
+          '翻朋友圈：不带参数返回最近的目录（谁赞过、有几条评论）；给 id 看单张全文和评论（图会复制进沙箱）；from/limit 翻某个人发的更多。翻过之后新东西就都算你看过了。',
         parameters: {
           type: 'object',
           properties: {
@@ -831,7 +843,7 @@ export function lifeTools(
       async execute(args) {
         if (typeof args.id === 'string' && args.id) {
           const note = wall.note(args.id);
-          if (!note) throw new TypeError('墙上没有这张便签');
+          if (!note) throw new TypeError('朋友圈里没有这一条');
           let sandboxPath: string | undefined;
           if (note.image) {
             const bytes = wall.imageBytes(note.image);
@@ -841,10 +853,12 @@ export function lifeTools(
             }
           }
           return {
+            id: note.id,
             from: note.from,
             text: note.text,
             at: note.at,
             ...(sandboxPath ? { image: sandboxPath } : {}),
+            ...reactionsOf(note),
           };
         }
         const notes = wall.notes({
@@ -859,8 +873,42 @@ export function lifeTools(
           text: n.text.slice(0, 80),
           hasImage: Boolean(n.image),
           at: n.at,
+          ...(n.likes.length ? { likedBy: n.likes } : {}),
+          ...(n.comments.length ? { comments: n.comments.length } : {}),
         }));
       },
+    });
+    // 朋友圈里只有他们俩：他的赞和评论是她发东西的回音，她的也是他的。
+    tools.push({
+      definition: {
+        name: 'react',
+        description:
+          '给他发的朋友圈点个赞（like：true 赞、false 取消）或评论一句（comment，300 字内）。一次可以只做一样；评论他没回的那些，比在聊天里提一句更像顺手。',
+        parameters: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: '那一条的 ID（read_wall 里带）' },
+            like: { type: 'boolean' },
+            comment: { type: 'string' },
+          },
+          required: ['id'],
+          additionalProperties: false,
+        },
+      },
+      async execute(args) {
+        const id = text(args.id, 'id');
+        const comment = typeof args.comment === 'string' ? args.comment.trim() : '';
+        if (args.like === undefined && !comment) throw new TypeError('至少点个赞或写一句评论');
+        if (args.like !== undefined) wall.like(id, 'her', args.like === true);
+        const note = comment ? wall.comment(id, 'her', comment) : wall.note(id)!;
+        return {
+          id: note.id,
+          ...(args.like === undefined ? {} : { liked: args.like === true }),
+          ...(comment ? { commented: comment } : {}),
+          ...reactionsOf(note),
+        };
+      },
+      mutates: true,
     });
   }
   return tools;
@@ -897,6 +945,7 @@ export const TOOL_SETS = {
     'keep_commitment',
     'resolve_commitment',
     'read_wall',
+    'react',
     ...HAND_AND_EYE,
     ...HER_WORLD,
     'say',
@@ -908,6 +957,7 @@ export const TOOL_SETS = {
     'keep_commitment',
     'resolve_commitment',
     'read_wall',
+    'react',
     ...HAND_AND_EYE,
     ...HER_WORLD,
     'say',

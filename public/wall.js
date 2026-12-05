@@ -1,12 +1,23 @@
-/* 留言墙 · 拉取渲染与提交；4 秒轮询跟控制台同一节奏。
- * 图片点击走页内灯箱（不跳新标签），灯箱里长按即可保存。 */
+/* 朋友圈 · 拉取渲染、点赞评论与提交；4 秒轮询跟控制台同一节奏。
+ * 图片点击走页内灯箱（不跳新标签），灯箱里长按即可保存。
+ * 未登录时页面只有一把登录框：登录成功后刷新即见。 */
 
 const list = document.getElementById('notes');
-const form = document.getElementById('post'); // 游客页没有表单：只能看，不能贴
+const form = document.getElementById('post'); // 只有登录后才有：能看的人就能发
+const signedIn = Boolean(form);
 const box = form?.querySelector('#text');
 const button = form?.querySelector('button');
 const lightbox = document.getElementById('lightbox');
 const lightImg = lightbox.querySelector('img');
+const signin = document.getElementById('signin');
+const timeText = (at) => {
+  const date = new Date(at);
+  const today = new Date();
+  const sameDay = date.toDateString() === today.toDateString();
+  const hm = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  return sameDay ? `今天 ${hm}` : `${date.getMonth() + 1}月${date.getDate()}日 ${hm}`;
+};
+const who = (from) => (from === 'her' ? '她' : '他');
 
 const closeLightbox = () => {
   lightbox.hidden = true;
@@ -18,20 +29,92 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !lightbox.hidden) closeLightbox();
 });
 
-const timeText = (at) => {
-  const date = new Date(at);
-  const today = new Date();
-  const sameDay = date.toDateString() === today.toDateString();
-  const hm = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-  return sameDay ? `今天 ${hm}` : `${date.getMonth() + 1}月${date.getDate()}日 ${hm}`;
-};
+// 轮询重画整墙：输入框里打着字的评论不能被冲掉，按下它所在的便签 id 暂存。
+const drafts = new Map();
+const draftOf = (note) => drafts.get(note.id) ?? '';
+
+async function act(url, payload) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    if (res.status === 401) return location.reload();
+    const body = await res.json().catch(() => ({}));
+    alert(body.error ?? '没成功，稍后再试');
+    return undefined;
+  }
+  return res.json();
+}
+
+function reactions(note) {
+  const foot = document.createElement('div');
+  foot.className = 'reactions';
+  if (note.likes?.length) {
+    const likes = document.createElement('span');
+    likes.className = 'likes';
+    likes.textContent = `${note.likes.map(who).join('、')} 赞过`;
+    foot.append(likes);
+  }
+  for (const item of note.comments ?? []) {
+    const row = document.createElement('p');
+    row.className = 'comment';
+    row.textContent = `${who(item.from)}：${item.text}`;
+    foot.append(row);
+  }
+  return foot;
+}
+
+function actions(note) {
+  const bar = document.createElement('div');
+  bar.className = 'actions';
+  const liked = note.likes?.includes('him');
+  const like = document.createElement('button');
+  like.type = 'button';
+  like.className = `like${liked ? ' on' : ''}`;
+  like.textContent = liked ? '♥ 已赞' : '♡ 赞';
+  like.onclick = async () => {
+    like.disabled = true;
+    try {
+      if (await act(`/api/wall/${encodeURIComponent(note.id)}/like`, { on: !liked }))
+        await refresh();
+    } finally {
+      like.disabled = false;
+    }
+  };
+  const input = document.createElement('input');
+  input.maxLength = 300;
+  input.placeholder = '评论一句…';
+  input.setAttribute('aria-label', '评论');
+  input.value = draftOf(note);
+  input.oninput = () => drafts.set(note.id, input.value);
+  const send = document.createElement('button');
+  send.type = 'button';
+  send.textContent = '回';
+  send.onclick = async () => {
+    const text = input.value.trim();
+    if (!text) return;
+    send.disabled = true;
+    try {
+      if (await act(`/api/wall/${encodeURIComponent(note.id)}/comment`, { text })) {
+        drafts.delete(note.id);
+        await refresh();
+      }
+    } finally {
+      send.disabled = false;
+    }
+  };
+  bar.append(like, input, send);
+  return bar;
+}
 
 function render(notes) {
   list.replaceChildren();
   if (!notes.length) {
     const empty = document.createElement('li');
     empty.className = 'empty';
-    empty.textContent = '墙上还没有留言，写下第一句吧。';
+    empty.textContent = '还没有人发过，发第一条吧。';
     list.append(empty);
     return;
   }
@@ -50,7 +133,7 @@ function render(notes) {
       // 必换新 URL——绕开一切陈旧缓存层，包括 no-cache 管不住的极端环境。
       const hour = Math.floor(Date.now() / 3_600_000);
       img.src = `/api/wall/images/${encodeURIComponent(note.image)}?v=${hour}`;
-      img.alt = '墙上的图片';
+      img.alt = '朋友圈里的图片';
       // 不用 loading="lazy"：懒加载帧在滚动进入视口时才开始解码，动画图
       // 会出现"先冻结后补播"的观感，且与灯箱预加载逻辑互相打架。
       img.onclick = () => {
@@ -64,44 +147,63 @@ function render(notes) {
       item.append(saveHint);
     }
     const time = document.createElement('time');
-    time.textContent = `${note.from === 'her' ? '她' : '他'} · ${timeText(note.at)}`;
-    item.append(time);
+    time.textContent = `${who(note.from)} · ${timeText(note.at)}`;
+    item.append(time, reactions(note));
+    if (signedIn) item.append(actions(note));
     list.append(item);
   }
 }
 
 async function refresh() {
   try {
-    render(await fetch('/api/wall').then((res) => res.json()));
+    const res = await fetch('/api/wall');
+    if (res.status === 401) return location.reload(); // 会话过期：回登录框
+    render(await res.json());
   } catch {
     /* 网络抖动，下一轮再拉 */
   }
 }
 
-if (form) {
+if (form)
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     const text = box.value.trim();
     if (!text) return;
     button.disabled = true;
     try {
-      const res = await fetch('/api/wall', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text }),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        alert(body.error ?? '没贴上去，稍后再试');
-        return;
+      if (await act('/api/wall', { text })) {
+        box.value = '';
+        await refresh();
       }
-      box.value = '';
-      await refresh();
     } finally {
       button.disabled = false;
     }
   });
-}
 
-refresh();
-setInterval(refresh, 4000);
+if (signin)
+  signin.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const error = signin.querySelector('#signin-error');
+    const submit = signin.querySelector('button');
+    submit.disabled = true;
+    error.hidden = true;
+    try {
+      const res = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password: signin.querySelector('#password').value }),
+      });
+      if (res.ok) location.reload();
+      else {
+        error.textContent = (await res.json().catch(() => ({}))).error ?? '没登上，稍后再试';
+        error.hidden = false;
+      }
+    } finally {
+      submit.disabled = false;
+    }
+  });
+
+if (signedIn) {
+  refresh();
+  setInterval(refresh, 4000);
+}

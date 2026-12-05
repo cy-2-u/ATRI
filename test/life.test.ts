@@ -470,16 +470,33 @@ test('材料：墙提示牌对 chat/beat 都挂出，翻过即清零', async () 
       assert.equal(built.wallSign, undefined, `${turn.kind} 拍提示牌应清零`);
     }
 
-    // 她贴的作品与"他看墙"对表：没看过（48h 内）挂 seen:false，
+    // 她贴的作品与"他翻朋友圈"对表：没看过（48h 内）挂 seen:false，
     // 他看过后挂 seen:true 带时刻——回执是给她的，不是给她表演的。
-    await new Wall(journal.db, wallDir).post('her', '我贴的画');
+    const wall = new Wall(journal.db, wallDir);
+    const mine = await wall.post('her', '我贴的画');
+    // 他赞了、还评论了一句：挂上她的提示牌（自她上次翻过之后）。
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    wall.like(mine.id, 'him');
+    wall.comment(mine.id, 'him', '真好看');
     const mineTurn = { id: 'm', peer: 'peer', version: 0, kind: 'chat' as const };
     const unseen = (await life.build('peer', mineTurn)).material as {
       wallSeen?: { seen: boolean; at?: string };
+      wallSign?: { unseen?: number; hisReactions?: string[] };
     };
     assert.equal(unseen.wallSeen?.seen, false, '他还没来看过她的画');
+    assert.equal(unseen.wallSign?.unseen, undefined, '他没有发新动态');
+    assert.equal(unseen.wallSign?.hisReactions?.length, 2);
+    assert.match(unseen.wallSign?.hisReactions?.[0] ?? '', /^他赞了你发的「我贴的画」（.+）$/);
+    assert.match(
+      unseen.wallSign?.hisReactions?.[1] ?? '',
+      /^他评论了你发的「我贴的画」：「真好看」（.+）$/,
+    );
+    // 她翻过之后，这两个反应就不再挂。
+    wall.markSeen();
+    const looked = (await life.build('peer', mineTurn)).material as { wallSign?: unknown };
+    assert.equal(looked.wallSign, undefined);
     await new Promise((resolve) => setTimeout(resolve, 5));
-    new Wall(journal.db, wallDir).markHisView();
+    wall.markHisView();
     const seenBack = (await life.build('peer', mineTurn)).material as {
       wallSeen?: { seen: boolean; at?: string };
     };

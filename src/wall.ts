@@ -6,15 +6,45 @@ import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { Sandbox } from './sandbox.js';
 import { sniffMediaMime } from './wechat/media.js';
 
-/** 留言墙：她 publish、他直接写，免登录公开页。图片从沙箱快照进
- *  wall 目录（沙箱文件删了墙上的不丢）；总量限容防灌水。 */
+/** 朋友圈（她口里的「墙」）：只有他们俩，登录才看得到。她 publish、他直接
+ *  发；两个人都能点赞、评论。图片从沙箱快照进 wall 目录（沙箱文件删了
+ *  墙上的不丢）；总量限容防灌水。 */
+export type WallWho = 'her' | 'him';
+export interface WallComment {
+  id: string;
+  from: WallWho;
+  text: string;
+  at: number;
+}
 export interface WallNote {
   id: string;
-  from: 'her' | 'him';
+  from: WallWho;
   text: string;
   image?: string;
   at: number;
+  likes: WallWho[];
+  comments: WallComment[];
 }
+/** 对方对她（或他）便签的一个反应：点赞或评论，带被反应那张的开头。 */
+export interface WallReaction {
+  kind: 'like' | 'comment';
+  text?: string;
+  note: string;
+  at: number;
+}
+interface ReactionRow {
+  id: string;
+  noteId: string;
+  from: WallWho;
+  kind: 'like' | 'comment';
+  text: string | null;
+  at: number;
+}
+interface NoteRow extends Omit<WallNote, 'likes' | 'comments' | 'image'> {
+  image: string | null;
+}
+
+const COMMENT_MAX = 300;
 
 export class Wall {
   private readonly imageDir: string;
@@ -25,6 +55,10 @@ export class Wall {
   private readonly latestHim: StatementSync;
   private readonly byId: StatementSync;
   private readonly latestMineStmt: StatementSync;
+  private readonly allReactions: StatementSync;
+  private readonly insertReaction: StatementSync;
+  private readonly removeLike: StatementSync;
+  private readonly hisReactions: StatementSync;
   private readonly getSeen: StatementSync;
   private readonly setSeen: StatementSync;
   private static readonly IMAGE_QUOTA = 20 * 1024 * 1024;
@@ -42,12 +76,12 @@ export class Wall {
       'INSERT INTO kernel_wall(id,author,text,image,created_at) VALUES(?,?,?,?,?)',
     );
     this.recent = sql.prepare(
-      'SELECT id,author AS "from",text,image AS image,created_at AS at FROM kernel_wall ORDER BY created_at DESC, rowid DESC LIMIT 200',
+      'SELECT id,author AS "from",text,image,created_at AS at FROM kernel_wall ORDER BY created_at DESC, rowid DESC LIMIT 200',
     );
     // 便签的按需翻阅：过滤与限量下推到 SQL——read_wall 每次调用只付
     // 它翻的那几条，墙再热也不拖累别处的查询。from 不带 = 双方都要。
     this.query = sql.prepare(
-      `SELECT id,author AS "from",text,image AS image,created_at AS at
+      `SELECT id,author AS "from",text,image,created_at AS at
        FROM kernel_wall
        WHERE created_at >= ? AND (? IS NULL OR author = ?)
        ORDER BY created_at DESC, rowid DESC LIMIT ?`,
@@ -60,11 +94,27 @@ export class Wall {
       "SELECT created_at AS at, text FROM kernel_wall WHERE author = 'him' ORDER BY created_at DESC, rowid DESC LIMIT 1",
     );
     this.byId = sql.prepare(
-      'SELECT id,author AS "from",text,image AS image,created_at AS at FROM kernel_wall WHERE id = ?',
+      'SELECT id,author AS "from",text,image,created_at AS at FROM kernel_wall WHERE id = ?',
     );
     this.latestMineStmt = sql.prepare(
       // rowid DESC 破同毫秒平局：与 latestHim 同一竞速教训。
       "SELECT created_at AS at FROM kernel_wall WHERE author = 'her' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+    );
+    // 反应表很小（两个人的朋友圈）：整张读出来在内存里按便签归堆，比按 id 逐张查省事。
+    this.allReactions = sql.prepare(
+      'SELECT id,note_id AS noteId,author AS "from",kind,text,created_at AS at FROM kernel_wall_reactions ORDER BY created_at, rowid',
+    );
+    this.insertReaction = sql.prepare(
+      'INSERT INTO kernel_wall_reactions(id,note_id,author,kind,text,created_at) VALUES(?,?,?,?,?,?)',
+    );
+    this.removeLike = sql.prepare(
+      "DELETE FROM kernel_wall_reactions WHERE note_id=? AND author=? AND kind='like'",
+    );
+    this.hisReactions = sql.prepare(
+      `SELECT r.kind, r.text, substr(w.text, 1, 20) AS note, r.created_at AS at
+       FROM kernel_wall_reactions r JOIN kernel_wall w ON w.id = r.note_id
+       WHERE w.author = ? AND r.author = ? AND r.created_at > ?
+       ORDER BY r.created_at, r.rowid LIMIT 10`,
     );
     // 她上次"凑近看墙"的时刻（kernel_settings）：提示牌与 read_wall 共用。
     this.getSeen = sql.prepare('SELECT value FROM kernel_settings WHERE key = ?');
@@ -86,37 +136,53 @@ export class Wall {
     return total;
   }
 
-  list(): WallNote[] {
-    return (this.recent.all() as unknown as WallNote[]).map((note) => ({
-      ...note,
-      image: note.image || undefined,
-      text: note.text || '',
+  /** 把反应按便签归到各张名下：赞是名单，评论按时间排。 */
+  private decorate(rows: NoteRow[], reactions: ReactionRow[]): WallNote[] {
+    return rows.map((row) => ({
+      id: row.id,
+      from: row.from,
+      text: row.text || '',
+      at: row.at,
+      ...(row.image ? { image: row.image } : {}),
+      likes: reactions
+        .filter((item) => item.noteId === row.id && item.kind === 'like')
+        .map((item) => item.from),
+      comments: reactions
+        .filter((item) => item.noteId === row.id && item.kind === 'comment')
+        .map((item) => ({ id: item.id, from: item.from, text: item.text ?? '', at: item.at })),
     }));
   }
 
+  private reactions(): ReactionRow[] {
+    return this.allReactions.all() as unknown as ReactionRow[];
+  }
+
+  list(): WallNote[] {
+    return this.decorate(this.recent.all() as unknown as NoteRow[], this.reactions());
+  }
+
   /** 按需翻阅（read_wall 的数据面）：作者过滤 + 时间下界 + 限量全在 SQL 里。 */
-  notes(options: { from?: 'him' | 'her'; since?: number; limit?: number }): WallNote[] {
+  notes(options: { from?: WallWho; since?: number; limit?: number }): WallNote[] {
     const from = options.from === 'her' || options.from === 'him' ? options.from : null;
     const since = typeof options.since === 'number' && options.since >= 0 ? options.since : 0;
     const limit =
       typeof options.limit === 'number' && Number.isInteger(options.limit)
         ? Math.min(Math.max(options.limit, 1), 20)
         : 10;
-    return (this.query.all(since, from, from, limit) as unknown as WallNote[]).map((note) => ({
-      ...note,
-      image: note.image || undefined,
-      text: note.text || '',
-    }));
+    return this.decorate(
+      this.query.all(since, from, from, limit) as unknown as NoteRow[],
+      this.reactions(),
+    );
   }
 
   /** 单张便签全量（read_wall {id}）：不存在返回 undefined。 */
   note(id: string): WallNote | undefined {
     if (typeof id !== 'string' || !id) return undefined;
-    const row = this.byId.get(id) as unknown as WallNote | undefined;
-    return row ? { ...row, image: row.image || undefined, text: row.text || '' } : undefined;
+    const row = this.byId.get(id) as unknown as NoteRow | undefined;
+    return row ? this.decorate([row], this.reactions())[0] : undefined;
   }
 
-  /** 她贴的、她还没"凑近看过"的数量与最近一条预览（材料提示牌的数据面）。 */
+  /** 他贴的、她还没"凑近看过"的数量与最近一条预览（材料提示牌的数据面）。 */
   unseenByHim(): { count: number; latest?: { text: string; at: number } } {
     const n = (this.unseen.get(this.seenValue(Wall.SEEN_KEY)) as { n: number }).n;
     const latest = this.latestHim.get() as { at: number; text: string } | undefined;
@@ -129,12 +195,28 @@ export class Wall {
     };
   }
 
+  /** 他对她便签的点赞与评论，自她上次凑近看墙之后：她的提示牌。 */
+  reactionsForHer(): WallReaction[] {
+    const rows = this.hisReactions.all('her', 'him', this.seenValue(Wall.SEEN_KEY)) as unknown as {
+      kind: 'like' | 'comment';
+      text: string | null;
+      note: string;
+      at: number;
+    }[];
+    return rows.map((row) => ({
+      kind: row.kind,
+      ...(row.kind === 'comment' ? { text: row.text ?? '' } : {}),
+      note: row.note,
+      at: row.at,
+    }));
+  }
+
   /** 她最近一张便签的贴出时刻：与他的看墙时刻对表，材料里给"被看过"的回执。 */
   latestMine(): { at: number } | undefined {
     return this.latestMineStmt.get() as { at: number } | undefined;
   }
 
-  /** 他上次看墙（公开页任意一次浏览即算）的时刻：作品的"被看过"回执。 */
+  /** 他上次看墙（登录后任意一次浏览即算）的时刻：作品的"被看过"回执。 */
   markHisView(): void {
     this.setSeen.run(Wall.HIS_SEEN_KEY, JSON.stringify(this.now()));
   }
@@ -160,10 +242,31 @@ export class Wall {
     return typeof at === 'number' && at >= 0 ? at : 0;
   }
 
+  /** 点赞或取消（同一张同一个人只留一个赞）。给自己的便签点赞是另一回事，不收。 */
+  like(id: string, who: WallWho, on = true): WallNote {
+    const note = this.note(id);
+    if (!note) throw new TypeError('墙上没有这张便签');
+    if (note.from === who) throw new TypeError('这是你自己贴的');
+    if (on) {
+      if (!note.likes.includes(who))
+        this.insertReaction.run(shortId(), id, who, 'like', null, this.now());
+    } else this.removeLike.run(id, who);
+    return this.note(id)!;
+  }
+
+  /** 评论一句（自己的便签下也可以补一句话）。 */
+  comment(id: string, who: WallWho, text: string): WallNote {
+    if (!this.note(id)) throw new TypeError('墙上没有这张便签');
+    const body = text.trim().slice(0, COMMENT_MAX);
+    if (!body) throw new TypeError('评论不能为空');
+    this.insertReaction.run(shortId(), id, who, 'comment', body, this.now());
+    return this.note(id)!;
+  }
+
   /** 发一条：图片必须是沙箱里的真实文件或表情包字节，快照进 wall 目录
    *  （随机名防碰撞）。墙总图片量超配额时拒新图（文字永远可写）。 */
   async post(
-    from: 'her' | 'him',
+    from: WallWho,
     text: string,
     sandboxPath?: string,
     sandbox?: Sandbox,
@@ -198,6 +301,8 @@ export class Wall {
       id: shortId(),
       from,
       text: trimmed,
+      likes: [],
+      comments: [],
       ...(image ? { image } : {}),
       at: this.now(),
     };

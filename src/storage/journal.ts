@@ -132,6 +132,13 @@ export function createSchema(sql: DatabaseSync): void {
         id TEXT PRIMARY KEY, author TEXT NOT NULL, text TEXT NOT NULL,
         image TEXT, created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS kernel_wall_reactions (
+        id TEXT PRIMARY KEY, note_id TEXT NOT NULL REFERENCES kernel_wall(id),
+        author TEXT NOT NULL, kind TEXT NOT NULL, text TEXT, created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS kernel_wall_reactions_note ON kernel_wall_reactions(note_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS kernel_wall_like
+        ON kernel_wall_reactions(note_id, author) WHERE kind='like';
       CREATE TABLE IF NOT EXISTS kernel_tool_runs (
         id TEXT PRIMARY KEY, peer TEXT NOT NULL, turn_id TEXT NOT NULL,
         signature TEXT NOT NULL, status TEXT NOT NULL, result TEXT, at INTEGER NOT NULL

@@ -253,3 +253,95 @@ test('墙是场所不是信道：SQL 下推翻阅 + unseen 提示牌 + read_wall
     rmSync(env.dir, { recursive: true, force: true });
   }
 });
+
+test('朋友圈的反应：赞一人一个可取消，评论按时间；她的提示牌只挂他给她的', async () => {
+  const env = wallFixture();
+  const TURN = { id: 't', peer: 'p', version: 0, kind: 'beat' as const };
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 3));
+  try {
+    const hers = await env.wall.post('her', '我晒的画');
+    const his = await env.wall.post('him', '他发的');
+    assert.deepEqual([hers.likes, hers.comments], [[], []], '新发的一条还没有反应');
+    // 赞：重复点还是那一个；取消就没了；自己的便签不收自己的赞。
+    env.wall.like(hers.id, 'him');
+    assert.deepEqual(env.wall.like(hers.id, 'him').likes, ['him']);
+    env.wall.like(hers.id, 'him', false);
+    assert.deepEqual(env.wall.note(hers.id)!.likes, []);
+    assert.throws(() => env.wall.like(his.id, 'him'), /你自己贴的/);
+    assert.throws(() => env.wall.like('nope', 'him'), /没有这张/);
+    // 评论：双方都能评，自己的便签下也能补一句；空评论拒。
+    env.wall.comment(hers.id, 'him', '  这张我喜欢  ');
+    env.wall.comment(hers.id, 'her', '画了一下午');
+    assert.deepEqual(
+      env.wall.note(hers.id)!.comments.map((item) => [item.from, item.text]),
+      [
+        ['him', '这张我喜欢'],
+        ['her', '画了一下午'],
+      ],
+    );
+    assert.throws(() => env.wall.comment(hers.id, 'him', '   '), /不能为空/);
+    // 她翻过之后（read_wall 推进 seen），他再有的反应才挂上提示牌。
+    env.wall.markSeen();
+    await pause();
+    assert.deepEqual(env.wall.reactionsForHer(), [], '看过的不再挂');
+    env.wall.like(hers.id, 'him');
+    env.wall.comment(his.id, 'him', '自己顶自己一条');
+    await pause();
+    // 他的赞挂在她的提示牌上；他在自己那条下补的话不算（那不是对她说）。
+    const shown = env.wall.reactionsForHer();
+    assert.equal(shown.length, 1);
+    assert.equal(shown[0]!.kind, 'like');
+    assert.equal(shown[0]!.note, '我晒的画');
+    assert.equal('text' in shown[0]!, false, '赞没有正文');
+    assert.ok(shown[0]!.at > 0);
+    // react 工具：她给他发的点赞、评论；只点赞或只评论都行，什么都没有打回。
+    const react = lifeTools(env.journal, { sandbox: env.sandbox, wall: env.wall }).find(
+      (tool) => tool.definition.name === 'react',
+    )!;
+    const result = (await react.execute(
+      { id: his.id, like: true, comment: '哈哈这个好' },
+      CALL,
+      TURN,
+    )) as {
+      liked: boolean;
+      commented: string;
+      likes: string[];
+      comments: { from: string; text: string }[];
+    };
+    assert.equal(result.liked, true);
+    assert.equal(result.commented, '哈哈这个好');
+    assert.deepEqual(result.likes, ['her']);
+    assert.deepEqual(
+      result.comments.map((item) => [item.from, item.text]),
+      [
+        ['him', '自己顶自己一条'],
+        ['her', '哈哈这个好'],
+      ],
+    );
+    await assert.rejects(() => react.execute({ id: his.id }, CALL, TURN), /至少/);
+    await assert.rejects(
+      () => react.execute({ id: hers.id, like: true }, CALL, TURN),
+      /你自己贴的/,
+    );
+    // read_wall：目录带谁赞过与评论数，单张带评论全文。
+    const readWall = lifeTools(env.journal, { sandbox: env.sandbox, wall: env.wall }).find(
+      (tool) => tool.definition.name === 'read_wall',
+    )!;
+    const catalog = (await readWall.execute({}, CALL, TURN)) as Array<{
+      id: string;
+      likedBy?: string[];
+      comments?: number;
+    }>;
+    const entry = catalog.find((item) => item.id === his.id)!;
+    assert.deepEqual([entry.likedBy, entry.comments], [['her'], 2]);
+    const single = (await readWall.execute({ id: his.id }, CALL, TURN)) as {
+      likes: string[];
+      comments: { from: string; text: string }[];
+    };
+    assert.deepEqual(single.likes, ['her']);
+    assert.equal(single.comments.at(-1)!.text, '哈哈这个好');
+  } finally {
+    env.close();
+    rmSync(env.dir, { recursive: true, force: true });
+  }
+});
