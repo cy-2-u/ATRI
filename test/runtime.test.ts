@@ -7,8 +7,11 @@ import { Journal } from '../src/storage/journal.js';
 import { Runtime, wakeForMessage, type RuntimeOptions } from '../src/runtime/runtime.js';
 import type { Message } from '../src/model/types.js';
 
+// 等条件的上限：本机 2 秒，快速失败；CI 机器负载不稳（同机十几个测试
+// 进程抢两个核），真实定时器偶尔晚一两秒——一次假红要人手动重跑，不值。
+const WAIT_MS = process.env.CI ? 8000 : 2000;
 async function until(condition: () => boolean): Promise<void> {
-  const deadline = Date.now() + 2000;
+  const deadline = Date.now() + WAIT_MS;
   while (Date.now() < deadline) {
     if (condition()) return;
     await delay(2);
