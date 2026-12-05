@@ -280,6 +280,15 @@ export function encode(
 }
 
 export function decode(endpoint: Endpoint, data: ObjectValue): Completion {
+  // OpenAI 系协议的惯例：上游故障被中转包成 HTTP 200 + 错误体（线上实录：
+  // 请求发出 37 秒后拿回一个没有 output 的对象）。当成可重试的渠道故障
+  // 交给路由器，而不是让这一轮直接死掉。
+  if ((endpoint.format === 'responses' || endpoint.format === 'openai') && data.error !== undefined)
+    throw new RequestError(
+      `模型渠道返回错误：${String(object(data.error).message ?? data.error).slice(0, 200)}`,
+      'http',
+      502,
+    );
   let text = '',
     calls: Call[] = [],
     native: unknown;
@@ -323,7 +332,10 @@ export function decode(endpoint: Endpoint, data: ObjectValue): Completion {
     cached = count(usage.cachedContentTokenCount);
   } else if (endpoint.format === 'responses') {
     if (!Array.isArray(data.output))
-      throw new RequestError('Responses 响应缺少 output', 'protocol');
+      throw new RequestError(
+        `Responses 响应缺少 output（${Object.keys(data).slice(0, 8).join(',')}）`,
+        'transport',
+      );
     native = data.output;
     for (const item of array(native)) {
       if (item.type === 'message')

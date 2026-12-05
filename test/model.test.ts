@@ -304,5 +304,12 @@ test('Responses 协议：output 数组解析文本、工具调用与用量', () 
   assert.equal(direct.message.content, 'hello');
   assert.deepEqual(direct.usage, { input: 12, output: 3, cached: 8 });
   assert.equal(direct.message.calls?.[0]?.name, 'read');
-  assert.throws(() => decode(config, {}), RequestError);
+  // 上游故障被中转包成 200 + 错误体，或拿回一个没有 output 的对象：都是
+  // 可重试的渠道故障，路由器当场重试，不让这一轮直接死掉。
+  const retryable = (error: unknown) => error instanceof RequestError && error.retryable;
+  assert.throws(() => decode(config, {}), retryable);
+  assert.throws(
+    () => decode(config, { error: { message: 'upstream timeout' } } as never),
+    (error: unknown) => retryable(error) && /upstream timeout/.test((error as Error).message),
+  );
 });
