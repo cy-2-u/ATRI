@@ -244,7 +244,9 @@ export function lifeTools(
             id: { type: 'string' },
             sources: { type: 'array', items: { type: 'string' } },
           },
-          required: ['id', 'sources'],
+          // sources 留在形状里（模型习惯带上），但不再必填：履约依据的
+          // 门槛已按用户裁决摘除，读都不读的字段没理由卡住调用。
+          required: ['id'],
           additionalProperties: false,
         },
       },
@@ -399,7 +401,7 @@ export function lifeTools(
       async execute(args, _options, turn) {
         if (turn.kind !== 'tidy') throw new TypeError('话题笔记只在夜里的整理拍重写');
         const content = text(args.content, 'content');
-        if (content.length > 600) throw new TypeError('笔记太长了，三百字以内');
+        if (content.length > 600) throw new TypeError('笔记太长了，六百字以内');
         const lastSeq = journal.setting<number>(`notes:seq:${turn.peer}`, 0);
         // 游标取增量材料的末条；没给 notesTask 时（无新对话）只允许改写文本。
         const fresh = journal.conversationAfter(turn.peer, lastSeq);

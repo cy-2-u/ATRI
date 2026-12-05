@@ -33,8 +33,6 @@ export interface RouterOptions {
   now?: () => number;
   sleep?: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
   random?: () => number;
-  restore?: (fingerprint: string) => Circuit | undefined;
-  persist?: (fingerprint: string, circuit: Circuit) => void;
   /** 渠道流式偏好的持久读写字段（#8 流式探测自愈）：缺省走内存。
    *  restore 返回 'required' 表示该渠道已被探测出"必须流式"。 */
   streamRestore?: (fingerprint: string) => boolean | undefined;
@@ -88,29 +86,15 @@ export class ModelRouter implements Model {
 
   private current(endpoint: Endpoint): State {
     const fingerprint = this.fingerprint(endpoint);
-    if (this.state?.fingerprint !== fingerprint) {
-      const restored = this.options.restore?.(fingerprint);
-      this.state = {
-        fingerprint,
-        failures: restored?.failures ?? 0,
-        cooldownUntil: restored?.cooldownUntil ?? 0,
-        probe: false,
-        generation: 0,
-      };
-    }
+    // 熔断状态只活在进程里：重启（多半是部署或改配置）就该重新试主渠道。
+    if (this.state?.fingerprint !== fingerprint)
+      this.state = { fingerprint, failures: 0, cooldownUntil: 0, probe: false, generation: 0 };
     return this.state;
   }
 
   status(): Circuit & { probing: boolean } {
     const state = this.current(this.routes().primary);
     return { failures: state.failures, cooldownUntil: state.cooldownUntil, probing: state.probe };
-  }
-
-  private save(state: State): void {
-    this.options.persist?.(state.fingerprint, {
-      failures: state.failures,
-      cooldownUntil: state.cooldownUntil,
-    });
   }
 
   private async attempt(
@@ -196,7 +180,6 @@ export class ModelRouter implements Model {
           state.failures = 0;
           state.cooldownUntil = 0;
           state.generation++;
-          this.save(state);
         }
         return result;
       } catch (error) {
@@ -212,7 +195,6 @@ export class ModelRouter implements Model {
             state.cooldownUntil = this.now() + 3_600_000;
             state.generation++;
           }
-          this.save(state);
         }
       } finally {
         if (recovering) state.probe = false;

@@ -33,7 +33,7 @@ export interface ThoughtEntry {
   evidence: string;
   /** 期待中的事带一个未来时刻：材料里呈现倒计时，靠近时自然想提。 */
   dueAt?: number;
-  state: 'idle' | 'expressed' | 'dropped';
+  state: 'idle' | 'expressed';
   createdAt: number;
   updatedAt: number;
 }

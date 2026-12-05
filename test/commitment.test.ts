@@ -1,18 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Journal } from '../src/storage/journal.js';
-import { nextOccurrence, nextYearAfter } from '../src/domain/commitment.js';
-
-test('多年离线的周年安排直接滚到未来，闰日取平年二月末', () => {
-  assert.equal(
-    nextYearAfter(Date.UTC(2020, 1, 29, 12), Date.UTC(2026, 10, 13)),
-    Date.UTC(2027, 1, 28, 12),
-  );
-  assert.equal(
-    nextYearAfter(Date.UTC(2020, 1, 29, 12), Date.UTC(2027, 11, 1)),
-    Date.UTC(2028, 1, 29, 12),
-  );
-});
+import { nextOccurrence } from '../src/domain/commitment.js';
 
 test('约定变更后，旧草稿送达不标记新约定已问', () => {
   const journal = new Journal(':memory:', () => 1000);
@@ -233,8 +222,9 @@ test('nextOccurrence：day/week 加法递进，month/year 月份算术 + 月末 
   const leap = Date.UTC(2024, 1, 29, 12);
   assert.equal(nextOccurrence(leap, 'year', leap), Date.UTC(2025, 1, 28, 12));
   assert.equal(nextOccurrence(leap, 'year', Date.UTC(2025, 1, 28, 12)), Date.UTC(2026, 1, 28, 12));
-  // 落后多年的锚点直接跳到未来。
+  // 落后多年的锚点直接跳到未来；平年 clamp 过的闰日到了闰年恢复 2/29。
   assert.equal(nextOccurrence(leap, 'year', Date.UTC(2026, 5, 1)), Date.UTC(2027, 1, 28, 12));
+  assert.equal(nextOccurrence(leap, 'year', Date.UTC(2027, 11, 1)), Date.UTC(2028, 1, 29, 12));
 });
 
 test('周期约定 day/week/month：了结自动续期，askedAt 清零', () => {

@@ -414,7 +414,7 @@ export class Settings {
     };
     this.value = base;
     const saved = journal.setting<Record<string, unknown> | undefined>('config', undefined);
-    this.value = this.validate({ ...base, ...defaults, ...(saved ?? {}) });
+    this.value = deepFreeze(this.validate({ ...base, ...defaults, ...(saved ?? {}) }));
   }
 
   private validate(value: unknown): Config {
@@ -508,7 +508,7 @@ export class Settings {
   }
 
   get(): Config {
-    return structuredClone(this.value);
+    return this.value;
   }
   routes(): Routes {
     return {
@@ -564,10 +564,21 @@ export class Settings {
   }
 
   update(patch: unknown): void {
-    const next = this.validate(patch);
+    const next = deepFreeze(this.validate(patch));
     this.journal.setSetting('config', next);
     this.value = next;
   }
+}
+
+/** 配置是进程级的只读真相：写入时冻结一次，读取零成本——此前每次 get()
+ *  都深克隆一份，而一拍里 config() 要被读几十次。误改直接抛错，而不是
+ *  悄悄污染后谁也看不见。 */
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    for (const item of Object.values(value as Record<string, unknown>)) deepFreeze(item);
+    Object.freeze(value);
+  }
+  return value;
 }
 
 function mergedNumber(

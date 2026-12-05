@@ -210,7 +210,11 @@ test('账号换绑：记忆与对话整体搬到新账号 peer，旧 peer 退场
       pinned: false,
     } as never);
     env.journal.setSetting(`mood:${oldPeer}`, { pleasure: 0.4, energy: 0, patience: 0, at: 1000 });
-    env.journal.setSetting(`wechat:context:${oldPeer}`, 'ctx-token');
+    env.journal.setSetting(`plan:${oldPeer}`, {
+      day: '2026-11-18',
+      items: [{ at: 'noon', what: '去食堂' }],
+      updatedAt: 1000,
+    });
     env.journal.savePeerModel(oldPeer, {
       beliefs: [{ text: '他在忙项目', basis: ['event-1'] }],
       updatedAt: 1000,
@@ -238,7 +242,13 @@ test('账号换绑：记忆与对话整体搬到新账号 peer，旧 peer 退场
       ).pleasure,
       0.8,
     );
-    assert.equal(env.journal.setting(`wechat:context:${newPeer}`, ''), 'ctx-token');
+    assert.deepEqual(
+      env.journal.setting<{ items: { at: string; what: string }[] } | undefined>(
+        `plan:${newPeer}`,
+        undefined,
+      )?.items,
+      [{ at: 'noon', what: '去食堂' }],
+    );
     assert.ok(env.journal.jobs().some((job) => job.peer === newPeer && job.kind === 'beat'));
     assert.equal(
       env.journal.peers().some((peer) => peer === oldPeer),

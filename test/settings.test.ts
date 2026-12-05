@@ -115,7 +115,10 @@ test('配置快照不能从外部修改运行态', () => {
   const { journal, settings } = fixture();
   try {
     const snapshot = settings.get();
-    snapshot.primary.apiKey = 'changed';
+    // 配置是冻结的只读真相：误改直接抛错，而不是悄悄污染后谁也看不见。
+    assert.throws(() => {
+      snapshot.primary.apiKey = 'changed';
+    }, TypeError);
     assert.equal(settings.routes().primary.apiKey, 'primary-secret');
   } finally {
     journal.close();

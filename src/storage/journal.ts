@@ -2,7 +2,7 @@ import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import type { Memory, PeerModel, ThoughtEntry } from '../domain/memory.js';
 import { evolveSelf, initialSelf, projectSelf, type SelfState } from '../domain/state.js';
-import { nextOccurrence, nextYearAfter, type Commitment } from '../domain/commitment.js';
+import { nextOccurrence, type Commitment } from '../domain/commitment.js';
 import type { MoodPulse } from '../domain/mood.js';
 
 export interface Bubble {
@@ -284,42 +284,7 @@ export class Journal {
         throw new TypeError('气泡内容不完整');
     }
     return this.transaction(() => {
-      const row = this.statement(
-        'SELECT t.state,t.version,p.version AS current FROM kernel_turns t JOIN kernel_peers p ON p.id=t.peer WHERE t.id=? AND t.peer=?',
-      ).get(turn.id, turn.peer);
-      if (
-        !row ||
-        row.state !== 'running' ||
-        row.version !== row.current ||
-        Number(row.version) !== turn.version
-      )
-        return false;
-      const thoughts = this.thoughts(turn.peer);
-      // 校验松绑（用户裁决 2026-11-26：她乐意说个假的就让她说，不拦）：
-      // expressed/asked 引用失效对象不再打回整轮——坏引用静默跳过
-      // （filter 剔除），快照只记真实存在的对象。
-      const expressed = Array.isArray(effects.expressed)
-        ? (effects.expressed as unknown[]).filter(
-            (id) =>
-              typeof id === 'string' &&
-              thoughts.some((thought) => thought.id === id && thought.state === 'idle'),
-          )
-        : [];
-      const snapshots = thoughts
-        .filter((thought) => expressed.includes(thought.id))
-        .map((thought) => ({ id: thought.id, evidence: thought.evidence }));
-      const asked = Array.isArray(effects.asked)
-        ? (effects.asked as unknown[]).filter(
-            (id) =>
-              typeof id === 'string' &&
-              this.commitments(turn.peer).some(
-                (item) => item.id === id && item.state === 'open' && !item.askedAt,
-              ),
-          )
-        : [];
-      const askedSnapshots = this.commitments(turn.peer)
-        .filter((item) => asked.includes(item.id))
-        .map((item) => ({ id: item.id, dueAt: item.dueAt }));
+      if (!this.live(turn)) return false;
       parts.forEach((part, ordinal) => {
         this.statement(
           "INSERT INTO kernel_outbox(id,turn_id,peer,ordinal,part,status,created_at) VALUES(?,?,?,?,?,'pending',?)",
@@ -328,7 +293,7 @@ export class Journal {
       if (parts.length)
         this.statement('INSERT INTO kernel_effects(turn_id,value,ordinal) VALUES(?,?,?)').run(
           turn.id,
-          JSON.stringify({ effects, snapshots, askedSnapshots }),
+          this.effectRow(turn.peer, effects),
           effectOrdinal,
         );
       this.statement('UPDATE kernel_turns SET state=? WHERE id=?').run(
@@ -337,6 +302,48 @@ export class Journal {
       );
       return true;
     });
+  }
+
+  /** 这一轮还能不能记账：仍在思考中（running），且没被新消息作废。 */
+  private live(turn: Turn): boolean {
+    const row = this.statement(
+      'SELECT t.state,t.version,p.version AS current FROM kernel_turns t JOIN kernel_peers p ON p.id=t.peer WHERE t.id=? AND t.peer=?',
+    ).get(turn.id, turn.peer);
+    return Boolean(
+      row &&
+      row.state === 'running' &&
+      row.version === row.current &&
+      Number(row.version) === turn.version,
+    );
+  }
+
+  /** 表达效果落库的那一行。校验松绑（用户裁决 2026-11-26：她乐意说个假
+   *  的就让她说，不拦）：expressed/asked 引用失效对象不再打回整轮——坏
+   *  引用静默剔除，快照只记真实存在的对象。全量 draft 与渐进收口共用。 */
+  private effectRow(peer: string, effects: Record<string, unknown>): string {
+    const thoughts = this.thoughts(peer);
+    const commitments = this.commitments(peer);
+    const expressed = Array.isArray(effects.expressed)
+      ? (effects.expressed as unknown[]).filter(
+          (id) =>
+            typeof id === 'string' &&
+            thoughts.some((thought) => thought.id === id && thought.state === 'idle'),
+        )
+      : [];
+    const asked = Array.isArray(effects.asked)
+      ? (effects.asked as unknown[]).filter(
+          (id) =>
+            typeof id === 'string' &&
+            commitments.some((item) => item.id === id && item.state === 'open' && !item.askedAt),
+        )
+      : [];
+    const snapshots = thoughts
+      .filter((thought) => expressed.includes(thought.id))
+      .map((thought) => ({ id: thought.id, evidence: thought.evidence }));
+    const askedSnapshots = commitments
+      .filter((item) => asked.includes(item.id))
+      .map((item) => ({ id: item.id, dueAt: item.dueAt }));
+    return JSON.stringify({ effects, snapshots, askedSnapshots });
   }
 
   pending(peer: string): Envelope[] {
@@ -359,16 +366,7 @@ export class Journal {
    *  由 finishDraft 绑定），表达效果尚未生效所以 turn 不转 ready。 */
   draftOne(turn: Turn, ordinal: number, part: Bubble): boolean {
     return this.transaction(() => {
-      const row = this.statement(
-        'SELECT t.state,t.version,p.version AS current FROM kernel_turns t JOIN kernel_peers p ON p.id=t.peer WHERE t.id=? AND t.peer=?',
-      ).get(turn.id, turn.peer);
-      if (
-        !row ||
-        row.state !== 'running' ||
-        row.version !== row.current ||
-        Number(row.version) !== turn.version
-      )
-        return false;
+      if (!this.live(turn)) return false;
       this.statement(
         "INSERT INTO kernel_outbox(id,turn_id,peer,ordinal,part,status,created_at) VALUES(?,?,?,?,?,'pending',?)",
       ).run(randomUUID(), turn.id, turn.peer, ordinal, JSON.stringify(part), this.now());
@@ -386,77 +384,35 @@ export class Journal {
    *  done（无气泡）/ready（有气泡待发）。与全量 draft 的账面语义一致。 */
   finishDraft(turn: Turn, effects: Record<string, unknown>): boolean {
     return this.transaction(() => {
-      const row = this.statement(
-        'SELECT t.state,t.version,p.version AS current FROM kernel_turns t JOIN kernel_peers p ON p.id=t.peer WHERE t.id=? AND t.peer=?',
-      ).get(turn.id, turn.peer);
-      if (
-        !row ||
-        row.state !== 'running' ||
-        row.version !== row.current ||
-        Number(row.version) !== turn.version
-      )
-        return false;
-      const thoughts = this.thoughts(turn.peer);
-      // 校验松绑（用户裁决 2026-11-26）：expressed/asked 坏引用静默剔除。
-      const expressed = Array.isArray(effects.expressed)
-        ? (effects.expressed as unknown[]).filter(
-            (id) =>
-              typeof id === 'string' &&
-              thoughts.some((thought) => thought.id === id && thought.state === 'idle'),
-          )
-        : [];
-      const asked = Array.isArray(effects.asked)
-        ? (effects.asked as unknown[]).filter(
-            (id) =>
-              typeof id === 'string' &&
-              this.commitments(turn.peer).some(
-                (item) => item.id === id && item.state === 'open' && !item.askedAt,
-              ),
-          )
-        : [];
+      if (!this.live(turn)) return false;
+      const upsert =
+        'INSERT INTO kernel_effects(turn_id,value,ordinal) VALUES(?,?,?) ON CONFLICT(turn_id) DO UPDATE SET value=excluded.value,ordinal=excluded.ordinal';
       const pending = this.pending(turn.peer).filter((envelope) => envelope.turn === turn.id);
       const last = pending.at(-1);
       if (last) {
-        const snapshots = thoughts
-          .filter((thought) => expressed.includes(thought.id))
-          .map((thought) => ({ id: thought.id, evidence: thought.evidence }));
-        const askedSnapshots = this.commitments(turn.peer)
-          .filter((item) => asked.includes(item.id))
-          .map((item) => ({ id: item.id, dueAt: item.dueAt }));
-        this.statement(
-          'INSERT INTO kernel_effects(turn_id,value,ordinal) VALUES(?,?,?) ON CONFLICT(turn_id) DO UPDATE SET value=excluded.value,ordinal=excluded.ordinal',
-        ).run(turn.id, JSON.stringify({ effects, snapshots, askedSnapshots }), last.ordinal);
+        this.statement(upsert).run(turn.id, this.effectRow(turn.peer, effects), last.ordinal);
         this.statement("UPDATE kernel_turns SET state='ready' WHERE id=?").run(turn.id);
+        return true;
+      }
+      // 气泡已被并行投递泵全部领走（#4）：无 pending 可绑。按"是否仍有
+      // 在途件"分两路——仍有 sending/unknown/failed 的先落未提交效果行，
+      // 由 commitEffects 在送达时结算（与全量路径账面语义一致）；全部
+      // 已送达的就地直接结算，效果不因泵先发而丢账。
+      const rows = this.statement(
+        'SELECT ordinal,status FROM kernel_outbox WHERE turn_id=? ORDER BY ordinal',
+      ).all(turn.id) as unknown as { ordinal: number; status: string }[];
+      const maxOrdinal = rows.length ? Number(rows.at(-1)!.ordinal) : 0;
+      if (rows.length && rows.some((row) => String(row.status) !== 'sent')) {
+        this.statement(upsert).run(turn.id, this.effectRow(turn.peer, effects), maxOrdinal);
+        this.statement("UPDATE kernel_turns SET state='ready' WHERE id=?").run(turn.id);
+      } else if (rows.length) {
+        this.statement(
+          'INSERT OR REPLACE INTO kernel_effects(turn_id,value,ordinal) VALUES(?,?,?)',
+        ).run(turn.id, this.effectRow(turn.peer, effects), maxOrdinal);
+        this.commitEffects(turn.id, turn.peer, maxOrdinal);
+        this.statement("UPDATE kernel_turns SET state='done' WHERE id=?").run(turn.id);
       } else {
-        // 气泡已被并行投递泵全部领走（#4）：无 pending 可绑。按"是否仍有
-        // 在途件"分两路——仍有 sending/unknown/failed 的先落未提交效果行，
-        // 由 commitEffects 在送达时结算（与全量路径账面语义一致）；全部
-        // 已送达的就地直接结算，效果不因泵先发而丢账。
-        const rows = this.statement(
-          'SELECT ordinal,status FROM kernel_outbox WHERE turn_id=? ORDER BY ordinal',
-        ).all(turn.id) as unknown as { ordinal: number; status: string }[];
-        const maxOrdinal = rows.length ? Number(rows.at(-1)!.ordinal) : 0;
-        const snapshots = thoughts
-          .filter((thought) => expressed.includes(thought.id))
-          .map((thought) => ({ id: thought.id, evidence: thought.evidence }));
-        const askedSnapshots = this.commitments(turn.peer)
-          .filter((item) => asked.includes(item.id))
-          .map((item) => ({ id: item.id, dueAt: item.dueAt }));
-        const value = JSON.stringify({ effects, snapshots, askedSnapshots });
-        if (rows.length && rows.some((row) => String(row.status) !== 'sent')) {
-          this.statement(
-            'INSERT INTO kernel_effects(turn_id,value,ordinal) VALUES(?,?,?) ON CONFLICT(turn_id) DO UPDATE SET value=excluded.value,ordinal=excluded.ordinal',
-          ).run(turn.id, value, maxOrdinal);
-          this.statement("UPDATE kernel_turns SET state='ready' WHERE id=?").run(turn.id);
-        } else if (rows.length) {
-          this.statement(
-            'INSERT OR REPLACE INTO kernel_effects(turn_id,value,ordinal) VALUES(?,?,?)',
-          ).run(turn.id, value, maxOrdinal);
-          this.commitEffects(turn.id, turn.peer, maxOrdinal);
-          this.statement("UPDATE kernel_turns SET state='done' WHERE id=?").run(turn.id);
-        } else {
-          this.statement("UPDATE kernel_turns SET state='done' WHERE id=?").run(turn.id);
-        }
+        this.statement("UPDATE kernel_turns SET state='done' WHERE id=?").run(turn.id);
       }
       return true;
     });
@@ -1262,13 +1218,9 @@ export class Journal {
     if (!value) return false;
     return this.transaction(() => {
       if (value.recurring !== 'none') {
-        // 周期约定了结即续期：day/week/month/year 各按日历递进（月末
-        // clamp 到月末），nextYearAfter 是 year 的旧实现，统一走
-        // nextOccurrence（day/week 用加法，month/year 用月份算术）。
-        value.dueAt =
-          value.recurring === 'year'
-            ? nextYearAfter(value.dueAt, this.now())
-            : nextOccurrence(value.dueAt, value.recurring, this.now());
+        // 周期约定了结即续期：day/week 用加法、month/year 用月份算术
+        // （月末 clamp 到月末）。
+        value.dueAt = nextOccurrence(value.dueAt, value.recurring, this.now());
         value.askedAt = 0;
       } else value.state = 'resolved';
       this.statement('UPDATE kernel_commitments SET value=? WHERE id=? AND peer=?').run(
@@ -1337,19 +1289,6 @@ export class Journal {
       this.statement('DELETE FROM kernel_jobs WHERE peer=? AND kind=?').run(peer, kind);
       return turn;
     });
-  }
-
-  /** 某拍自 since 起跑过几次、最后一次什么状态——重启丢拍与失败补扫的
-   *  判定依据（补一次就够，不做无限烧钱循环）。 */
-  turnStatsSince(
-    peer: string,
-    kind: Turn['kind'],
-    since: number,
-  ): { count: number; last: string | undefined } {
-    const rows = this.statement(
-      'SELECT state FROM kernel_turns WHERE peer=? AND kind=? AND created_at>=? ORDER BY created_at',
-    ).all(peer, kind, since) as { state: string }[];
-    return { count: rows.length, last: rows.at(-1)?.state };
   }
 
   fail(turn: Turn, error: string): void {
@@ -1437,7 +1376,7 @@ export class Journal {
       }
       // 以 peer 为键的设置：mood 是瞬态（衰减自愈），旧账号的值直接退场，
       // 新账号已长出的现值保留；其余 per-peer 键（心情轨迹、心智模型、
-      // 话题笔记及其游标）整体照搬——它们是她的资产，换绑不能丢。
+      // 话题笔记及其游标、今日打算）整体照搬——它们是她的资产，换绑不能丢。
       // 旧账号的联系人册与同步游标随账号退场——账号换了，它们不再被任何
       // 路径读到。
       this.statement(
@@ -1450,7 +1389,7 @@ export class Journal {
         `wechat:cursor:${oldAccount}`,
       );
       this.statement(
-        "UPDATE kernel_settings SET key = replace(key, ?1, ?2) WHERE instr(key, ?1) > 0 AND (key LIKE 'mood-history:%' OR key LIKE 'peer-model:%' OR key LIKE 'notes:%' OR key LIKE 'wechat:context:%')",
+        "UPDATE kernel_settings SET key = replace(key, ?1, ?2) WHERE instr(key, ?1) > 0 AND (key LIKE 'mood-history:%' OR key LIKE 'peer-model:%' OR key LIKE 'notes:%' OR key LIKE 'plan:%')",
       ).run(old, fresh);
       this.statement('DELETE FROM kernel_peers WHERE id LIKE ?').run(`${old}%`);
     });
