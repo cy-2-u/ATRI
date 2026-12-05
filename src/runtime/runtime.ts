@@ -477,10 +477,13 @@ export class Runtime {
       } else {
         this.settleSelf(turn.peer, thought);
       }
+      // 门关着的拍里写下的念头都是「想说没说出口」——她自己收住的和被闸
+      // 拦下的同样算：提示词让她把话攒进 thought，带回来的承诺对两条路
+      // 都得兑现，不能只奖励违规的那条。
       if (thought.thought)
         this.journal.appendEvent(turn.peer, turn.id, 'muse', {
           content: thought.thought,
-          ...(held ? { unsaid: true } : {}),
+          ...(!speakable ? { unsaid: true } : {}),
         });
     } catch (error) {
       // 被打断（他插话/停机）不是渠道故障：interrupted 终态、不落 failure

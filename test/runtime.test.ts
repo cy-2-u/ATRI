@@ -514,6 +514,34 @@ test('睡着时收到的消息：离醒来还远就等醒来再赖一会儿，�
   assert.ok(stirred > due && stirred < due + 3 * minute);
 });
 
+test('门关着的拍里她自己收住的话也算「没说出口」：他来了同样带出来', async () => {
+  // 提示词让她把想说的话攒进 thought：乖乖照做的路也得有回音，不能只给
+  // 被闸拦下的 speak 发「带回来」的票。
+  const quiet: Model = {
+    async complete() {
+      return {
+        message: {
+          role: 'assistant',
+          content: '{"action":"muse","parts":[],"thought":"想说早，忍住了","effects":{}}',
+        },
+        usage: { input: 1, output: 1, cached: 0 },
+      };
+    },
+  };
+  const env = setup(quiet, async () => 'sent', {
+    reach: () => ({ maySpeak: false, door: 'closed' as const }),
+  });
+  try {
+    env.runtime.start();
+    env.runtime.receive('peer', 'k1', '在吗');
+    await until(() => env.journal.events('peer').some((event) => event.kind === 'muse'));
+    const muse = env.journal.events('peer').find((event) => event.kind === 'muse')!;
+    assert.deepEqual(JSON.parse(muse.content), { content: '想说早，忍住了', unsaid: true });
+  } finally {
+    await env.close();
+  }
+});
+
 test('「输入中」跟着话走：安静的独处拍不亮，对话轮一想就亮', async () => {
   // 每个心跳拍一开始就点亮「输入中」，多数拍却什么都不说——他看到的是
   // 一天十几次「对方正在输入…」然后没有下文。
