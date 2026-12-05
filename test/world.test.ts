@@ -103,6 +103,7 @@ const DATA = {
     { text: '琐事乙', where: 'campus' },
     { text: '妈妈腌了腊肉', where: 'home' },
   ],
+  tieba: ['画画', '英语四级'],
 };
 
 // 假期测试用：一条 campus 弧 + 一条 home 弧。
@@ -354,6 +355,8 @@ test('坏数据报错带来源，数据缺失 fail fast', () => {
       'utf8',
     );
     assert.throws(() => new WorldSim(bad, journal), /weight/);
+    writeFileSync(bad, JSON.stringify({ ...DATA, tieba: ['画画', ''] }), 'utf8');
+    assert.throws(() => new WorldSim(bad, journal), /tieba\[1\]/);
     assert.throws(() => new WorldSim(join(root, 'missing.json'), journal), /读不到/);
     writeFileSync(bad, '{语法坏', 'utf8');
     assert.throws(() => new WorldSim(bad, journal), /JSON 语法错误/);
@@ -363,36 +366,66 @@ test('坏数据报错带来源，数据缺失 fail fast', () => {
   }
 });
 
-test('材料集成：chat/beat 注入 world 块，diary 带当日素材，无 world 时不注入', async () => {
+test('材料集成：chat/beat 注入 world 块，贴吧热帖只在独处的拍，diary 带当日素材，无 world 时不注入', async () => {
   const { journal, root, path } = fixture();
   try {
     journal.receive('peer', 'one', '在吗');
     const stickers = { list: () => [] } as unknown as Stickers;
-    const make = () =>
-      new LifeMaterial({
-        journal,
-        stickers,
-        timeZone: () => TZ,
-        sandboxEnabled: () => false,
-        webConfigured: () => false,
-        vision: () => false,
-        world: new WorldSim(path, journal, () => 0.01),
-        now: () => FRI_CLASS,
-      });
+    const base = {
+      journal,
+      stickers,
+      timeZone: () => TZ,
+      sandboxEnabled: () => false,
+      webConfigured: () => false,
+      vision: () => false,
+      world: new WorldSim(path, journal, () => 0.01),
+      now: () => FRI_CLASS,
+    };
+    const make = () => new LifeMaterial(base);
+    assert.deepEqual(base.world.forums(), ['画画', '英语四级'], '她常逛的贴吧读自世界数据');
+    const turn = (id: string, kind: 'beat' | 'chat' | 'diary') => ({
+      id,
+      peer: 'peer',
+      version: 0,
+      kind,
+    });
     const life = make();
-    const beat = await life.build('peer', { id: 't', peer: 'peer', version: 0, kind: 'beat' });
+    const beat = await life.build('peer', turn('t', 'beat'));
     const world = (beat.material as { world?: { note: string; today: string[]; cast: unknown[] } })
       .world!;
     assert.ok(world.today.length >= 1, 'beat 拍世界块有事件');
     assert.equal(world.cast.length, 1, 'campus 场景只有林小雨在场');
     assert.ok(world.note.includes('大一上学期第'), '学期与周数进材料');
+    assert.equal((beat.material as { tieba?: unknown }).tieba, undefined, '没给热帖就没有这个块');
     // chat 拍读现成状态（不再推进）
-    const chat = await make().build('peer', { id: 't2', peer: 'peer', version: 0, kind: 'chat' });
+    const chat = await make().build('peer', turn('t2', 'chat'));
     assert.ok((chat.material as { world?: { today: string[] } }).world, 'chat 拍也注入');
     // diary 带当日素材
-    const diary = await make().build('peer', { id: 't3', peer: 'peer', version: 0, kind: 'diary' });
+    const diary = await make().build('peer', turn('t3', 'diary'));
     const worldToday = (diary.material as { worldToday?: string[] }).worldToday!;
     assert.ok(worldToday.length >= 1, 'diary 有当日世界素材');
+    // 贴吧热帖只在独处的拍浮上来：刷手机是她自己的事，不在回话的当口。
+    let asked = 0;
+    const fed = new LifeMaterial({
+      ...base,
+      tiebaFeed: async () => {
+        asked++;
+        return [{ forum: '画画', tid: '9', title: '这张构图怎么改' }];
+      },
+    });
+    const fedBeat = (await fed.build('peer', turn('t4', 'beat'))).material as {
+      tieba?: { items: { from: string; tid: string; title: string }[] };
+    };
+    assert.deepEqual(fedBeat.tieba?.items, [{ from: '画画吧', tid: '9', title: '这张构图怎么改' }]);
+    await fed.build('peer', turn('t5', 'chat'));
+    assert.equal(asked, 1, 'chat 拍不刷手机');
+    const empty = (
+      await new LifeMaterial({ ...base, tiebaFeed: async () => [] }).build(
+        'peer',
+        turn('t6', 'beat'),
+      )
+    ).material as { tieba?: unknown };
+    assert.equal(empty.tieba, undefined, '没刷到东西就没有这个块');
     // 无 world 依赖：材料不带 world 键
     const journal2 = new Journal(':memory:');
     try {

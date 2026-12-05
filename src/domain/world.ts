@@ -73,6 +73,8 @@ export interface WorldData {
   terms: WorldTerm[];
   arcs: WorldArc[];
   drips: { text: string; where: Scene }[];
+  /** 她常逛的贴吧（吧名）：隔几个小时替她刷一眼，热帖浮进她的世界。 */
+  forums: string[];
 }
 
 /** 跨日状态：day 变了就重置当日层（事件/当日琐事数），弧层与近期琐事池
@@ -241,7 +243,12 @@ function parseWorld(raw: unknown, source: string): WorldData {
       where: sceneOf(drip.where, source, `drips[${index}].where`),
     };
   });
-  return { cast, terms, arcs, drips };
+  const forums = (Array.isArray(data.tieba) ? data.tieba : []).map((name, index) => {
+    if (typeof name !== 'string' || !name.trim())
+      throw new TypeError(`${source}: tieba[${index}] 必须是非空的吧名`);
+    return name.trim();
+  });
+  return { cast, terms, arcs, drips, forums };
 }
 
 export class WorldSim {
@@ -263,6 +270,11 @@ export class WorldSim {
       if (error instanceof SyntaxError) throw new TypeError(`${dataPath}: JSON 语法错误`);
       throw error;
     }
+  }
+
+  /** 她常逛的贴吧：热帖隔几个小时替她刷一眼，浮进独处那拍的材料。 */
+  forums(): string[] {
+    return this.data.forums;
   }
 
   private load(now: number, timeZone: string): WorldState {

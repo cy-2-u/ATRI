@@ -337,3 +337,46 @@ test('来源混了对象：报错点名 sources 字段，修复轮知道改哪',
     journal.close();
   }
 });
+
+test('贴吧回帖一天一条：回成了才计，被拒的尝试不锁她', async () => {
+  let now = Date.parse('2026-12-05T15:00:00+08:00');
+  const journal = new Journal(':memory:', () => now);
+  const TURN = { id: 't', peer: 'peer', version: 0, kind: 'beat' as const };
+  let posted = 0;
+  let refuses = true;
+  const reply = new Map(
+    lifeTools(
+      journal,
+      {
+        tiebaReply: {
+          browse: async (forum: string) => ({ forum, threads: [] }),
+          reply: async () => {
+            // 第一次被业务拒绝（不是风控熔断）：这次尝试不该占掉今天的那一条。
+            if (refuses) {
+              refuses = false;
+              throw new Error('贴吧回帖被拒（4）：页面校验未通过');
+            }
+            posted++;
+            return {};
+          },
+          read: async () => [],
+          sign: async () => ({ count: 1 }),
+          like: async () => {},
+        },
+      },
+      () => now,
+    ).map((t) => [t.definition.name, t]),
+  ).get('tieba_reply')!;
+  const call = (content: string) =>
+    reply.execute({ forum: '画画', tid: '1', content }, options(), TURN);
+  await assert.rejects(() => call('被拒的尝试'), /被拒/);
+  await call('今天的那一条');
+  assert.equal(posted, 1);
+  await assert.rejects(() => call('还想回一条'), /今天已经在贴吧回过帖了，约 24 小时后/);
+  now += 23 * 3_600_000;
+  await assert.rejects(() => call('还差一小时'), /约 1 小时后/);
+  assert.equal(posted, 1, '限频期内一个请求都不发');
+  now += 3_600_000;
+  await call('第二天了');
+  assert.equal(posted, 2);
+});

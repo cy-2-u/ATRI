@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { causeCode } from './net.js';
 
-/** 贴吧接入（她的世界：她想逛就逛的工具箱，没有时段与配额——人怎么刷
- *  贴吧她就怎么逛，频率由她自己拿捏，提示词里只留一句别频繁刷屏）。
+/** 贴吧接入（她的世界：她想逛就逛的工具箱，没有时段——人怎么刷贴吧她就
+ *  怎么逛，读与轻互动的频率由她自己拿捏；公开回帖一天一条）。
  *  读：App 端 JSON 接口（c.tieba.baidu.com，tiebaclient 签名）；写：tiebac
  *  网关的 protobuf 发帖（cmd=309731，BDUSS 嵌 protobuf 体，请求零 Cookie
  *  零签名，UA aiotieba/4.8.1——2026-12-04 真机实证 errno=0；表单/带 Cookie
@@ -247,6 +247,21 @@ export function stokenOf(cookie: string): string {
   return /(?:^|;\s*)STOKEN=([^;\s]+)/.exec(cookie.trim())?.[1] ?? '';
 }
 
+/** 她刷贴吧的节奏：最多六小时刷一次（一天最多四次）——人刷手机的大致
+ *  频率，也是对读接口的礼貌。上次刷到的留着，不到点不重抓。 */
+export const FEED_EVERY_MS = 6 * 3_600_000;
+export interface TiebaHeadline {
+  forum: string;
+  tid: string;
+  title: string;
+}
+export interface TiebaFeed {
+  at: number;
+  items: TiebaHeadline[];
+}
+export const feedDue = (feed: TiebaFeed | undefined, now: number): boolean =>
+  feed === undefined || now - feed.at >= FEED_EVERY_MS;
+
 /** 风控熔断专用错误：上层据此区分「今天别再试」与普通失败。 */
 export class TiebaBlocked extends Error {
   constructor(
@@ -410,6 +425,21 @@ export class Tieba {
       this.feedCache = { forum, at: Date.now(), threads, fid: String(data.forum?.id ?? '') };
       return threads;
     });
+  }
+
+  /** 她刷到的热帖：每个常逛的吧取最上面三条。单个吧读不到就跳过——刷到
+   *  一半断网，不至于整条都看不见；熔断照常上抛（今天别再刷）。 */
+  async headlines(forums: string[]): Promise<TiebaHeadline[]> {
+    const out: TiebaHeadline[] = [];
+    for (const forum of forums)
+      try {
+        const threads = await this.fetchForum(forum);
+        for (const thread of threads.slice(0, 3))
+          out.push({ forum, tid: thread.tid, title: thread.title });
+      } catch (error) {
+        if (error instanceof TiebaBlocked) throw error;
+      }
+    return out;
   }
 
   /** 帖子楼层（App 接口 c/f/pb/page）：前几楼足够她读懂帖子。 */

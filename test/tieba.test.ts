@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  FEED_EVERY_MS,
   Tieba,
   TiebaBlocked,
   bdussOf,
   encodeAddFloor,
   encodeAddPost,
+  feedDue,
   mapForum,
   mapThread,
   parseAddPost,
@@ -264,4 +266,42 @@ test('回帖撞验证码即熔断：8 小时内一个请求都不发，普通业
     (error: unknown) => error instanceof Error && !(error instanceof TiebaBlocked),
   );
   assert.equal(plain.blocked, false);
+});
+
+test('她刷到的热帖：每个吧取最上面三条，单个吧读不到就跳过；六小时才刷一次', async () => {
+  assert.equal(feedDue(undefined, 0), true, '还没刷过');
+  assert.equal(feedDue({ at: 0, items: [] }, FEED_EVERY_MS - 1), false, '不到点不重抓');
+  assert.equal(feedDue({ at: 0, items: [] }, FEED_EVERY_MS), true);
+  const forum = (titles: string[]) =>
+    Buffer.from(
+      JSON.stringify({
+        error_code: 0,
+        forum: { id: '1' },
+        thread_list: titles.map((title, i) => ({
+          id: 100 + i,
+          title,
+          reply_num: 3,
+          author: { name: 'a' },
+          abstract: '',
+        })),
+      }) + '\n--HTTP:200',
+    );
+  const calls: string[] = [];
+  const account = { cookie: () => 'BDUSS=fake', replyEnabled: () => true };
+  const tieba = new Tieba({
+    ...account,
+    transport: async (args: string[]) => {
+      const url = args.at(-1)!;
+      calls.push(url);
+      if (url.includes(encodeURIComponent('英语四级')))
+        return Buffer.from('{"error_code":1}\n--HTTP:200');
+      return forum(['构图求助', '线稿练习第三天', '上色翻车了', '第四条不进']);
+    },
+  });
+  assert.deepEqual(await tieba.headlines(['画画', '英语四级']), [
+    { forum: '画画', tid: '100', title: '构图求助' },
+    { forum: '画画', tid: '101', title: '线稿练习第三天' },
+    { forum: '画画', tid: '102', title: '上色翻车了' },
+  ]);
+  assert.equal(calls.length, 2, '两个吧各读一次，读不到的那个不重试');
 });

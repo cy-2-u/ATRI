@@ -30,6 +30,7 @@ import type { Wall } from '../wall.js';
 import type { WorldSim } from './world.js';
 import { PLACE_LABEL } from './world.js';
 import { chatLine, type People } from './people.js';
+import type { TiebaHeadline } from '../tieba.js';
 
 /** 心思的整套账：情绪（模型宣布、代码计时）、冲动与赌气（纯代码算）。 */
 interface Pulse {
@@ -402,6 +403,9 @@ export interface MaterialDeps {
   wechatRejected?(): boolean;
   /** 她身边的人：独处的拍里先看有没有人跟她说话，再把身边与对话浮进材料。 */
   people?: People;
+  /** 她刷到的贴吧热帖（装配层管节奏与缓存，这里只拿现成的）：独处的拍
+   *  给——她不调工具也看得见自己的世界在聊什么。 */
+  tiebaFeed?(now: number): Promise<TiebaHeadline[] | undefined>;
   now(): number;
 }
 
@@ -891,6 +895,8 @@ export class LifeMaterial {
     const people = this.deps.people ? this.people(peer, now, timeZone) : undefined;
     const busy = turn.kind === 'chat' ? this.busyAt(peer, lastReceived, timeZone) : undefined;
     const worries = journal.worries(peer);
+    // 贴吧的热帖只在她独处时浮上来：刷手机是她自己的事，不在回话的当口。
+    const headlines = turn.kind === 'beat' ? await this.deps.tiebaFeed?.(now) : undefined;
     const material = {
       mode: turn.kind,
       time:
@@ -1014,6 +1020,18 @@ export class LifeMaterial {
         };
       })(),
       ...(this.deps.world ? { world: this.deps.world.block(now, timeZone) } : {}),
+      ...(headlines?.length
+        ? {
+            tieba: {
+              note: '你刚刷到的贴吧热帖（刷到就好，想读用 tieba_read）',
+              items: headlines.map((item) => ({
+                from: `${item.forum}吧`,
+                tid: item.tid,
+                title: item.title,
+              })),
+            },
+          }
+        : {}),
     };
     return { material };
   }

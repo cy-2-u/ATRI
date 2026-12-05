@@ -28,7 +28,7 @@ import { WechatBridge } from './wechat/bridge.js';
 import { Stickers } from './stickers.js';
 import { Sandbox } from './sandbox.js';
 import { TavilyWeb } from './web.js';
-import { Tieba } from './tieba.js';
+import { Tieba, feedDue, type TiebaFeed } from './tieba.js';
 import { ImagePainter } from './image.js';
 import { createServer } from './server.js';
 import { Wall } from './wall.js';
@@ -86,8 +86,8 @@ const sandbox = new Sandbox(sandboxDir, {
 const web = new TavilyWeb(() => config().webSearchKey);
 // 她的世界：数据文件在才启用（缺失/坏形状直接炸启动——她的生活不该静默变空）。
 const world = new WorldSim(join(root, 'shared', 'world', 'world.json'), journal);
-// 她的世界（贴吧）：配置现读——管理页贴 BDUSS 后她随时就能逛，无时段
-// 与配额，频率由她自己拿捏。
+// 她的世界（贴吧）：配置现读——管理页贴 BDUSS 后她随时就能逛；公开回帖
+// 一天一条，读与轻互动的频率由她自己拿捏。
 const tieba = new Tieba({
   cookie: () => config().tieba.bduss,
   replyEnabled: () => config().tieba.replyEnabled,
@@ -358,6 +358,24 @@ const material = new LifeMaterial({
   // 微信的门：她得知道自己发不发得出去。
   wechatRejected: () => bridge.doorClosed,
   people,
+  // 她刷到的贴吧热帖：最多六小时换一批（一天最多四次）——她不调工具也
+  // 看得见自己的世界在聊什么。贴吧关着或没凭据就不刷；熔断、断网沿用
+  // 上次刷到的，不为一条材料去撞墙。
+  tiebaFeed: async (now) => {
+    const seen = journal.setting<TiebaFeed | undefined>('tieba:feed', undefined);
+    if (!feedDue(seen, now)) return seen?.items;
+    const c = config();
+    if (!c.tieba.enabled || !c.tieba.bduss) return seen?.items;
+    let items;
+    try {
+      items = await tieba.headlines(world.forums());
+    } catch {
+      return seen?.items;
+    }
+    if (!items.length) return seen?.items;
+    journal.setSetting('tieba:feed', { at: now, items });
+    return items;
+  },
   now: Date.now,
 });
 

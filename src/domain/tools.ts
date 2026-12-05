@@ -23,6 +23,9 @@ function ids(value: unknown): string[] {
   return [...new Set(value as string[])];
 }
 
+/** 贴吧公开回帖的间隔：一天一条。 */
+const REPLY_DAY_MS = 24 * 3_600_000;
+
 /** 聊天/心跳工具集（记忆）+ 手（沙箱）+ 眼（联网）+ 画笔 + 日记。
  *  全部工具注册进同一个 Mind，按 turn.kind 的工具集决定本轮谁可用。
  *  timezone 现读：管理面改时区即时生效，不需要重启进程。 */
@@ -35,7 +38,7 @@ export function lifeTools(
     wall?: Wall;
     stickers?: Stickers;
     timezone?: () => string;
-    /** 她的世界（贴吧）：凭 BDUSS 即可逛，像人一样随时用，无时段与配额。 */
+    /** 她的世界（贴吧）：凭 BDUSS 即可逛，像人一样随时用；公开回帖一天一条。 */
     tiebaReply?: {
       browse(forum: string): Promise<{
         forum: string;
@@ -369,7 +372,7 @@ export function lifeTools(
         definition: {
           name: 'tieba_reply',
           description:
-            '在贴吧帖子下面回帖——公开的真实社区，每次发言都有真人看到，想清楚了再回，别刷屏；先用 tieba_read 读过。可以带 pid 回应某一楼；被要求验证码时今天就算了。',
+            '在贴吧帖子下面回帖——公开的真实社区，每次发言都有真人看到；一天只回一条，想清楚了再回，先用 tieba_read 读过。可以带 pid 回应某一楼；被要求验证码时今天就算了。',
           parameters: {
             type: 'object',
             properties: {
@@ -394,8 +397,17 @@ export function lifeTools(
           const tid = text(args.tid, 'tid');
           const content = text(args.content, 'content').slice(0, 200);
           const pid = args.pid ? text(args.pid, 'pid') : undefined;
+          // 一天只回一条（线上实录：小号一上午连撞验证码）。公开发言宁少
+          // 勿多——真刷帖的人也不会一天回几十条，这是分寸不是配额。只有
+          // 回成了才计：被拒的尝试自有它的报错，不该再锁她一天。
+          const wait = REPLY_DAY_MS - (now() - journal.setting<number>('tieba:replied-at', 0));
+          if (wait > 0)
+            throw new TypeError(
+              `今天已经在贴吧回过帖了，约 ${Math.ceil(wait / 3_600_000)} 小时后才能再回`,
+            );
           // 回执带上吧名与原话：当拍的她和以后翻经历的她都知道自己回的是哪、回了什么。
           const result = await tieba.reply(forum, tid, content, pid);
+          journal.setSetting('tieba:replied-at', now());
           // 降级（楼太深回成了主楼）要如实进回执：她得知道自己回应的实际落点
           return {
             replied: true,
