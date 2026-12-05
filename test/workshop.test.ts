@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn as realSpawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Sandbox, dockerSpec } from '../src/sandbox.js';
@@ -161,6 +161,9 @@ test('真 docker 在时跑一条 echo（冒烟，无 docker 则跳过）', async
     onError: (error) => errors.push(error),
   });
   try {
+    // 跑测试的机器 uid 多半不是 1000（窝里以 node 跑）：目录与文件得让它进得去、
+    // 读得了。线上的工作目录属主就是窝的 uid，不存在这道坎。
+    chmodSync(workdir, 0o777);
     await sandbox.ready();
     const result = await sandbox.run('echo hello-workshop');
     assert.equal(result.ok, true, `stderr: ${result.stderr}`);
@@ -168,15 +171,18 @@ test('真 docker 在时跑一条 echo（冒烟，无 docker 则跳过）', async
     assert.deepEqual(errors, []);
     // 手眼同体：文件工具写下的，窝里读得到；窝里写下的，文件工具看得见。
     await sandbox.write('from-hand.txt', 'written by write_file');
+    chmodSync(join(workdir, 'from-hand.txt'), 0o644);
+    const cat = await sandbox.run('cat from-hand.txt');
     assert.equal(
-      (await sandbox.run('cat from-hand.txt')).stdout.trim(),
+      cat.stdout.trim(),
       'written by write_file',
-      '窝里要能读到 write_file 写下的文件',
+      `窝里要能读到 write_file 写下的文件（stderr: ${cat.stderr.trim()}）`,
     );
     await sandbox.run('echo from-nest > from-nest.txt');
     assert.equal((await sandbox.read('from-nest.txt')).content.trim(), 'from-nest');
     // 命令落在工作目录里，时区跟着她走。
-    assert.equal((await sandbox.run('pwd')).stdout.trim(), '/work');
+    const where = await sandbox.run('pwd');
+    assert.equal(where.stdout.trim(), '/work', `stderr: ${where.stderr.trim()}`);
     assert.equal((await sandbox.run('echo $TZ')).stdout.trim(), 'Asia/Shanghai');
   } finally {
     // 测试建的窝随测试走：不留一个常驻容器在跑测试的机器上。
