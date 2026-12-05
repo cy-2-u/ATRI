@@ -328,6 +328,94 @@ test('聊天不提前心跳，运维没排心跳也不偷偷造一个', async ()
   }
 });
 
+test('聊完有安静期：落在 quietMs 里的心跳托到下限，更晚的保持不动', async () => {
+  // 实录：15 次聊完 2~20 分钟她又主动开口。话音刚落至少静一会儿。
+  const quietMs = 25 * 60_000;
+  const env = setup(reply, async () => 'sent', {
+    // 节拍算出的下一拍（20 分钟后）比安静期短，比 near 的原到期点长。
+    nextBeat: () => Date.now() + 20 * 60_000,
+    quietMs,
+  });
+  try {
+    env.runtime.start();
+    const before = Date.now();
+    env.runtime.schedule('near', before + 10 * 60_000);
+    env.runtime.schedule('later', before + 60 * 60_000);
+    env.runtime.receive('near', 'k1', '早');
+    env.runtime.receive('later', 'k1', '早');
+    await until(
+      () =>
+        env.journal.events('near').some((event) => event.kind === 'said') &&
+        env.journal.events('later').some((event) => event.kind === 'said'),
+    );
+    const after = Date.now();
+    const near = env.journal.jobs().find((job) => job.peer === 'near' && job.kind === 'beat')!;
+    const later = env.journal.jobs().find((job) => job.peer === 'later' && job.kind === 'beat')!;
+    // 下限只托底：节拍与原到期点都在安静期里，才托到「聊完 + quietMs」。
+    assert.ok(near.due_at >= before + quietMs && near.due_at <= after + quietMs);
+    // 原到期点比安静期与节拍都晚：保持不动，安静期不改她本来的节奏。
+    assert.equal(later.due_at, before + 60 * 60_000);
+  } finally {
+    await env.close();
+  }
+});
+
+test('渐进气泡还在发送时不算聊完：安静期从最后一条送达起算', async () => {
+  // think 返回时尾巴还在发送：此刻 lastReceived 晚于 lastDelivered，
+  // 节拍落在 5 分钟警觉窗——推迟若在这里做就整个落空。
+  const quietMs = 25 * 60_000;
+  const sentAt: number[] = [];
+  const askedAt: number[] = [];
+  const streamed: Model = {
+    async complete(_messages, _tools, opts) {
+      const full = JSON.stringify({
+        action: 'speak',
+        parts: [
+          { type: 'text', text: '先说' },
+          { type: 'text', text: '再说' },
+        ],
+        effects: {},
+      });
+      opts.onDelta?.(full);
+      return {
+        message: { role: 'assistant', content: full },
+        usage: { input: 1, output: 1, cached: 0 },
+      };
+    },
+  };
+  const env = setup(
+    streamed,
+    async () => {
+      await delay(40);
+      sentAt.push(Date.now());
+      return 'sent';
+    },
+    {
+      nextBeat: () => {
+        askedAt.push(Date.now());
+        return Date.now() + 60_000;
+      },
+      quietMs,
+    },
+  );
+  try {
+    env.runtime.start();
+    const before = Date.now();
+    env.runtime.schedule('peer', before + 5 * 60_000);
+    env.runtime.receive('peer', 'k1', '讲讲');
+    await until(
+      () => env.journal.events('peer').filter((event) => event.kind === 'said').length >= 2,
+    );
+    await until(() => askedAt.length > 0);
+    assert.equal(sentAt.length, 2);
+    assert.ok(askedAt[0]! >= sentAt.at(-1)!, '推迟必须等气泡全部送达之后');
+    const beat = env.journal.jobs().find((job) => job.peer === 'peer' && job.kind === 'beat')!;
+    assert.ok(beat.due_at >= sentAt.at(-1)! + quietMs);
+  } finally {
+    await env.close();
+  }
+});
+
 test('图片确定性失败不停发同轮后续气泡，原因落库进待办', async () => {
   // 一轮产出 [图(路径错，确定性失败), 文字]：图 failed 后文字照发——
   // 今天深潜版水母的第三条气泡就是被旧语义（failed 也停发）扣住的。

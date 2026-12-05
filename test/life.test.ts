@@ -14,6 +14,8 @@ import {
   minutesOfDay,
   nextWakeAfter,
   sleepDayKeyOf,
+  sleepWindow,
+  wokeAtToday,
 } from '../src/domain/rhythm.js';
 import { Runtime } from '../src/runtime/runtime.js';
 import { lifeTools, TOOL_SETS } from '../src/domain/tools.js';
@@ -586,51 +588,77 @@ test('材料：睡着时收到的消息被如实标注，白天消息不标', as
 test('材料：刚睡醒注入睡眠事实，睡前经历标为睡前——不再把睡觉说成通宵', async () => {
   // 2026-11-30 夜实录回归：账本 00:58 睡前最后一拍→06:50 醒来首拍，
   // 她却自述「一夜没睡」——记忆断在睡前、醒来无人告诉她睡过。
-  // 假时钟：23:30 说话（睡前），08:00 醒来首拍（窗 60–420 抖动后醒来
-  // 时刻 7:00，两小时尾差内）。
+  // 假时钟：23:30 说话（睡前），醒来点后 10 分钟醒来首拍。醒来点按
+  // 抖动算（每天在 06:15–07:45 之间漂），不假设 7 点整。
   let at = Date.parse('2026-11-16T23:30:00+08:00');
   const journal = new Journal(':memory:', () => at);
   try {
-    journal.appendEvent(
-      'peer',
-      't-said',
-      'said',
-      JSON.stringify({ type: 'text', text: '晚安，明天见' }),
-    );
-    at = Date.parse('2026-11-17T08:00:00+08:00');
-    const life = new LifeMaterial({
-      journal,
-      stickers: { list: () => [] } as unknown as Stickers,
-      timeZone: () => 'Asia/Shanghai',
-      sandboxEnabled: () => false,
-      webConfigured: () => false,
-      vision: () => false,
-      sleepStart: () => 60,
-      sleepEnd: () => 420,
-      now: () => at,
-    });
-    const material = (
-      await life.build('peer', {
-        id: 't',
-        peer: 'peer',
-        version: 0,
-        kind: 'beat',
-      })
-    ).material as { wokeFromSleep?: string };
+    // 走真实入站：身体的 lastReceivedAt 要落在睡前（appendEvent 不更新身体）。
+    journal.receive('peer', 'k1', '晚安，明天见');
+    const wakeAt =
+      Date.parse('2026-11-17T00:00:00+08:00') + sleepWindow('2026-11-17', 60, 420).endMin * 60_000;
+    const build = () =>
+      new LifeMaterial({
+        journal,
+        stickers: { list: () => [] } as unknown as Stickers,
+        timeZone: () => 'Asia/Shanghai',
+        sandboxEnabled: () => false,
+        webConfigured: () => false,
+        vision: () => false,
+        sleepStart: () => 60,
+        sleepEnd: () => 420,
+        now: () => at,
+      }).build('peer', { id: 't', peer: 'peer', version: 0, kind: 'beat' });
+    at = wakeAt + 10 * 60_000;
+    const material = (await build()).material as { wokeFromSleep?: string; body: string };
     assert.match(material.wokeFromSleep ?? '', /刚睡了一觉/, '醒来必须知道睡过');
     assert.match(material.wokeFromSleep!, /睡前/, '睡前经历要标成睡前');
     assert.match(material.wokeFromSleep!, /晚安/, '睡前那句浮出来当锚点');
+    // 时长是小时，不是分钟：此前分钟数被直接拼进句子——她每天早上读到的
+    // 第一句身体事实是「睡了约 360 小时」。
+    const hours = Number(/睡了约 ([\d.]+) 小时/.exec(material.wokeFromSleep!)![1]);
+    assert.ok(hours >= 5.5 && hours <= 6.5, `睡眠时长应是 6 小时，实际 ${hours}`);
+    // 一觉睡醒不是「六个小时没人刺激」：醒来首拍不该闲得发慌、想他。
+    assert.doesNotMatch(material.body, /闲得发慌|有点闲/);
+    assert.doesNotMatch(material.body, /想他/);
+    // 醒来 40 分钟后：「刚睡醒」已不是此刻的事实，不再注入——两小时的
+    // 窗口会让她在醒来 52 分钟后还说「我醒了」。
+    at = wakeAt + 40 * 60_000;
+    const later = (await build()).material as { wokeFromSleep?: string };
+    assert.equal(later.wokeFromSleep, undefined, '醒来超过半小时不再注入');
     // 睡到中午（醒来超过两小时）：事实已成过去，不注入。
     at = Date.parse('2026-11-17T12:30:00+08:00');
-    const stale = (
-      await life.build('peer', {
-        id: 't2',
-        peer: 'peer',
-        version: 0,
-        kind: 'beat',
-      })
-    ).material as { wokeFromSleep?: string };
+    const stale = (await build()).material as { wokeFromSleep?: string };
     assert.equal(stale.wokeFromSleep, undefined, '醒来太久不注入');
+  } finally {
+    journal.close();
+  }
+});
+
+test('材料：深夜的「回复可以收尾」只给对话，独处的 beat 拍拿到的是身体本身', async () => {
+  // 23 点后的提示原本是给「回复」的（"我先睡了"是合法回复）——beat 拍
+  // 同样拿到它，就对着已经睡熟的他主动道晚安。
+  let at = Date.parse('2026-11-18T23:40:00+08:00');
+  const journal = new Journal(':memory:', () => at);
+  try {
+    journal.receive('peer', 'k1', '我先睡了');
+    const make = (kind: 'chat' | 'beat') =>
+      new LifeMaterial({
+        journal,
+        stickers: { list: () => [] } as unknown as Stickers,
+        timeZone: () => 'Asia/Shanghai',
+        sandboxEnabled: () => false,
+        webConfigured: () => false,
+        vision: () => false,
+        sleepStart: () => 60,
+        sleepEnd: () => 420,
+        now: () => at,
+      }).build('peer', { id: 't', peer: 'peer', version: 0, kind });
+    const chat = (await make('chat').then((b) => b.material as { body: string })).body;
+    const beat = (await make('beat').then((b) => b.material as { body: string })).body;
+    assert.match(chat, /合法回复/, '对话中：困了可以收尾');
+    assert.doesNotMatch(beat, /合法回复|回复/, '独处时没有回复可收尾');
+    assert.match(beat, /困/, '身体本身的困意仍在');
   } finally {
     journal.close();
   }
@@ -649,7 +677,10 @@ test('材料：跨午夜睡眠窗的睡醒注入不失效（审查 F2 回归）'
       'said',
       JSON.stringify({ type: 'text', text: '晚安，梦里见' }),
     );
-    at = Date.parse('2026-11-17T08:00:00+08:00');
+    // 醒来点按抖动算，醒来后 10 分钟的首拍。
+    at =
+      Date.parse('2026-11-17T00:00:00+08:00') +
+      (sleepWindow('2026-11-17', 23 * 60 + 30, 7 * 60).endMin + 10) * 60_000;
     const life = new LifeMaterial({
       journal,
       stickers: { list: () => [] } as unknown as Stickers,
@@ -671,6 +702,11 @@ test('材料：跨午夜睡眠窗的睡醒注入不失效（审查 F2 回归）'
     ).material as { wokeFromSleep?: string };
     assert.match(material.wokeFromSleep ?? '', /刚睡了一觉/, '跨午夜窗仍要注入');
     assert.match(material.wokeFromSleep!, /晚安，梦里见/, '睡前那句照常浮出');
+    assert.match(
+      material.wokeFromSleep!,
+      /睡了约 7\.5 小时/,
+      '跨午夜窗的时长照常换算（23:30–07:00）',
+    );
   } finally {
     journal.close();
   }
@@ -751,4 +787,27 @@ test('思考循环：工具回执超限降级为截断文本，不把巨量输�
   } finally {
     journal.close();
   }
+});
+
+test('今天的醒来点：醒着期才返回，跨午夜窗与熬夜推迟都对，短窗不被推迟翻转', () => {
+  const TZ = 'Asia/Shanghai';
+  const midnight = Date.parse('2026-12-05T00:00:00+08:00');
+  const noon = midnight + 12 * 3_600_000;
+  const wake = midnight + sleepWindow('2026-12-05', 60, 420).endMin * 60_000;
+  // 睡着时（凌晨 3 点）没有「今天的醒来点」。
+  assert.equal(wokeAtToday(midnight + 3 * 3_600_000, TZ, 60, 420), undefined);
+  // 醒着期返回醒来点。
+  assert.equal(wokeAtToday(wake + 5 * 60_000, TZ, 60, 420), wake);
+  assert.equal(wokeAtToday(noon, TZ, 60, 420), wake);
+  // 跨午夜窗（约 23:42 睡–07:12 醒）：入睡点在今晚，23:45 已不在醒着期。
+  const cross = sleepWindow('2026-12-05', 1410, 420);
+  assert.ok(cross.startMin > cross.endMin, '该日抖动后仍是跨午夜窗');
+  assert.equal(wokeAtToday(noon, TZ, 1410, 420), midnight + cross.endMin * 60_000);
+  assert.equal(wokeAtToday(midnight + 23.75 * 3_600_000, TZ, 1410, 420), undefined);
+  // 熬夜推迟 60 分钟只推迟入睡，醒来点不变。
+  assert.equal(wokeAtToday(wake + 60_000, TZ, 60, 420, 60), wake);
+  // 半小时的短窗 + 推迟 60 分钟：推迟被封顶为窗长的一半，入睡点不会
+  // 追上醒来点把窗翻成 23 小时的「睡不醒」。
+  const tiny = sleepWindow('2026-12-05', 60, 90, 60);
+  assert.ok(tiny.startMin < tiny.endMin, `入睡点 ${tiny.startMin} 应早于醒来点 ${tiny.endMin}`);
 });

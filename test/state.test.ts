@@ -94,3 +94,21 @@ test('刚主动开过口还没等到回应时收敛，防止连发轰炸', () =>
   const settled = beatDelay(calm, now + 3 * hour, 0.5, 0);
   assert.ok(Math.abs(settled - baseline) < 1e-9);
 });
+
+test('睡眠不是无聊：无聊与想念从今天醒来那一刻起算', () => {
+  // 睡前 23:00 他说了最后一句，她一觉睡到次日 07:00。
+  const slept = evolveSelf(initialSelf(0), 23 * hour, { kind: 'received' });
+  const now = 29 * hour;
+  // 不给醒来点：六个小时被算成「六个小时没人刺激」→ 闲得发慌、刚好够「有点想他」（6h/20h = 0.3）。
+  assert.equal(motives(slept, now).boredom, 1);
+  assert.ok(motives(slept, now).longing >= 0.3);
+  // 给了醒来点：刚醒的人精神是满的。
+  assert.equal(motives(slept, now, now).boredom, 0);
+  assert.equal(motives(slept, now, now).longing, 0);
+  // 醒来三小时后才开始闲（3h/4h = 0.75）。
+  assert.ok(Math.abs(motives(slept, now + 3 * hour, now).boredom - 0.75) < 1e-9);
+  // 节拍同样吃醒来点：醒来首拍不该因「无聊满格」被压到最密。
+  const dense = beatDelay(slept, now, 0.5, 0);
+  const fresh = beatDelay(slept, now, 0.5, 0, now);
+  assert.ok(fresh > dense, '醒来首拍的节拍不该被睡眠时长压密');
+});

@@ -20,6 +20,7 @@ import {
   localMidnightOf,
   nextWakeAfter,
   sleepDayKeyOf,
+  wokeAtToday,
 } from './domain/rhythm.js';
 import { evolveCloseness, seedCloseness } from './domain/relation.js';
 import { Runtime, reactionDelay, trailingDebounce } from './runtime/runtime.js';
@@ -358,9 +359,20 @@ const bridge = new WechatBridge(journal, onError, {
 const nextBeat = (): number | undefined => {
   const c = config();
   if (!c.heartbeat) return undefined;
+  const now = Date.now();
+  const arousal = tonightArousal();
   const self = journal.self();
-  const due = Date.now() + beatDelay(self, Date.now(), self.closeness);
-  return nextWakeAfter(due, c.timezone, c.sleepStart, c.sleepEnd, tonightArousal());
+  // 无聊/想念从今天醒来那一刻起算：一觉睡醒不是「六个小时没人刺激」。
+  const due =
+    now +
+    beatDelay(
+      self,
+      now,
+      self.closeness,
+      Math.random(),
+      wokeAtToday(now, c.timezone, c.sleepStart, c.sleepEnd, arousal),
+    );
+  return nextWakeAfter(due, c.timezone, c.sleepStart, c.sleepEnd, arousal);
 };
 
 // settings 就绪，接上提醒折叠的真身（构造时挂的是占位恒等）。
@@ -388,6 +400,8 @@ const runtime = new Runtime(journal, mind, {
     return wake > due ? wake + Math.floor(Math.random() * 12 * 60_000) : due;
   },
   concurrency: () => config().concurrency,
+  // 聊完后的安静期下限：话音刚落她又「主动想起你」不是人——至少 25 分钟。
+  quietMs: 25 * 60_000,
   pacing: () => true,
   // 开口反应（beta reactionMs 语义）：首气泡发送前的一小段"她想了一下"
   // ——热对话（两分钟内有来往）0.8–2s，冷启动/心跳 1–4s。与思考并行，
@@ -490,6 +504,10 @@ function startBackgroundMaintenance(): void {
     journal.expireUnknown(10 * 60_000);
     journal.pruneThoughts(30 * 86_400_000);
     journal.pruneUsage(90 * 86_400_000);
+    // 过程数据（终态轮次/投递件/效果行/工具计量）7 天退场：她是长驻
+    // 进程，清理不能只在启动时做一次。
+    journal.pruneTerminal(7 * 86_400_000);
+    journal.pruneToolRuns(7 * 86_400_000);
     ensureRecurringJobs();
   }, 10 * 60_000);
   night.unref();

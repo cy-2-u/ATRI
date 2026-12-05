@@ -185,12 +185,36 @@ export function sleepWindow(
   let window = sleepWindowCache.get(key);
   if (!window) {
     const jittered = jitteredSleepWindow(day, startMin, endMin);
-    const start = (((jittered.startMin + Math.max(0, arousalMin)) % 1440) + 1440) % 1440;
+    const length = (((jittered.endMin - jittered.startMin) % 1440) + 1440) % 1440 || 1440;
+    // 推迟量封顶为窗长的一半：短窗（≤ 2 小时）下推迟会让入睡点追上甚至
+    // 越过醒来点，跨午夜判定把窗翻转成 23 小时的「睡不醒」。
+    const delay = Math.min(Math.max(0, arousalMin), Math.floor(length / 2));
+    const start = (((jittered.startMin + delay) % 1440) + 1440) % 1440;
     window = { startMin: start, endMin: jittered.endMin };
     if (sleepWindowCache.size > 64) sleepWindowCache.clear();
     sleepWindowCache.set(key, window);
   }
   return window;
+}
+
+/** 今天醒来的时刻：at 已过今天（抖动后）的醒来点、且还没到今晚入睡点时
+ *  返回它，否则 undefined。醒着期 = [醒来点, 入睡点)——同日窗的下一个
+ *  入睡点在明天凌晨，跨午夜窗的入睡点在今晚。无聊/想念从这一刻起算。 */
+export function wokeAtToday(
+  at: number,
+  timeZone: string,
+  startMin: number,
+  endMin: number,
+  arousalMin = 0,
+): number | undefined {
+  if (startMin === endMin) return undefined;
+  const window = sleepWindow(dayKeyOf(at, timeZone), startMin, endMin, arousalMin);
+  const midnight = localMidnightOf(at, timeZone);
+  const wakeAt = midnight + window.endMin * 60_000;
+  const sleepAt =
+    midnight +
+    (window.startMin < window.endMin ? window.startMin + 1440 : window.startMin) * 60_000;
+  return at >= wakeAt && at < sleepAt ? wakeAt : undefined;
 }
 
 /** 唤醒度的事件日归属：此刻的睡眠若在"夜尾段"（本地分钟早于当天抖动

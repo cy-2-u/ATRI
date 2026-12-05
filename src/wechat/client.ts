@@ -165,15 +165,12 @@ export class WechatClient {
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
         throw new WechatError('微信接口响应无效', sending);
       const value = parsed as Reply;
-      if (
-        (value.ret !== undefined && value.ret !== 0) ||
-        (value.errcode !== undefined && value.errcode !== 0)
-      )
-        throw new WechatError(
-          '微信接口拒绝请求',
-          false,
-          value.ret === -14 || value.errcode === -14,
-        );
+      const code = value.ret !== undefined && value.ret !== 0 ? value.ret : value.errcode;
+      if (code !== undefined && code !== 0)
+        // 拒绝码随错误走：此前一律报「微信接口拒绝请求」，主动推送被
+        // 拒（ret -14）与其它拒绝在管理页和她的材料里长得一模一样，
+        // 24 条失败的主动气泡被当成了偶发。
+        throw new WechatError(`微信接口拒绝请求（ret ${String(code)}）`, false, code === -14);
       return value;
     } catch (error) {
       if (error instanceof WechatError) throw error;

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Journal } from '../src/storage/journal.js';
 import { Recollection } from '../src/domain/memory.js';
 
@@ -12,6 +13,7 @@ function fixture() {
   const path = join(directory, 'test.db');
   let journal = new Journal(path, () => now);
   return {
+    path,
     get journal() {
       return journal;
     },
@@ -281,6 +283,63 @@ test('终态念头超龄退场，idle 的一律保留', () => {
     assert.equal(env.journal.pruneThoughts(30 * 86_400_000), 1);
     const left = env.journal.thoughts('peer').map((thought) => thought.id);
     assert.deepEqual([...left].sort(), ['t-fresh', 't-idle']);
+  } finally {
+    env.close();
+  }
+});
+
+test('过程数据退场：终态轮次连投递件与效果行一起走，未结算的 ready 与事件不动', () => {
+  const env = fixture();
+  try {
+    // other：气泡在队里等发送、效果还没结算（ready + pending）——必须保留。
+    const live = env.journal.begin('other', 'chat');
+    env.journal.draftOne(live, 0, { type: 'text', text: '等发送' });
+    env.journal.finishDraft(live, {});
+    env.advance();
+    // 草稿就绪、还没来得及发他就插话：气泡作废，这一轮却永远挂在 ready。
+    const stuck = env.journal.begin('peer', 'chat');
+    assert.equal(env.journal.draft(stuck, [{ type: 'text', text: '被打断的话' }]), true);
+    env.journal.receive('peer', '1', '插话');
+    assert.equal(env.journal.turnState(stuck.id), 'ready');
+    env.advance();
+    // 想到一半他插话：superseded，渐进草稿作废。
+    const mid = env.journal.begin('peer', 'chat');
+    env.journal.draftOne(mid, 0, { type: 'text', text: '想到一半' });
+    env.journal.receive('peer', '2', '又插话');
+    assert.equal(env.journal.turnState(mid.id), 'superseded');
+    env.advance();
+    // 正常说完送达：done。
+    const done = env.journal.begin('peer', 'chat');
+    env.journal.draft(done, [{ type: 'text', text: '说完了' }]);
+    const envelope = env.journal.pending('peer')[0]!;
+    assert.equal(env.journal.startDelivery(envelope.id), true);
+    env.journal.delivery(envelope.id, 'sent');
+    assert.equal(env.journal.turnState(done.id), 'done');
+    // 8 天后：上面的超龄；other 仍在等发送，fresh 是刚说完的新轮次。
+    for (let i = 0; i < 8; i++) env.advance(86_400_000);
+    const fresh = env.journal.begin('peer', 'chat');
+    env.journal.draft(fresh, [{ type: 'text', text: '刚说完' }]);
+    const last = env.journal.pending('peer')[0]!;
+    assert.equal(env.journal.startDelivery(last.id), true);
+    env.journal.delivery(last.id, 'sent');
+    const events = () => env.journal.events('peer').length + env.journal.events('other').length;
+    const before = events();
+    assert.equal(env.journal.pruneTerminal(7 * 86_400_000), 3);
+    const db = new DatabaseSync(env.path, { readOnly: true });
+    try {
+      const rows = (table: string) =>
+        Number(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()!.n);
+      // 留下 other（待结算）与 fresh（没超龄）：轮次、投递件、效果行各两行。
+      assert.equal(rows('kernel_turns'), 2);
+      assert.equal(rows('kernel_outbox'), 2);
+      assert.equal(rows('kernel_effects'), 2);
+    } finally {
+      db.close();
+    }
+    // 她的历史是事件表：一条不少，清理只动过程数据。
+    assert.equal(events(), before);
+    assert.equal(env.journal.turnState(live.id), 'ready');
+    assert.equal(env.journal.pruneTerminal(7 * 86_400_000), 0);
   } finally {
     env.close();
   }

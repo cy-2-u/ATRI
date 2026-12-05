@@ -245,7 +245,9 @@ export class Mind {
         progressive = { dropped: new Set(), droppedCount: 0, sealed: false };
       else progressive = undefined;
     };
-    for (let round = 0; round < 5; round++) {
+    // 轮数上限 = 工具轮上限 + 最终输出 + 一次结构修复：用满 4 次工具后
+    // JSON 出错的轮次，修复得有位置——此前上限 5，用满工具就只剩失败。
+    for (let round = 0; round < 6; round++) {
       abortCheck(options);
       resetProgressive();
       let index = 0; // 模型 JSON 的 parts 下标计数（闭包共享）
@@ -320,7 +322,11 @@ export class Mind {
           const handler = this.handlers.get(call.name);
           let result: unknown;
           let succeeded = false;
-          if (!handler || used >= 4 || !allowedNames.has(call.name))
+          // 没真正执行的调用（不存在/本拍不可用/次数用完）不落回执：回执是
+          // 「她经历过」的账，也会被 send_sms 的限频数进去——被闸拒的一条
+          // 调用不该锁她四小时。
+          const refused = !handler || used >= 4 || !allowedNames.has(call.name);
+          if (refused)
             result = {
               error: !handler
                 ? '工具不存在'
@@ -381,7 +387,9 @@ export class Mind {
             }
           }
           // 工具可能已在取消前产生真实副作用，先留回执再响应取消。
-          const receipt = this.journal.receipt(turn, call.name, result, succeeded);
+          const receipt = refused
+            ? undefined
+            : this.journal.receipt(turn, call.name, result, succeeded);
           abortCheck(options);
           // 回执限长：run_command 的 stdout 可达 256KB，原样回注会把
           // 上下文瞬间撑爆（视觉渠道直接预算超限）。超限时降级为截断
@@ -415,16 +423,9 @@ export class Mind {
             thought.parts = thought.parts.slice(0, progressiveCount);
           }
         }
-        if (draftsLive) {
-          // 渐进气泡已入队：表达效果与记账字段在收口时统一绑定。
-          if (!this.journal.finishDraft(turn, thought.effects))
-            throw new Error('渐进收口失败：轮次已被作废');
-          if (progressive?.dropped.size) {
-            // 被丢弃的下标不重投：效果对象照常记账（记忆/约定不依赖气泡）。
-            void progressive;
-          }
-          return thought;
-        }
+        // 渐进气泡已入队：表达效果与记账字段在收口时统一绑定。
+        if (draftsLive && !this.journal.finishDraft(turn, thought.effects))
+          throw new Error('渐进收口失败：轮次已被作废');
         return thought;
       } catch (error) {
         if (repaired) throw error;

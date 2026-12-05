@@ -59,6 +59,9 @@ export interface TiebaOptions {
   cookie: () => string;
   /** 回帖总闸（公开发言的开关）：关着她只能读与轻互动。 */
   replyEnabled: () => boolean;
+  /** curl 出口的替身：拿到完整参数，返回 stdout 字节。只给回归测试用——
+   *  熔断这种「撞了就不能再撞」的路径，不能拿真账号去试。 */
+  transport?: (args: string[]) => Promise<Buffer>;
 }
 
 /** tiebaclient 签名：参数按 key 排序拼接，尾部加盐取 MD5（社区公开算法）。 */
@@ -246,8 +249,11 @@ export function stokenOf(cookie: string): string {
 
 /** 风控熔断专用错误：上层据此区分「今天别再试」与普通失败。 */
 export class TiebaBlocked extends Error {
-  constructor(readonly until: number) {
-    super('贴吧风控熔断：接口拒绝服务，8 小时内不再尝试');
+  constructor(
+    readonly until: number,
+    reason = '接口拒绝服务',
+  ) {
+    super(`贴吧风控熔断：${reason}，8 小时内不再尝试`);
     this.name = 'TiebaBlocked';
   }
 }
@@ -298,6 +304,7 @@ export class Tieba {
   /** curl 统一出口：超时、HTTP code 尾注、错误包装一次收口，四条通道只声明
    *  各自的差异参数。 */
   private curl(args: string[], label: string): Promise<Buffer> {
+    if (this.options.transport) return this.options.transport(args);
     return new Promise((resolve, reject) => {
       execFile(
         'curl',
@@ -503,10 +510,19 @@ export class Tieba {
         throw new TiebaBlocked(this.blockedUntil);
       }
       const result = parseAddPost(raw);
-      if (result.errno !== 0)
+      if (result.errno !== 0) {
+        // 验证码挑战是风控的直接信号，不是普通业务错误：撞了还一拍一拍地
+        // 重试就是在往封号上走（实录：小号一上午连撞 4 次）。熔断，等人工
+        // 在手机上把验证过掉。自动识别验证码不属于这里——那是规避平台
+        // 的人机验证，识别错一次代价更大。
+        if (result.errno === 5 || /验证码/.test(result.errmsg)) {
+          this.blockedUntil = Date.now() + BLOCK_MS;
+          throw new TiebaBlocked(this.blockedUntil, '回帖被要求验证码，请在手机上完成验证后再来');
+        }
         throw new Error(
           `贴吧回帖被拒（${result.errno}）：${result.errmsg.slice(0, 80) || '未知原因'}`,
         );
+      }
     } finally {
       await unlink(bin).catch(() => {});
     }

@@ -93,17 +93,28 @@ export function renderMoodHistory(history: MoodPulse[], now: number, current?: M
 /** 她自己此刻的身体状态：深夜与清晨人本来就困，电量不足时回复自然变短
  *  变糙。这不是对对方状态的判断，是给她自己的一个可以表演"没电"的合法
  *  通道——回复质量有方差才是人。bedtimeDelayMinutes 是身体今晚的入睡
- *  推迟量（熬夜的夜）：还醒着与"人很困"不打架，身体自己说了算。 */
-export function renderSelfHour(hour: number, bedtimeDelayMinutes = 0): string {
+ *  推迟量（熬夜的夜）：还醒着与"人很困"不打架，身体自己说了算。
+ *  talking=false 是独处的 beat 拍：没有「回复」可收尾，同样的小时只说
+ *  身体本身——困了就去睡，而不是对着睡熟的他主动道晚安。 */
+export function renderSelfHour(hour: number, bedtimeDelayMinutes = 0, talking = true): string {
   if (hour >= 1 && hour < 7) {
     if (bedtimeDelayMinutes > 0 && hour < 2 + bedtimeDelayMinutes / 60)
-      return '今晚你的身体把入睡往后推了（兴奋的夜）：这个点还醒着是正常的，按此刻真实的困意说话，困了就自然收尾。';
-    return '现在是你的深夜，人很困：回复可以短、可以糊、可以只打几个字，也允许明早再回的语气。不必完整接住对方每个话题。';
+      return talking
+        ? '今晚你的身体把入睡往后推了（兴奋的夜）：这个点还醒着是正常的，按此刻真实的困意说话，困了就自然收尾。'
+        : '今晚你的身体把入睡往后推了（兴奋的夜）：这个点还醒着是正常的，困了就去睡，不必找事硬撑。';
+    return talking
+      ? '现在是你的深夜，人很困：回复可以短、可以糊、可以只打几个字，也允许明早再回的语气。不必完整接住对方每个话题。'
+      : '现在是你的深夜，人很困：想做点什么就做点轻的，困了就去睡。';
   }
   if (hour >= 23)
     return bedtimeDelayMinutes > 0
-      ? '已经很晚了；今晚你多半会晚点睡（身体还兴奋着）：话可以少一点，收尾自然一点（"我先睡了"是合法回复）。'
-      : '已经很晚了，你有点困了：话可以少一点，收尾自然一点（"我先睡了"是合法回复）。';
-  if (hour >= 12 && hour < 14) return '是中午，你可能正吃饭或想歇一会儿：忙的话回短一点没关系。';
+      ? talking
+        ? '已经很晚了；今晚你多半会晚点睡（身体还兴奋着）：话可以少一点，收尾自然一点（"我先睡了"是合法回复）。'
+        : '已经很晚了；今晚你多半会晚点睡（身体还兴奋着）：想睡就去睡，不必硬撑。'
+      : talking
+        ? '已经很晚了，你有点困了：话可以少一点，收尾自然一点（"我先睡了"是合法回复）。'
+        : '已经很晚了，你有点困了：想睡就去睡，不必硬撑着找事做。';
+  if (hour >= 12 && hour < 14)
+    return talking ? '是中午，你可能正吃饭或想歇一会儿：忙的话回短一点没关系。' : '';
   return '';
 }

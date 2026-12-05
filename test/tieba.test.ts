@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  Tieba,
+  TiebaBlocked,
   bdussOf,
   encodeAddFloor,
   encodeAddPost,
@@ -212,4 +214,54 @@ test('pcSign：PC_SALT 小写签名，与 tiebaclient 盐互异', () => {
   assert.notEqual(sign, tiebaSign({ kw: '大肥鱼', _client_type: '20' }));
   // 参数顺序无关
   assert.equal(pcSign({ a: '1', b: '2' }), pcSign({ b: '2', a: '1' }));
+});
+
+test('回帖撞验证码即熔断：8 小时内一个请求都不发，普通业务拒绝不熔断', async () => {
+  // 实录：小号一上午连撞 4 次验证码——撞了还一拍一拍地试就是往封号上走。
+  const calls: string[] = [];
+  const addPostReply = (errno: number, errmsg: string) =>
+    Buffer.concat([
+      Buffer.from([
+        0x0a,
+        4 + Buffer.byteLength(errmsg),
+        0x08,
+        errno,
+        0x12,
+        Buffer.byteLength(errmsg),
+      ]),
+      Buffer.from(errmsg, 'utf8'),
+      Buffer.from('\n--HTTP:200'),
+    ]);
+  const wire =
+    (addPost: Buffer) =>
+    async (args: string[]): Promise<Buffer> => {
+      const url = args.at(-1)!;
+      calls.push(url);
+      const body = url.endsWith('/dc/common/tbs')
+        ? '{"tbs":"t1","is_login":1}'
+        : url.includes('/c/f/frs/page')
+          ? '{"error_code":0,"forum":{"id":"1"},"thread_list":[]}'
+          : null;
+      return body === null
+        ? addPost
+        : Buffer.concat([Buffer.from(body), Buffer.from('\n--HTTP:200')]);
+    };
+  const account = { cookie: () => 'BDUSS=fake', replyEnabled: () => true };
+  const blocked = new Tieba({ ...account, transport: wire(addPostReply(5, '请输入验证码')) });
+  await assert.rejects(
+    blocked.reply('吧', '123', '来了'),
+    (error: unknown) => error instanceof TiebaBlocked && /验证码/.test(error.message),
+  );
+  assert.equal(blocked.blocked, true);
+  const before = calls.length;
+  await assert.rejects(blocked.reply('吧', '123', '再试一次'), TiebaBlocked);
+  await assert.rejects(blocked.fetchForum('吧'), TiebaBlocked);
+  assert.equal(calls.length, before, '熔断期连读接口都不发');
+  // 内容类的业务拒绝不是风控信号：照常报错，她换个说法还能回。
+  const plain = new Tieba({ ...account, transport: wire(addPostReply(4, '页面校验未通过')) });
+  await assert.rejects(
+    plain.reply('吧', '123', '来了'),
+    (error: unknown) => error instanceof Error && !(error instanceof TiebaBlocked),
+  );
+  assert.equal(plain.blocked, false);
 });

@@ -194,6 +194,62 @@ test('mutates 幂等：同轮同参回放缓存不重跑，纯读每次真跑', 
   }
 });
 
+test('闸拒不落回执：不存在与本拍不可用的调用不进经历账', async () => {
+  // 回执是「她经历过」的账，也被 send_sms 的限频数进去。被闸拒的调用
+  // 此前也记一笔 attempted——没发出去的短信照样占四小时限频的名额。
+  const journal = new Journal(':memory:');
+  const model: Model = {
+    async complete(_messages) {
+      return _messages.at(-1)?.role === 'tool'
+        ? output(silent)
+        : {
+            ...output(''),
+            message: {
+              role: 'assistant',
+              content: '',
+              calls: [
+                { id: 'a', name: 'peek', arguments: {} },
+                { id: 'b', name: 'ghost', arguments: {} }, // 不存在
+                { id: 'c', name: 'draw', arguments: { prompt: '猫' } }, // 本拍不可用
+              ],
+            },
+          };
+    },
+  };
+  try {
+    const mind = new Mind(
+      model,
+      journal,
+      [
+        {
+          definition: { name: 'peek', description: 'peek', parameters: { type: 'object' } },
+          async execute() {
+            return { n: 1 };
+          },
+        },
+        {
+          definition: { name: 'draw', description: 'draw', parameters: { type: 'object' } },
+          mutates: true,
+          async execute() {
+            return { path: 'pictures/1.png' };
+          },
+        },
+      ],
+      '',
+      () => 24_000,
+      { beat: ['peek'] },
+    );
+    const turn = journal.begin('peer', 'beat');
+    await mind.think(turn, 'person', [], {}, { deadlineAt: Date.now() + 1000 } as never);
+    const tools = journal
+      .events('peer', ['attempted', 'experienced'])
+      .map((event) => (JSON.parse(event.content) as { tool: string }).tool);
+    assert.deepEqual(tools, ['peek']);
+  } finally {
+    journal.close();
+  }
+});
+
 test('mutates 幂等：中断恢复的 unknown 回放带 uncertain，禁止盲目重做', async () => {
   const journal = new Journal(':memory:');
   const args = { prompt: '猫' };

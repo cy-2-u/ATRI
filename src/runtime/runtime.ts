@@ -23,6 +23,9 @@ export interface RuntimeOptions {
   incomingDue?(content: string): number;
   debounceMs?: number | (() => number);
   concurrency: number | (() => number);
+  /** 聊完后的安静期下限：无论节拍怎么算，聊完至少这么久她才可能主动
+   *  开口。缺省 0（测试直连只看节拍本身）。 */
+  quietMs?: number | (() => number);
   /** 气泡间隔的行走时间：第 2 条起按长度停顿，像在打字。 */
   pacing: boolean | (() => boolean);
   /** 开口反应时长：思考产出首个气泡后到发送前停顿的一小段（她"想了
@@ -364,6 +367,9 @@ export class Runtime {
       // 没有就绪气泡（决定不说/失败/被打断）时把指示收掉，别让"输入中"
       // 挂死；有气泡则刚被 drain 发完，指示已在发送前清过。
       if (showsTyping && !this.journal.pending(peer).length) await composing(false);
+      // 气泡都送达后再推迟心跳（安静期）：此刻账面上她已接完话。
+      if (!this.stopped && (turn.kind === 'chat' || turn.kind === 'reminder'))
+        this.deferBeat(turn.peer);
     }
   }
 
@@ -453,27 +459,32 @@ export class Runtime {
     } finally {
       if (!this.stopped) {
         // 心跳节拍与提醒的重排：beat 由人格参数决定下一拍，reminder 重算
-        // 到期约定（问过的退场，没问到的保持到期状态）。
+        // 到期约定（问过的退场，没问到的保持到期状态）。聊天后的心跳
+        // 推迟不在这里——见 work() 末尾的 deferBeat。
         if (turn.kind === 'beat') {
           const next = this.options.nextBeat(turn.peer);
           if (next !== undefined) this.journal.schedule(turn.peer, 'beat', next);
         } else if (turn.kind === 'reminder') {
           this.journal.rearmReminders(turn.peer);
         }
-        // 聊天把心跳往后推（「安静期」语义）：心跳的触发条件是「一个节奏
-        // 没说话」而不是「距上次心跳一个节奏」——第 9 分钟他来找她，第 10
-        // 分钟的主动拍就该让路，否则话音刚落她又「主动想起你」。只推迟
-        // 不提前（聊天不让心跳更早来）；运维没排 beat 时不偷偷造一个。
-        if (turn.kind === 'chat' || turn.kind === 'reminder') {
-          const next = this.options.nextBeat(turn.peer);
-          const beat = this.journal
-            .jobs()
-            .find((job) => job.peer === turn.peer && job.kind === 'beat');
-          if (next !== undefined && beat && beat.due_at < next)
-            this.journal.schedule(turn.peer, 'beat', next);
-        }
       }
     }
+  }
+
+  /** 聊天/提醒把心跳往后推（「安静期」语义）：心跳的触发条件是「一个节奏
+   *  没说话」而不是「距上次心跳一个节奏」——话音刚落她又「主动想起你」
+   *  不是人。必须在气泡全部送达之后调用：渐进投递下 think 返回时尾巴还
+   *  在发送，那时 lastReceived 晚于 lastDelivered，nextBeat 走 5 分钟警觉
+   *  窗，算出来的时刻比现有 beat 还早，「只推迟不提前」就让推迟整个落空
+   *  （实录：15 次聊完 2~20 分钟她又开口）。quietMs 是安静期下限：无论
+   *  节拍怎么算，聊完至少这么久她才可能主动开口。 */
+  private deferBeat(peer: string): void {
+    const beat = this.journal.jobs().find((job) => job.peer === peer && job.kind === 'beat');
+    if (!beat) return;
+    const next = this.options.nextBeat(peer);
+    if (next === undefined) return;
+    const floor = Date.now() + numeric(this.options.quietMs ?? 0);
+    this.journal.schedule(peer, 'beat', Math.max(beat.due_at, next, floor));
   }
 
   async stop(): Promise<void> {

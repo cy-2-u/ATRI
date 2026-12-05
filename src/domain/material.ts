@@ -10,6 +10,7 @@ import {
   minutesOfDay,
   sleepDayKeyOf,
   sleepWindow,
+  wokeAtToday,
 } from './rhythm.js';
 import type { EmbeddingClient } from './embeddings.js';
 import type { Stickers } from '../stickers.js';
@@ -262,8 +263,8 @@ function renderTimeGap(now: number, lastAt: number | undefined, timeZone: string
 
 const level = (v: number, low: number, high: number) => (v < low ? 0 : v < high ? 1 : 2);
 
-function renderMotives(state: SelfState, now: number): string {
-  const needs = motives(state, now);
+function renderMotives(state: SelfState, now: number, awakeSince?: number): string {
+  const needs = motives(state, now, awakeSince);
   const parts: string[] = [];
   const bored = level(needs.boredom, 0.35, 0.7);
   if (bored === 1) parts.push('有点闲，做事提不起劲');
@@ -385,16 +386,25 @@ export class LifeMaterial {
     return (slug) => map.get(slug) ?? '';
   }
 
-  private body(peer: string, now: number): string {
+  /** 今天醒来的时刻（身体给了睡眠窗才有）：动机与醒来事实共用同一真相。 */
+  private awakeSince(now: number, timeZone: string): number | undefined {
+    const start = this.deps.sleepStart?.();
+    const end = this.deps.sleepEnd?.();
+    if (start === undefined || end === undefined) return undefined;
+    return wokeAtToday(now, timeZone, start, end, this.deps.sleepDelay?.() ?? 0);
+  }
+
+  /** talking = 这一轮她在回应他（chat）：深夜/午休的提示是给「回复」的
+   *  ——独处的 beat 拍拿到「收尾自然一点、我先睡了是合法回复」，会顺势
+   *  对着已经睡熟的他主动道晚安。 */
+  private body(peer: string, now: number, talking: boolean): string {
+    const timeZone = this.deps.timeZone();
     const self = this.deps.journal.self();
     const mood = this.deps.journal.mood(peer);
     const parts: string[] = [];
-    const motivesLine = renderMotives(self, now);
+    const motivesLine = renderMotives(self, now, this.awakeSince(now, timeZone));
     if (motivesLine) parts.push(motivesLine);
-    const hourLine = renderSelfHour(
-      hourOf(now, this.deps.timeZone()),
-      this.deps.sleepDelay?.() ?? 0,
-    );
+    const hourLine = renderSelfHour(hourOf(now, timeZone), this.deps.sleepDelay?.() ?? 0, talking);
     if (hourLine) parts.push(hourLine);
     const moodLine = renderMood(
       (mood ?? { valence: 0, energy: 0, patience: 0, at: 0 }) as MoodPulse,
@@ -576,14 +586,12 @@ export class LifeMaterial {
     const start = this.deps.sleepStart?.();
     const end = this.deps.sleepEnd?.();
     if (start === undefined || end === undefined) return undefined;
-    const day = dayKeyOf(now, timeZone);
-    const window = sleepWindow(day, start, end, this.deps.sleepDelay?.() ?? 0);
-    // 醒着才注入：此刻不在窗内、且窗结束不超过两小时前——睡到中午的
-    // 那天不注入（醒来太久，事实已成过去，材料只写当下）。
-    if (inSleepMinutes(minutesOfDay(now, timeZone), window.startMin, window.endMin))
-      return undefined;
-    const sinceWake = now - (localMidnightOf(now, timeZone) + window.endMin * 60000);
-    if (sinceWake < 0 || sinceWake > 2 * 3_600_000) return undefined;
+    // 只在醒来后半小时内注入：折拍保证醒来点必有她的第一拍，这拍需要知道
+    // 自己睡过；过了这个点「刚睡醒」就不再是此刻的事实——两小时的窗口
+    // 会让她在醒来 52 分钟后还说「我醒了」。
+    const wakeAt = this.awakeSince(now, timeZone);
+    if (wakeAt === undefined || now - wakeAt > 30 * 60_000) return undefined;
+    const window = sleepWindow(dayKeyOf(now, timeZone), start, end, this.deps.sleepDelay?.() ?? 0);
     // 睡前最后一拍：窗起点前 3 小时起的最近一段经历。找不到=那晚她本就
     // 没活动（整夜无拍或账面为空），没有叙事断裂，不需要注入。
     // 跨午夜窗（入睡 23:30-醒来 07:00）的 startMin 属于昨天：不回退一天，
@@ -601,8 +609,11 @@ export class LifeMaterial {
     );
     const last = tail.at(-1);
     if (!last) return undefined;
-    const duration = Math.max(1, (window.endMin - window.startMin + 1440) % 1440 || 1);
-    return `你刚睡了一觉（昨晚 ${hm(window.startMin)} 睡下，${hm(window.endMin)} 醒来，睡了约 ${duration} 小时）——睡前最后的经历是「${last.kind === 'received' ? '他说' : last.kind === 'said' ? '你说' : '你在做'}：${this.brief(last)}」。醒来是新的开始，别把睡前的事说成刚刚发生。`;
+    // 时长按半小时粒度换算成小时（此前分钟数被当成小时拼进句子：她每
+    // 天早上读到的第一句身体事实是「睡了约 360 小时」）。
+    const minutes = window.endMin - window.startMin + (window.endMin > window.startMin ? 0 : 1440);
+    const hours = Math.max(0.5, Math.round(minutes / 30) / 2);
+    return `你刚睡了一觉（昨晚 ${hm(window.startMin)} 睡下，${hm(window.endMin)} 醒来，睡了约 ${hours} 小时）——睡前最后的经历是「${last.kind === 'received' ? '他说' : last.kind === 'said' ? '你说' : '你在做'}：${this.brief(last)}」，那是昨晚的事了。醒来是新的一天，自然地开始，别把睡前的事说成刚刚发生。`;
   }
 
   /** 经历的口头摘要：说话取文本前 40 字，做事取工具名。 */
@@ -776,6 +787,7 @@ export class LifeMaterial {
     const sleepMissed = this.missedWhileAsleep(peer, conversation, now, timeZone);
     const wokeFromSleep = this.wokeFromSleep(peer, now, timeZone);
     const milestone = this.milestoneLine(peer, now, timeZone);
+    const undelivered = this.undelivered(peer);
     // 心跳拍是"没人在等她"的拍：给她属于自己的时间与自己的文件清单，
     // 写过的东西浮回来，生活才连得起来。
     const workdir = turn.kind === 'beat' ? await this.deps.sandboxFiles?.() : undefined;
@@ -799,7 +811,7 @@ export class LifeMaterial {
       ...(sleepMissed ? { sleepMissed } : {}),
       ...(wokeFromSleep ? { wokeFromSleep } : {}),
       ...(milestone ? { milestone } : {}),
-      body: this.body(peer, now),
+      body: this.body(peer, now, turn.kind === 'chat'),
       selfNow: this.selfNow(self, timeZone, now),
       ...(story ? { selfStory: story } : {}),
       ...(him ? { himModel: him } : {}),
@@ -853,7 +865,7 @@ export class LifeMaterial {
       // 表情目录已移入系统提示的稳定前缀（前缀缓存），不再逐轮进材料。
       // 没送到的气泡带上为什么：她看到事实自己决定重发还是改口——
       // 对着无声的 failed 猜（"是不是太小了"）才有了今天这种死循环。
-      ...(this.undelivered(peer).length ? { undelivered: this.undelivered(peer) } : {}),
+      ...(undelivered.length ? { undelivered } : {}),
       // 墙是场所不是信道：他的新便签不推全文，只挂一行提示牌——看不看
       // 是她凑近的事（read_wall），不看不欠。上次凑近的时刻墙自己记着。
       ...(() => {

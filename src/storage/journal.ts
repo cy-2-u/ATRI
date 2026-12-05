@@ -92,6 +92,7 @@ export function createSchema(sql: DatabaseSync): void {
         version INTEGER NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS kernel_turns_live ON kernel_turns(peer,state);
       CREATE TABLE IF NOT EXISTS kernel_events (
         seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
         peer TEXT NOT NULL REFERENCES kernel_peers(id), turn_id TEXT,
@@ -151,6 +152,14 @@ export function createSchema(sql: DatabaseSync): void {
   if (!outboxCols.some((col) => col.name === 'last_error'))
     sql.exec('ALTER TABLE kernel_outbox ADD COLUMN last_error TEXT');
 }
+
+/** 可退场的轮次：已落终态；或挂着 ready 却再没有未决投递件——他插话时
+ *  气泡已就绪还没发出的那一轮，receive 只作废 running，气泡取消了状态却
+ *  永远停在 ready，不认它就是一类永不退场的行。 */
+const STALE_TURN = `SELECT id FROM kernel_turns t WHERE created_at<? AND (
+  state IN ('done','failed','interrupted','superseded') OR (state='ready' AND NOT EXISTS (
+    SELECT 1 FROM kernel_outbox o WHERE o.turn_id=t.id
+      AND o.status IN ('pending','sending','unknown'))))`;
 
 // 新内核使用独立表名，旧数据在迁移验收前保持原样。
 export class Journal {
@@ -1016,6 +1025,30 @@ export class Journal {
     );
   }
 
+  /** 过程数据的退场通道：可退场轮次见 STALE_TURN，连同它的投递件与效果行
+   *  一起走。事件表（她的历史）不动——said 早已入事件，投递件只是送达
+   *  过程的记录。此前三张表只增不减，begin/claim 每拍的 running 查询随表
+   *  线性变慢。还有未决投递件的（效果未结算）一律保留。返回清掉的轮次数。 */
+  pruneTerminal(olderThanMs: number): number {
+    return this.transaction(() => {
+      const cutoff = this.now() - olderThanMs;
+      this.statement(`DELETE FROM kernel_effects WHERE turn_id IN (${STALE_TURN})`).run(cutoff);
+      this.statement(`DELETE FROM kernel_outbox WHERE turn_id IN (${STALE_TURN})`).run(cutoff);
+      return Number(
+        this.statement(`DELETE FROM kernel_turns WHERE id IN (${STALE_TURN})`).run(cutoff).changes,
+      );
+    });
+  }
+
+  /** 工具计量超龄退场：它是计量不是经历。此前只在启动恢复时清——长驻
+   *  进程十六天没清过一行。 */
+  pruneToolRuns(olderThanMs: number): number {
+    return Number(
+      this.statement('DELETE FROM kernel_tool_runs WHERE at<?').run(this.now() - olderThanMs)
+        .changes,
+    );
+  }
+
   /** 该联系人的对话事件总数（received+said，历史窗口自适应用）。 */
   conversationCount(peer: string): number {
     const row = this.statement(
@@ -1421,7 +1454,7 @@ export class Journal {
       this.statement(
         "UPDATE kernel_tool_runs SET status='unknown',result=? WHERE status='running'",
       ).run(JSON.stringify({ error: '执行中断，不能假定未产生副作用' }));
-      this.statement('DELETE FROM kernel_tool_runs WHERE at<?').run(this.now() - 7 * 86_400_000);
+      this.pruneToolRuns(7 * 86_400_000);
     });
   }
 

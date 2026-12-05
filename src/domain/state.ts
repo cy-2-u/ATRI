@@ -90,10 +90,20 @@ export function evolveSelf(previous: SelfState, now: number, event: SelfEvent): 
   }
 }
 
-export function motives(state: SelfState, now: number): { boredom: number; longing: number } {
+/** 无聊与想念。awakeSince 是今天醒来的时刻：睡眠不是「没人刺激的无聊
+ *  时间」——睡着时没有「她」在等什么，一觉醒来不该闲得发慌、也不该
+ *  必然想他。两项都从醒来那一刻起算。 */
+export function motives(
+  state: SelfState,
+  now: number,
+  awakeSince?: number,
+): { boredom: number; longing: number } {
+  const awake = Math.max(state.stimulatedAt, awakeSince ?? 0);
   return {
-    boredom: clamp((now - state.stimulatedAt) / (4 * 3_600_000)),
-    longing: state.lastReceivedAt ? clamp((now - state.lastReceivedAt) / (20 * 3_600_000)) : 0.5,
+    boredom: clamp((now - awake) / (4 * 3_600_000)),
+    longing: state.lastReceivedAt
+      ? clamp((now - Math.max(state.lastReceivedAt, awakeSince ?? 0)) / (20 * 3_600_000))
+      : 0.5,
   };
 }
 
@@ -139,8 +149,9 @@ export function beatDelay(
   now: number,
   closeness: number,
   random = Math.random(),
+  awakeSince?: number,
 ): number {
-  const needs = motives(state, now);
+  const needs = motives(state, now, awakeSince);
   let minutes = 90 - 72 * clamp(closeness);
   // 他刚开口而她还没接住（最近一次收到晚于最近一次送达）：短拍警觉。
   // 接完就回正常节拍——回复完还五分钟一醒，是闹钟不是人。
