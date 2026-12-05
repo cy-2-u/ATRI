@@ -143,11 +143,12 @@ test('真 docker 在时跑一条 echo（冒烟，无 docker 则跳过）', async
     child.on('error', () => resolve(false));
     child.on('close', (code) => resolve(code === 0));
   });
-  // 无 docker 环境（CI/本地）：窝的不变式由上面几条锁住。
+  // 无 docker 环境（本地）：窝的不变式由上面几条锁住。
   if (!available) return;
   const root = mkdtempSync(join(tmpdir(), 'atri-workshop-'));
+  const workdir = join(root, 'sandbox');
   const errors: unknown[] = [];
-  const sandbox = new Sandbox(join(root, 'sandbox'), {
+  const sandbox = new Sandbox(workdir, {
     enabled: () => true,
     network: () => false,
     sizeLimitBytes: () => 32 * 1024 * 1024,
@@ -155,7 +156,8 @@ test('真 docker 在时跑一条 echo（冒烟，无 docker 则跳过）', async
     timeZone: () => 'Asia/Shanghai',
     memoryLimitMb: () => 256,
     dockerImage: () => 'node:24-slim',
-    dockerWorks: () => root,
+    // 窝的 /work 就是工作目录本身——线上的手眼分裂正是这两处指了不同的地方。
+    dockerWorks: () => workdir,
     onError: (error) => errors.push(error),
   });
   try {
@@ -166,11 +168,23 @@ test('真 docker 在时跑一条 echo（冒烟，无 docker 则跳过）', async
     assert.deepEqual(errors, []);
     // 手眼同体：文件工具写下的，窝里读得到；窝里写下的，文件工具看得见。
     await sandbox.write('from-hand.txt', 'written by write_file');
-    assert.equal((await sandbox.run('cat from-hand.txt')).stdout.trim(), 'written by write_file');
+    assert.equal(
+      (await sandbox.run('cat from-hand.txt')).stdout.trim(),
+      'written by write_file',
+      '窝里要能读到 write_file 写下的文件',
+    );
     await sandbox.run('echo from-nest > from-nest.txt');
     assert.equal((await sandbox.read('from-nest.txt')).content.trim(), 'from-nest');
+    // 命令落在工作目录里，时区跟着她走。
+    assert.equal((await sandbox.run('pwd')).stdout.trim(), '/work');
+    assert.equal((await sandbox.run('echo $TZ')).stdout.trim(), 'Asia/Shanghai');
   } finally {
-    // 窝留在原地（常驻语义）：测试只清自己的沙箱目录。
+    // 测试建的窝随测试走：不留一个常驻容器在跑测试的机器上。
+    await new Promise<void>((resolve) =>
+      realSpawn('docker', ['rm', '-f', 'atri-sandbox'], { stdio: 'ignore', windowsHide: true })
+        .on('close', () => resolve())
+        .on('error', () => resolve()),
+    );
     rmSync(root, { recursive: true, force: true });
   }
 });
