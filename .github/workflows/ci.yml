@@ -1,4 +1,4 @@
-name: docker
+name: ci
 
 on:
   push:
@@ -12,7 +12,9 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
-  # 构镜很贵：测试不过的提交绝不出版本。跨工作流没有依赖关系，这里重复便宜的门槛。
+  # 唯一的门槛，只跑一遍：类型检查（含 test/）+ 格式检查 + 全部测试 + 构建
+  # + 机制月度模拟，与本地 npm run check 完全同链——本地绿即 CI 绿，无盲区步骤。
+  # 分支、PR、tag 推送都先过这道门。
   check:
     runs-on: ubuntu-latest
     steps:
@@ -23,7 +25,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      # 依赖漏洞扫描：本地/CI 默认走镜像源（无 audit 端点），这里指官方
+      # 源补盲区；continue-on-error 先观察基线，误报积累后再议是否阻断。
+      - continue-on-error: true
+        run: npm audit --omit=dev --registry=https://registry.npmjs.org
 
+  # 构镜很贵：门槛没过的提交绝不出版本（部署链拉的就是 latest）。
   build:
     needs: check
     runs-on: ubuntu-latest

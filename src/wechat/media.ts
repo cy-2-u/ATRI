@@ -217,10 +217,7 @@ export function extractMediaRefs(msg: WeixinMessage): InboundMediaRef[] {
 /** 入站 full_url 原则上是攻击者可影响的：只放行配置的 CDN 主机与
  *  微信/QQ CDN 子域，其余一律回退到用自家 CDN 基址重建 URL。 */
 const WECHAT_CDN_SUFFIXES = ['.weixin.qq.com', '.qq.com'];
-export function isAllowedMediaUrl(
-  rawUrl: string,
-  opts: { cdnBaseUrl?: string; extraHosts?: readonly string[] } = {},
-): boolean {
+export function isAllowedMediaUrl(rawUrl: string, opts: { cdnBaseUrl?: string } = {}): boolean {
   let url: URL;
   try {
     url = new URL(rawUrl);
@@ -240,17 +237,11 @@ export function isAllowedMediaUrl(
     }
   }
   if (cdnHost && host === cdnHost) return true;
-  if (WECHAT_CDN_SUFFIXES.some((s) => host.endsWith(s))) return true;
-  return (opts.extraHosts ?? []).some((h) => host === h.trim().toLowerCase());
+  return WECHAT_CDN_SUFFIXES.some((s) => host.endsWith(s));
 }
 
-/** 提取纯文本（文字 + 语音转写）。includeVoiceTranscript=false 时语音无转写
- *  就当不可读媒体处理。 */
-export function extractText(
-  msg: WeixinMessage,
-  opts: { includeVoiceTranscript?: boolean } = {},
-): string | null {
-  const includeVoice = opts.includeVoiceTranscript !== false;
+/** 提取纯文本（文字 + 语音转写）。 */
+export function extractText(msg: WeixinMessage): string | null {
   const parts: string[] = [];
   for (const item of msg.item_list ?? []) {
     if (item.type === 1 && item.text_item?.text) {
@@ -258,7 +249,6 @@ export function extractText(
       continue;
     }
     if (item.type === 3) {
-      if (!includeVoice) continue;
       const t = item.voice_item?.text || item.voice_item?.voice_text || item.text_item?.text;
       if (t) parts.push(t);
     }

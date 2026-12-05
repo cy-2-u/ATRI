@@ -239,7 +239,7 @@ test('send_sms：未配置报错、超长打回、深夜不发、成功后 4h �
     const bare = new Map(lifeTools(journal, {}, () => now).map((t) => [t.definition.name, t]));
     await assert.rejects(
       bare.get('send_sms')!.execute({ content: '在吗' }, options(), turn),
-      /短信通道未配置/,
+      /发不出短信/,
     );
     // 像真短信：超过 100 字打回。
     await assert.rejects(sms.execute({ content: '啊'.repeat(101) }, options(), turn), /短信太长/);
@@ -253,7 +253,7 @@ test('send_sms：未配置报错、超长打回、深夜不发、成功后 4h �
       await assert.rejects(sms.execute({ content: '睡不着' }, options(), turn), /吵醒/);
       await assert.rejects(
         bare.get('send_sms')!.execute({ content: '睡不着' }, options(), turn),
-        /短信通道未配置|吵醒/,
+        /发不出短信|吵醒/,
       );
     }
     assert.deepEqual(pushed, []);
@@ -267,11 +267,11 @@ test('send_sms：未配置报错、超长打回、深夜不发、成功后 4h �
     assert.deepEqual(pushed, ['该吃饭了']);
     // 模拟 mind 层落账（experienced）：4h 内第二条被拒。
     journal.receipt(turn, 'send_sms', result, true);
-    await assert.rejects(sms.execute({ content: '又想了下你' }, options(), turn), /短信刚发过/);
+    await assert.rejects(sms.execute({ content: '又想了下你' }, options(), turn), /刚发过一条短信/);
     // 失败尝试（attempted）同样计数：推送出口挂掉时不对死信道轰炸。
     now += 3_600_000;
     journal.receipt(turn, 'send_sms', {}, false);
-    await assert.rejects(sms.execute({ content: '还在吗' }, options(), turn), /短信刚发过/);
+    await assert.rejects(sms.execute({ content: '还在吗' }, options(), turn), /刚发过一条短信/);
     // 四小时过去：又是一条自由的短信。
     now += 4 * 3_600_000 + 1000;
     assert.deepEqual(await sms.execute({ content: '晚安' }, options(), turn), {

@@ -139,24 +139,66 @@ const seq = (...values: number[]) => {
   let i = 0;
   return () => values[i++ % values.length]!;
 };
+/** 确定性伪随机（mulberry32）：统计类断言要可复现。 */
+const mulberry = (seed: number) => (): number => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
 
-test('世界的钟：beat 拍幂等推进，同日多次 step 只走一步', () => {
+test('世界的钟：剧情每天只走一步，琐事在她在场的时候陆续冒出来，一天最多两条', () => {
   const { journal, root, path } = fixture();
   try {
     const world = new WorldSim(path, journal, seq(0.01, 0.5));
     world.step(FRI_CLASS, TZ);
     const first = world.block(FRI_CLASS, TZ);
-    const events1 = first.today.length;
-    assert.ok(events1 >= 1, '第一次 step 应有事件');
+    assert.ok(first.today.length >= 1, '第一次 step 应有事件');
     world.step(FRI_LATER, TZ);
     world.step(FRI_LATER, TZ);
     const second = world.block(FRI_LATER, TZ);
-    assert.deepEqual(second.today, first.today, '同日重复 step 不再推进：事件集合稳定');
     const campusDrips = DATA.drips.filter((d) => d.where === 'campus').map((d) => d.text);
+    const stages = (block: { today: string[] }) =>
+      block.today.filter((event) => !campusDrips.includes(event));
+    // 剧情每天最多走一步：同日再 step，弧的事件一条不多一条不少。
+    assert.deepEqual(stages(second), stages(first), '同日重复 step 剧情不再推进');
+    for (const event of first.today) assert.ok(second.today.includes(event), '出过的事不消失');
+    // 琐事不是每天清早一次性抽完：她在场的时候还会冒出来，但一天封顶两条。
     const dripCount = second.today.filter((e) => campusDrips.includes(e)).length;
+    assert.ok(dripCount >= 1, '第一天至少一件');
     assert.ok(dripCount <= 2, '琐事一天最多两条');
+    // 一整天里每一拍都在场：封顶之后一件都不再多。
+    for (let i = 0; i < 20; i++) world.step(FRI_LATER, TZ);
+    const full = world.block(FRI_LATER, TZ);
+    assert.equal(full.today.filter((e) => campusDrips.includes(e)).length, 2);
   } finally {
     journal.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('世界的钟：一半的日子不再空白——琐事按拍冒，而不是每天抽一次签', () => {
+  // 一天十六拍、每拍 8%：一件琐事都没有的日子约四分之一（此前是二分之一）。
+  // 六百天各自一本新账、各自一颗种子：统计断言也要可复现。
+  // 十六拍从早八点走到夜里十一点——都落在同一天，不跨午夜。
+  const { root, path } = fixture();
+  try {
+    const campusDrips = DATA.drips.filter((d) => d.where === 'campus').map((d) => d.text);
+    const days = 600;
+    let quiet = 0;
+    for (let seed = 0; seed < days; seed++) {
+      const journal = new Journal(':memory:');
+      const world = new WorldSim(path, journal, mulberry(seed));
+      const morning = Date.parse(
+        `2026-11-${String(10 + (seed % 20)).padStart(2, '0')}T08:00:00+08:00`,
+      );
+      for (let beat = 0; beat < 16; beat++) world.step(morning + beat * 3_600_000, TZ);
+      if (!world.block(morning, TZ).today.some((event) => campusDrips.includes(event))) quiet++;
+      journal.close();
+    }
+    assert.ok(quiet / days < 0.36, `空白的日子太多：${(quiet / days).toFixed(3)}`);
+    assert.ok(quiet / days > 0.14, `琐事太密了：${(quiet / days).toFixed(3)}`);
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });

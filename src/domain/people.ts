@@ -1,6 +1,7 @@
 import type { Message, Model } from '../model/types.js';
 import type { Journal } from '../storage/journal.js';
 import { PLACE_LABEL, type WorldFriend, type WorldSim } from './world.js';
+import { hourOf, zoneFormat } from './rhythm.js';
 
 /** 她身边的人：室友在宿舍、同学在课上、爸妈在家里。她们会跟她说话，她
  *  也会找她们——在身边就是当面说（同一拍里一来一回），不在身边才是发
@@ -166,13 +167,7 @@ export class People {
     for (const thread of threads.values())
       for (const line of thread) if (line.dir === 'in') today++;
     if (today >= DAILY_LIMIT) return;
-    const hour = Number(
-      new Intl.DateTimeFormat('en-GB', {
-        timeZone: this.options.timeZone(),
-        hour: '2-digit',
-        hourCycle: 'h23',
-      }).format(new Date(now)),
-    );
+    const hour = hourOf(now, this.options.timeZone());
     for (const person of shuffled(chatty, this.options.random)) {
       const thread = threads.get(person.name) ?? [];
       const last = thread.at(-1);
@@ -234,12 +229,11 @@ export class People {
   ): Promise<string | undefined> {
     const timeZone = this.options.timeZone();
     const moment = (at: number) =>
-      new Intl.DateTimeFormat('zh-CN', {
-        timeZone,
+      zoneFormat('zh-CN', timeZone, {
         hour: '2-digit',
         minute: '2-digit',
         hourCycle: 'h23',
-      }).format(new Date(at));
+      }).format(at);
     const world = this.world.block(now, timeZone);
     const channel =
       via === 'face'
@@ -253,15 +247,14 @@ export class People {
       {
         role: 'user',
         content: JSON.stringify({
-          时间: new Intl.DateTimeFormat('zh-CN', {
-            timeZone,
+          时间: zoneFormat('zh-CN', timeZone, {
             month: 'numeric',
             day: 'numeric',
             weekday: 'short',
             hour: '2-digit',
             minute: '2-digit',
             hourCycle: 'h23',
-          }).format(new Date(now)),
+          }).format(now),
           今天: [...world.today, ...world.arcs.map((arc) => `${arc.title}：${arc.stage}`)],
           你们的聊天: thread.slice(-12).map((item) => ({
             who: item.dir === 'in' ? person.name : '亚托莉',

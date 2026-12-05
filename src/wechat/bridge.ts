@@ -23,7 +23,6 @@ export interface BridgeDeps {
   stickers: Stickers;
   sandbox?: Sandbox;
   dataDir: string;
-  vision(): boolean;
   /** 微信客户端的工厂：只给回归测试用——门的开合不能拿真账号去试。 */
   newClient?(session: WechatSession): WechatClient;
 }
@@ -337,7 +336,7 @@ export class WechatBridge {
     );
     if (!this.session || !contact?.context) return ['failed', '微信会话未就绪'];
     // 门关着：一个请求都不发，如实告诉她为什么发不出去。
-    if (this.doorClosed) return ['failed', '微信的门关着：他上次说话给的回复额度用完了，等他开口'];
+    if (this.doorClosed) return ['failed', '他不回你的时候你这边发不过去，得等他先开口'];
     const client = this.sharedClient();
     try {
       if (part.type === 'text')

@@ -9,15 +9,15 @@ import { Sandbox } from '../src/sandbox.js';
 import { Stickers } from '../src/stickers.js';
 import { lifeTools } from '../src/domain/tools.js';
 
-function wallFixture() {
+function wallFixture(imageQuota?: number) {
   const dir = mkdtempSync(join(tmpdir(), 'atri-wall-'));
   const journal = new Journal(':memory:');
   const sandbox = new Sandbox(join(dir, 'sandbox'), {
     enabled: () => true,
     network: () => false,
-    sizeLimitBytes: () => 32 * 1024 * 1024,
+    sizeLimitBytes: () => 64 * 1024 * 1024,
   });
-  const wall = new Wall(journal.db, dir);
+  const wall = new Wall(journal.db, dir, Date.now, imageQuota);
   return {
     dir,
     journal,
@@ -36,14 +36,14 @@ const PNG = Buffer.from(
 );
 const CALL = { signal: new AbortController().signal, deadlineAt: Date.now() + 1000 };
 
-test('留言墙：双方可发、图片快照独立于沙箱、限容、路径白名单', async () => {
+test('留言墙：双方可发、图片快照独立于工作目录、路径白名单', async () => {
   const env = wallFixture();
   try {
     await env.sandbox.writeBytes('pictures/a.png', PNG);
     const hers = await env.wall.post('her', '小水母上墙！', 'pictures/a.png', env.sandbox);
     assert.equal(hers.from, 'her');
     assert.ok(hers.image, '图片应快照进 wall 目录');
-    // 快照独立：沙箱里删了原图，墙上的还在。
+    // 快照独立：她删了工作目录里的原图，墙上的还在。
     await env.sandbox.delete('pictures/a.png');
     const file = env.wall.imageFile(hers.image!);
     assert.ok(file && existsSync(file), '快照文件必须仍在');
@@ -55,26 +55,50 @@ test('留言墙：双方可发、图片快照独立于沙箱、限容、路径�
       env.wall.list().map((note) => note.from),
       ['him', 'her'],
     );
-    // 图片配额：累计超 20MB 拒新图（单张被沙箱 5MB 上限天然限住），
-    // 文字仍可写。4MB×5 张 = 20.9MB > 20MB，第 5 张触发。
-    const big = Buffer.concat([PNG, Buffer.alloc(4 * 1024 * 1024)]);
-    for (let i = 0; i < 4; i++) {
-      const path = `pictures/big${i}.png`;
-      await env.sandbox.writeBytes(path, big);
-      await env.wall.post('her', `大图${i}`, path, env.sandbox);
-      await env.sandbox.delete(path);
-    }
-    await env.sandbox.writeBytes('pictures/onemore.png', big);
-    await assert.rejects(
-      () => env.wall.post('her', '还想贴', 'pictures/onemore.png', env.sandbox),
-      /图库满了/,
-    );
-    assert.ok(env.wall.post('him', '文字不受限'));
     // 路径穿越与伪造名全拒。
     assert.equal(env.wall.imageFile('../journal.db'), undefined);
     assert.equal(env.wall.imageFile('not-png.txt'), undefined);
     // 全空留言拒。
     await assert.rejects(() => env.wall.post('him', ''));
+  } finally {
+    env.close();
+    rmSync(env.dir, { recursive: true, force: true });
+  }
+});
+
+test('图库满了最老的图过期：便签留着、标「已过期」，新图照发——不是一堵她翻不过去的墙', async () => {
+  // 配额 17MB：她最早那张小图 + 四张 4MB 刚好放得下；第五张大图进来时腾两格地方。
+  const env = wallFixture(17 * 1024 * 1024);
+  try {
+    await env.sandbox.writeBytes('pictures/first.png', PNG);
+    const first = await env.wall.post('her', '第一张', 'pictures/first.png', env.sandbox);
+    const big = Buffer.concat([PNG, Buffer.alloc(4 * 1024 * 1024)]);
+    const bigs: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const path = `pictures/big${i}.png`;
+      await env.sandbox.writeBytes(path, big);
+      bigs.push((await env.wall.post('her', `大图${i}`, path, env.sandbox)).id);
+    }
+    assert.ok(env.wall.note(first.id)?.image, '还没满：最早的那张还在');
+    await env.sandbox.writeBytes('pictures/onemore.png', big);
+    const newest = await env.wall.post('her', '还想贴', 'pictures/onemore.png', env.sandbox);
+    assert.ok(newest.image, '图库满了也发得出去');
+    const gone = env.wall.note(first.id)!;
+    assert.equal(gone.image, undefined, '最老的那张过期：不再端着一个不存在的文件');
+    assert.equal(gone.imageExpired, true);
+    assert.equal(gone.text, '第一张', '便签本身还在');
+    assert.equal(env.wall.imageFile(first.image!), undefined, '过期图的文件已清');
+    assert.equal(env.wall.note(bigs[0]!)?.imageExpired, true, '小图不够腾：次老的也过期');
+    assert.ok(env.wall.note(bigs[1]!)?.image, '放得下就停手：第三老的还在');
+    assert.deepEqual(
+      env.wall
+        .list()
+        .filter((note) => note.imageExpired)
+        .map((note) => note.id),
+      [bigs[0], first.id],
+      '列表里同样标出来',
+    );
+    assert.ok(env.wall.post('him', '文字不受限'));
   } finally {
     env.close();
     rmSync(env.dir, { recursive: true, force: true });
@@ -216,8 +240,8 @@ test('墙是场所不是信道：SQL 下推翻阅 + unseen 提示牌 + read_wall
     assert.equal(env.wall.imageBytes('../journal.db'), undefined);
 
     // unseen：她没看过 → 两张他的都在牌上；read_wall（列表 or 单张）推进 seen → 清零。
-    assert.equal(env.wall.unseenByHim().count, 2);
-    assert.equal(env.wall.unseenByHim().latest?.text, '第二张便签');
+    assert.equal(env.wall.unseenByHer().count, 2);
+    assert.equal(env.wall.unseenByHer().latest?.text, '第二张便签');
     const tools = lifeTools(env.journal, { sandbox: env.sandbox, wall: env.wall });
     const readWall = tools.find((tool) => tool.definition.name === 'read_wall');
     assert.ok(readWall, 'read_wall 工具必须注册');
@@ -229,7 +253,7 @@ test('墙是场所不是信道：SQL 下推翻阅 + unseen 提示牌 + read_wall
     })) as Array<{ id: string; hasImage: boolean }>;
     assert.equal(catalog.length, 3, '目录含双方便签');
     assert.equal(catalog.filter((n) => n.hasImage).length, 1);
-    assert.equal(env.wall.unseenByHim().count, 0, '翻过即看过');
+    assert.equal(env.wall.unseenByHer().count, 0, '翻过即看过');
 
     // 单张全量 + 图复制进沙箱：她凑近看那张带图的。
     await env.sandbox.writeBytes('pictures/p.png', PNG); // 上面 post 时快照已拷走，沙箱原件可再写

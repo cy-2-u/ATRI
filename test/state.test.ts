@@ -9,19 +9,31 @@ import {
   projectSelf,
   rehearseMemory,
   type MemoryStrength,
+  type SelfState,
 } from '../src/domain/state.js';
 
 const hour = 3_600_000;
 
-test('改变活动不吞时间积分，分段投影与直接投影一致', () => {
-  const start = { ...initialSelf(hour), social: 0.2, expression: 0.8 };
-  const activity = evolveSelf(start, hour * 2, { kind: 'activity', value: '整理笔记' });
-  const segmented = projectSelf(activity, hour * 3);
-  const direct = projectSelf(start, hour * 3);
-  assert.ok(Math.abs(segmented.social - direct.social) < 1e-12);
-  assert.ok(Math.abs(segmented.expression - direct.expression) < 1e-12);
-  assert.equal(segmented.activitySince, hour * 2);
-  assert.equal(segmented.activity, '整理笔记');
+test('她在做的事与惦记的事：变了才记时刻，重复报同一件不动；旧账里的死字段读出来就被拾掉', () => {
+  const now = 100 * hour;
+  const first = evolveSelf(initialSelf(now), now + hour, { kind: 'activity', value: '整理笔记' });
+  assert.equal(first.activity, '整理笔记');
+  assert.equal(first.activitySince, now + hour);
+  assert.deepEqual(
+    evolveSelf(first, now + 2 * hour, { kind: 'activity', value: '整理笔记' }),
+    first,
+    '同一件事原样不动',
+  );
+  const wished = evolveSelf(first, now + 2 * hour, { kind: 'pursuit', value: '把新家画完' });
+  assert.equal(wished.pursuitSince, now + 2 * hour);
+  assert.equal(wished.activity, '整理笔记', '换心愿不动手头的事');
+  // 旧库里的账带着早已摘掉的「社交电量」「表达欲」等字段：读出来即清，不再跟着走。
+  const stale = { ...first, social: 1, expression: 0.2, integratedAt: now } as SelfState;
+  const cleaned = projectSelf(stale);
+  assert.equal('social' in cleaned, false);
+  assert.equal('expression' in cleaned, false);
+  assert.equal('integratedAt' in cleaned, false);
+  assert.equal(cleaned.activity, '整理笔记');
 });
 
 test('单方面表达不重置想念，确实收到回复才重置', () => {
@@ -34,27 +46,22 @@ test('单方面表达不重置想念，确实收到回复才重置', () => {
   assert.equal(motives(answered, 11 * hour).longing, 0);
 });
 
-test('表达消耗表达欲，真实经历增加表达欲', () => {
-  const state = evolveSelf(initialSelf(hour), hour, { kind: 'experienced', salience: 1 });
-  assert.equal(state.expression, 0.2);
-  assert.ok(Math.abs(evolveSelf(state, hour, { kind: 'delivered' }).expression - 0.08) < 1e-12);
-});
-
 test('回想巩固残存记忆，不恢复已经遗失的细节', () => {
   const memory: MemoryStrength = {
     detail: 1,
     importance: 0.6,
     emotion: 0.2,
     consolidation: 0,
-    interference: 0,
     createdAt: hour,
     evaluatedAt: hour,
     lastRehearsedAt: 0,
   };
   const now = hour + 30 * 24 * hour;
   const faded = projectMemory(memory, now);
-  const rehearsed = rehearseMemory(memory, now);
   assert.ok(faded.detail < 0.1);
+  // 被后来的事盖着（翻日记时）淡得更快；记忆本身从不带搅扰。
+  assert.ok(projectMemory(memory, now, 0.1).detail < faded.detail);
+  const rehearsed = rehearseMemory(memory, now);
   assert.equal(rehearsed.detail, faded.detail);
   assert.ok(rehearsed.consolidation > faded.consolidation);
   const again = rehearseMemory(rehearsed, now + hour);

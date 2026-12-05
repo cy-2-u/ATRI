@@ -12,7 +12,6 @@ export interface Memory extends MemoryStrength {
   kind: 'stated' | 'interpretation' | 'identity';
   sources: string[];
   status: 'active' | 'superseded' | 'forgotten';
-  pinned: boolean;
 }
 
 export interface MemoryInput {
@@ -86,12 +85,10 @@ export class Recollection {
           kind: input.kind,
           sources,
           status: 'active',
-          pinned: false,
           detail: 1,
           importance: input.importance,
           emotion: input.emotion,
           consolidation: 0,
-          interference: 0,
           createdAt: now,
           evaluatedAt: now,
           lastRehearsedAt: 0,
@@ -119,7 +116,7 @@ export class Recollection {
       .filter((memory) => memory.status === 'active' && memory.kind !== 'identity')
       .map((memory) => {
         const projected = { ...memory, ...projectMemory(memory, now) };
-        const forgotten = projected.detail < 0.35 && projected.importance < 0.2 && !memory.pinned;
+        const forgotten = projected.detail < 0.35 && projected.importance < 0.2;
         const words = grams(memory.content);
         let overlap = 0;
         for (const word of terms) if (words.has(word)) overlap++;
@@ -131,15 +128,12 @@ export class Recollection {
         const score =
           relevance * 4 +
           semanticScore * 4 +
-          projected.importance * (0.35 + 0.65 * projected.detail) +
-          (memory.pinned ? 0.5 : 0);
+          projected.importance * (0.35 + 0.65 * projected.detail);
         const text = projected.detail >= 0.75 ? memory.content : memory.gist;
         return { memory: projected, text, score, forgotten, relevance, semanticScore };
       })
       .filter(
-        (hit) =>
-          !hit.forgotten &&
-          (!terms.size || hit.relevance > 0 || hit.semanticScore >= 0.35 || hit.memory.pinned),
+        (hit) => !hit.forgotten && (!terms.size || hit.relevance > 0 || hit.semanticScore >= 0.35),
       )
       .sort((a, b) => b.score - a.score || b.memory.createdAt - a.memory.createdAt)
       .slice(0, Math.max(0, Math.min(30, Math.floor(limit))))
@@ -180,19 +174,20 @@ export class Recollection {
         } catch {
           /* 旧格式纯文本 */
         }
-        // 与记忆同一套衰减数学：日记没有演练，consolidation 恒 0。
+        // 与记忆同一套衰减数学：日记没有演练（consolidation 恒 0），但总被
+        // 新的日子盖着（interference 0.1）。
         const projected = projectMemory(
           {
             detail: 0.9,
             importance: 0.45,
             emotion,
             consolidation: 0,
-            interference: 0.1,
             createdAt: row.created_at,
             evaluatedAt: row.created_at,
             lastRehearsedAt: 0,
           },
           now,
+          0.1,
         );
         const words = grams(content);
         let overlap = 0;

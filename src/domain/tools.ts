@@ -2,7 +2,7 @@ import type { Journal } from '../storage/journal.js';
 import { chatLine } from './people.js';
 import { Recollection, type PeerBelief } from './memory.js';
 import { REPLY_PER_DAY } from '../tieba.js';
-import { dayKeyOf } from './rhythm.js';
+import { dayKeyOf, hourOf } from './rhythm.js';
 import type { ToolHandler } from './mind.js';
 import { SandboxLimitError, type Sandbox } from '../sandbox.js';
 import { sniffMediaMime } from '../wechat/media.js';
@@ -475,7 +475,7 @@ export function lifeTools(
       {
         definition: {
           name: 'tieba_sign',
-          description: '在贴吧的吧里签到——吧民的日常仪式，接口天然一天一次，重复签会被拒。',
+          description: '在贴吧的吧里签到——吧民的日常仪式，一天只能签一次，重复签会被贴吧拒。',
           parameters: {
             type: 'object',
             properties: {
@@ -526,7 +526,7 @@ export function lifeTools(
     definition: {
       name: 'send_sms',
       description:
-        '给他发一条短信（手机通知，会响铃）：微信发不出去，或者你气得不想在微信里好好说的时候用——短，狠一点也行，一句话。会响铃，所以深夜别发，四小时内最多一条。',
+        '给他发一条短信（手机通知，会响铃）：微信发不出去，或者你气得不想在微信里好好说的时候用——短，狠一点也行，一句话。会响铃，所以深夜别发。短信是撒手锏：四小时内只发得出一条，连着发就不狠了。',
       parameters: {
         type: 'object',
         properties: { content: { type: 'string', description: '短信内容，一句话' } },
@@ -537,15 +537,9 @@ export function lifeTools(
     async execute(args, _options, turn) {
       const content = text(args.content, 'content');
       if (content.length > 100) throw new TypeError('短信太长了：一句话，几十个字以内');
-      if (!deps.notify?.configured()) throw new TypeError('短信通道未配置');
+      if (!deps.notify?.configured()) throw new TypeError('你发不出短信：这条路没通');
       const current = now();
-      const hour = Number(
-        new Intl.DateTimeFormat('en-GB', {
-          timeZone: herZone(),
-          hour: '2-digit',
-          hourCycle: 'h23',
-        }).format(current),
-      );
+      const hour = hourOf(current, herZone());
       if (hour >= 23 || hour < 8) throw new TypeError('这么晚发短信会把他吵醒：想说的留到早上');
       // 4h 限频：成功与失败都计数——失败的尝试同样不该变成对死信道的轰炸。
       const recent = journal.eventsBetween(
@@ -563,7 +557,7 @@ export function lifeTools(
         }
       });
       if (sent.length)
-        throw new TypeError('短信刚发过（4 小时内一条）：想说的去微信说，或者等一等');
+        throw new TypeError('刚发过一条短信了：撒手锏连着用就不狠了，剩下的去微信说，或者忍一忍');
       await deps.notify.push(content);
       return { ok: true, text: content };
     },
@@ -614,7 +608,7 @@ export function lifeTools(
         definition: {
           name: 'run_command',
           description:
-            '在你的工作目录里真实运行一条 shell 命令（隔离沙箱内，限时）。做东西、跑脚本、处理文件都靠它。',
+            '在你的电脑上真实运行一条 shell 命令（落在你的工作目录里，一条最多跑十分钟）。做东西、跑脚本、处理文件都靠它。',
           parameters: {
             type: 'object',
             properties: { command: { type: 'string' } },
@@ -623,8 +617,15 @@ export function lifeTools(
           },
         },
         async execute(args, options) {
-          const result = await sandbox.run(text(args.command, 'command'), options.signal);
-          return result;
+          const command = text(args.command, 'command');
+          // 回执带上她敲的命令：回看经历时她得知道自己跑的是哪一条；没跑成
+          // 也带着——是哪一条没成，比「没跑成」本身有用。
+          const result = await sandbox.run(command, options.signal).catch((error: unknown) => {
+            throw new Error(
+              `跑不了 \`${command.slice(0, 120)}\`：${error instanceof Error ? error.message : String(error)}`,
+            );
+          });
+          return { command: command.slice(0, 200), ...result };
         },
         mutates: true,
       },
@@ -799,7 +800,7 @@ export function lifeTools(
       definition: {
         name: 'publish',
         description:
-          '往你们的朋友圈发一条：text 是配文（500 字内）；配图二选一——sticker 给表情包 slug、path 给沙箱里的图片路径；都不给就是纯文字。',
+          '往你们的朋友圈发一条：text 是配文（500 字内）；配图二选一——sticker 给表情包 slug、path 给你工作目录里的图片路径；都不给就是纯文字。',
         parameters: {
           type: 'object',
           properties: {
@@ -816,7 +817,7 @@ export function lifeTools(
             ? stickers.resolve(args.sticker)
             : undefined;
         if (typeof args.sticker === 'string' && args.sticker && !stickerSlug)
-          throw new TypeError('目录里没有这个表情，用 catalogPrompt 里的 slug 原样照抄');
+          throw new TypeError('目录里没有这个表情：slug 照表情目录里写的原样抄');
         const bytes = stickerSlug ? stickers!.bytes(stickerSlug) : undefined;
         const note = await wall.post(
           'her',
@@ -837,7 +838,7 @@ export function lifeTools(
       definition: {
         name: 'read_wall',
         description:
-          '翻朋友圈：不带参数返回最近的目录（谁赞过、有几条评论）；给 id 看单张全文和评论（图会复制进沙箱）；from/limit 翻某个人发的更多。翻过之后新东西就都算你看过了。',
+          '翻朋友圈：不带参数返回最近的目录（谁赞过、有几条评论）；给 id 看单张全文和评论（图会存进你的工作目录，你也能看到画面）；from/limit 翻某个人发的更多。翻过之后新东西就都算你看过了。',
         parameters: {
           type: 'object',
           properties: {
@@ -854,7 +855,12 @@ export function lifeTools(
           if (!note) throw new TypeError('朋友圈里没有这一条');
           let image: string | undefined;
           let extra: Record<string, unknown> = {};
-          if (note.image) {
+          if (note.imageExpired)
+            extra = {
+              imageExpired: true,
+              imageNote: '这张图过期了（朋友圈图库满了会清掉最老的图），原图还在你的工作目录里',
+            };
+          else if (note.image) {
             const bytes = wall.imageBytes(note.image);
             if (bytes) {
               const written = await sandbox.writeBytes(`wall-${note.image}`, Buffer.from(bytes));

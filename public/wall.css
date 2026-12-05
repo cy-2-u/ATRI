@@ -131,6 +131,17 @@ h1 {
   margin-top: 2px;
 }
 
+/* 过期的图：图库满了会清掉最老的那张，便签还在——留一张虚线的空拍立得。 */
+#notes .expired {
+  display: block;
+  padding: 28px 0;
+  margin: 8px 0 4px;
+  border: 1.5px dashed var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+  transform: rotate(calc(var(--tilt, 0deg) * -1.6));
+}
+
 #notes time {
   display: block;
   font-size: 11px;

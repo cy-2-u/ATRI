@@ -27,7 +27,6 @@ export interface Message {
   images?: string[];
   calls?: Call[];
   callId?: string;
-  name?: string;
 }
 
 export interface Tool {

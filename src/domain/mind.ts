@@ -6,7 +6,13 @@ import {
   type Tool,
 } from '../model/types.js';
 import { createHash } from 'node:crypto';
-import { Journal, type Bubble, type Recurrence, type Turn } from '../storage/journal.js';
+import {
+  capReceipt,
+  Journal,
+  type Bubble,
+  type Recurrence,
+  type Turn,
+} from '../storage/journal.js';
 import { fitContext } from './context.js';
 import { isFeelingKind, type FeelingKind } from './heart.js';
 
@@ -426,22 +432,11 @@ export class Mind {
             ? undefined
             : this.journal.receipt(turn, call.name, result, succeeded);
           abortCheck(request);
-          // 回执限长：run_command 的 stdout 可达 256KB，原样回注会把
-          // 上下文瞬间撑爆（视觉渠道直接预算超限）。超限时降级为截断
-          // 文本——JSON 结构保持合法，模型仍读得懂。
-          let payload = JSON.stringify({ receipt, succeeded, result });
-          if (payload.length > 16_384)
-            payload = JSON.stringify({
-              receipt,
-              succeeded,
-              truncated: true,
-              result: `${JSON.stringify(result).slice(0, 14_000)}…（工具输出过长，已截断）`,
-            });
           messages.push({
             role: 'tool',
             callId: call.id,
-            name: call.name,
-            content: payload,
+            // 回执限长（capReceipt）：与落账的那份是同一条线。
+            content: JSON.stringify({ receipt, succeeded, result: capReceipt(result) }),
           });
         }
         if (seen.length)

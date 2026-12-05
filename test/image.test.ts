@@ -66,14 +66,14 @@ test('画笔：HTTP 失败、空响应、非图片、超限各自如实报错；
     () => ({ baseUrl: 'https://img.example.com', apiKey: 'secret', model: 'm' }),
     async () => okBody({ data: [] }),
   );
-  await assert.rejects(() => empty.paint('test'), /没有返回图片/);
+  await assert.rejects(() => empty.paint('test'), /没出图/);
 
   const notImage = new ImagePainter(
     () => ({ baseUrl: 'https://img.example.com', apiKey: 'secret', model: 'm' }),
     async () =>
       okBody({ data: [{ b64_json: Buffer.from('hello plain text').toString('base64') }] }),
   );
-  await assert.rejects(() => notImage.paint('test'), /不是图片/);
+  await assert.rejects(() => notImage.paint('test'), /不是图/);
 
   const huge = Buffer.concat([PNG, Buffer.alloc(6 * 1024 * 1024)]);
   const oversized = new ImagePainter(
@@ -83,7 +83,7 @@ test('画笔：HTTP 失败、空响应、非图片、超限各自如实报错；
   await assert.rejects(() => oversized.paint('test'), /超过 5 MB/);
 
   const unconfigured = new ImagePainter(() => ({}));
-  await assert.rejects(() => unconfigured.paint('test'), /画笔尚未配置/);
+  await assert.rejects(() => unconfigured.paint('test'), /画笔现在用不了/);
 });
 
 test('画笔 NAI 引擎：parameters 收口 28 步、独立凭据、danbooru 描述随引擎切', async () => {
@@ -143,7 +143,7 @@ test('画笔 NAI 引擎：parameters 收口 28 步、独立凭据、danbooru 描
     apiKey: 'gpt-key',
     model: 'gpt-image',
   }));
-  await assert.rejects(() => missing.paint('test'), /NAI 画图渠道未配置/);
+  await assert.rejects(() => missing.paint('test'), /画笔现在用不了/);
 });
 
 test('画图渠道配置：保存往返、密钥脱敏、清除与缺项拒绝', () => {

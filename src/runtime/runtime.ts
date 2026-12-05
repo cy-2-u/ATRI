@@ -265,6 +265,10 @@ export class Runtime {
                   /* 读不到的图片只留文字标记 */
                 }
               }
+            else if (parsed.media?.some((item) => item.mime?.startsWith('image/')))
+              // 这张图此刻不注入（更早的、或她没眼睛）：留一句标记——否则带图
+              // 的消息在历史里只剩半句话，她会把「看这个」当成一条文字消息。
+              content = /\[图片\]$/.test(content) ? content : `${content} [图片]`.trim();
           }
         } catch {
           /* 纯文本事件 */
@@ -288,8 +292,8 @@ export class Runtime {
   private async work(peer: string, signal: AbortSignal): Promise<void> {
     // "输入中"的生命周期 = 从她开始打字到气泡说出口：对话轮一开始想就
     // 显示（想的时候就是在打字）；独处的拍等真有气泡要发了才亮——她多数
-    // 发了才亮——她多数时候只是想过日子，亮了又没话是一眼能看穿的
-    // 机器味。气泡到达前清除；多气泡之间重新显示并按长度停顿。
+    // 时候只是想过日子，亮了又没话是一眼能看穿的机器味。气泡到达前清除；
+    // 多气泡之间重新显示并按长度停顿。
     // 打字请求带 8 秒硬顶：fetch 偶发挂起时不守 timeout，一条卡住的指示
     // 请求曾把整条思考链冻在 active 里，她对谁都再也不回。
     let typingOn = false;

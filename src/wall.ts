@@ -1,4 +1,12 @@
-import { mkdirSync, writeFileSync, statSync, readdirSync, readFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  writeFileSync,
+  statSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { shortId } from './ids.js';
 import { join } from 'node:path';
@@ -7,8 +15,8 @@ import type { Sandbox } from './sandbox.js';
 import { sniffMediaMime } from './wechat/media.js';
 
 /** 朋友圈（她口里的「墙」）：只有他们俩，登录才看得到。她 publish、他直接
- *  发；两个人都能点赞、评论。图片从沙箱快照进 wall 目录（沙箱文件删了
- *  墙上的不丢）；总量限容防灌水。 */
+ *  发；两个人都能点赞、评论。图片从工作目录快照进 wall 目录（她删了原图
+ *  墙上的不丢）；图库有上限，满了最老的图过期——像平台清旧图。 */
 export type WallWho = 'her' | 'him';
 export interface WallComment {
   id: string;
@@ -21,6 +29,8 @@ export interface WallNote {
   from: WallWho;
   text: string;
   image?: string;
+  /** 这张便签带过图，图库满了它作为最老的一张过期了（文件已清，便签留着）。 */
+  imageExpired?: boolean;
   at: number;
   likes: WallWho[];
   comments: WallComment[];
@@ -45,6 +55,8 @@ interface NoteRow extends Omit<WallNote, 'likes' | 'comments' | 'image'> {
 }
 
 const COMMENT_MAX = 300;
+/** 图库上限：约一百来张画。满了自己会腾地方（最老的过期），不是闸。 */
+const IMAGE_QUOTA = 20 * 1024 * 1024;
 
 export class Wall {
   private readonly imageDir: string;
@@ -61,7 +73,6 @@ export class Wall {
   private readonly hisReactions: StatementSync;
   private readonly getSeen: StatementSync;
   private readonly setSeen: StatementSync;
-  private static readonly IMAGE_QUOTA = 20 * 1024 * 1024;
   private static readonly SEEN_KEY = 'wall:seen';
   private static readonly HIS_SEEN_KEY = 'wall:his-seen';
 
@@ -69,6 +80,7 @@ export class Wall {
     sql: DatabaseSync,
     dataDir: string,
     private readonly now: () => number = Date.now,
+    private readonly imageQuota: number = IMAGE_QUOTA,
   ) {
     this.imageDir = join(dataDir, 'wall');
     mkdirSync(this.imageDir, { recursive: true });
@@ -123,7 +135,24 @@ export class Wall {
     );
   }
 
-  /** 墙图库的当前字节数：直接量目录（配额是磁盘事实，不是行元数据）。 */
+  /** 图库放不下新图时让最老的图过期：文件清掉、便签留着（翻到时标「图片已
+   *  过期」，原图她的工作目录里还有）。此前是满了就拒绝新图，还叫她「先清理
+   *  旧画」——可她没有任何办法清墙上的图，画到一百来张就永远发不出带图的
+   *  朋友圈了。文件名以时间的 36 进制开头，按名字排即从旧到新。 */
+  private makeRoom(incoming: number): void {
+    const files = readdirSync(this.imageDir).sort();
+    let used = this.imageDirBytes();
+    while (used + incoming > this.imageQuota && files.length) {
+      const file = join(this.imageDir, files.shift()!);
+      try {
+        used -= statSync(file).size;
+      } catch {
+        /* 刚被并发的另一次发布清掉 */
+      }
+      rmSync(file, { force: true });
+    }
+  }
+
   private imageDirBytes(): number {
     let total = 0;
     for (const name of readdirSync(this.imageDir)) {
@@ -136,21 +165,26 @@ export class Wall {
     return total;
   }
 
-  /** 把反应按便签归到各张名下：赞是名单，评论按时间排。 */
+  /** 把反应按便签归到各张名下：赞是名单，评论按时间排。文件已经不在的图
+   *  （过期清掉的）如实标出来，不端着一个破图。 */
   private decorate(rows: NoteRow[], reactions: ReactionRow[]): WallNote[] {
-    return rows.map((row) => ({
-      id: row.id,
-      from: row.from,
-      text: row.text || '',
-      at: row.at,
-      ...(row.image ? { image: row.image } : {}),
-      likes: reactions
-        .filter((item) => item.noteId === row.id && item.kind === 'like')
-        .map((item) => item.from),
-      comments: reactions
-        .filter((item) => item.noteId === row.id && item.kind === 'comment')
-        .map((item) => ({ id: item.id, from: item.from, text: item.text ?? '', at: item.at })),
-    }));
+    return rows.map((row) => {
+      const expired = Boolean(row.image) && !existsSync(join(this.imageDir, row.image!));
+      return {
+        id: row.id,
+        from: row.from,
+        text: row.text || '',
+        at: row.at,
+        ...(row.image && !expired ? { image: row.image } : {}),
+        ...(expired ? { imageExpired: true } : {}),
+        likes: reactions
+          .filter((item) => item.noteId === row.id && item.kind === 'like')
+          .map((item) => item.from),
+        comments: reactions
+          .filter((item) => item.noteId === row.id && item.kind === 'comment')
+          .map((item) => ({ id: item.id, from: item.from, text: item.text ?? '', at: item.at })),
+      };
+    });
   }
 
   private reactions(): ReactionRow[] {
@@ -183,7 +217,7 @@ export class Wall {
   }
 
   /** 他贴的、她还没"凑近看过"的数量与最近一条预览（材料提示牌的数据面）。 */
-  unseenByHim(): { count: number; latest?: { text: string; at: number } } {
+  unseenByHer(): { count: number; latest?: { text: string; at: number } } {
     const n = (this.unseen.get(this.seenValue(Wall.SEEN_KEY)) as { n: number }).n;
     const latest = this.latestHim.get() as { at: number; text: string } | undefined;
     return {
@@ -264,7 +298,7 @@ export class Wall {
   }
 
   /** 发一条：图片必须是沙箱里的真实文件或表情包字节，快照进 wall 目录
-   *  （随机名防碰撞）。墙总图片量超配额时拒新图（文字永远可写）。 */
+   *  （随机名防碰撞）。图库放不下就让最老的图过期（文字永远可写）。 */
   async post(
     from: WallWho,
     text: string,
@@ -276,7 +310,7 @@ export class Wall {
     if (!trimmed && !sandboxPath && !stickerBytes) throw new TypeError('留言不能全空');
     let image: string | undefined;
     if (sandboxPath) {
-      if (!sandbox) throw new TypeError('没有沙箱文件可发布');
+      if (!sandbox) throw new TypeError('这个文件发不到朋友圈');
       const file = await sandbox.readFile(sandboxPath, 5 * 1024 * 1024);
       stickerBytes = file.bytes;
     }
@@ -291,9 +325,8 @@ export class Wall {
         'image/webp': 'webp',
       }[mime ?? ''];
       if (!ext) throw new TypeError('只收 PNG、JPEG、GIF、WebP 图片');
-      const used = this.imageDirBytes();
-      if (used + stickerBytes.length > Wall.IMAGE_QUOTA)
-        throw new Error('墙的图库满了，先清理旧画再发新的');
+      if (stickerBytes.length > this.imageQuota) throw new Error('这张图太大了，朋友圈放不下');
+      this.makeRoom(stickerBytes.length);
       image = `${Date.now().toString(36)}-${randomBytes(4).toString('hex')}.${ext}`;
       writeFileSync(join(this.imageDir, image), stickerBytes);
     }

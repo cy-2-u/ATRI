@@ -2,6 +2,7 @@ import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { shortId } from '../ids.js';
 import type { Memory, PeerModel } from '../domain/memory.js';
 import { evolveSelf, initialSelf, projectSelf, type SelfState } from '../domain/state.js';
+import { localTime } from '../domain/rhythm.js';
 import { liveFeelings, type Feeling } from '../domain/heart.js';
 
 export interface Bubble {
@@ -88,28 +89,45 @@ export function nextOccurrence(timestamp: number, unit: Recurrence, after: numbe
  *  逐字记得越久，她越像在背聊天记录，每一拍也越贵。 */
 export const HISTORY_LIMIT = 80;
 
+/** 工具回执进上下文（mind.ts）与落账（receipt）共用的上限，按序列化后的
+ *  字符数计。run_command 的 stdout 可达 256KB，原样回注会把上下文瞬间
+ *  撑爆；完整的那份也没有任何读者（材料只取摘要），却会跟着每一次构建
+ *  被整行读出来解析一遍，还原样进备份。 */
+export const RECEIPT_MAX = 14_000;
+/** 长字段留头一小段、尾一大段：报错、测试汇总、命令提示都在输出的最后
+ *  ——终端里她看到的也是最后一屏。 */
+const FIELD_HEAD = 800;
+const FIELD_TAIL = 5_600;
+
+export function capReceipt(result: unknown): unknown {
+  const body = JSON.stringify(result) ?? '';
+  if (body.length <= RECEIPT_MAX) return result;
+  // 先逐字段削（一路削到楼层、搜索结果这种嵌套里的正文）：命令、路径、
+  // 退出码这些短的原样留着，她才知道自己刚跑了什么、成没成；只削长的
+  // （stdout、网页正文）。削完还超才整条硬切。
+  const clipped = clipReceipt(result);
+  return JSON.stringify(clipped).length <= RECEIPT_MAX
+    ? clipped
+    : `${body.slice(0, RECEIPT_MAX)}…（输出过长，已截断）`;
+}
+
+function clipReceipt(value: unknown): unknown {
+  if (typeof value === 'string')
+    return value.length > FIELD_HEAD + FIELD_TAIL
+      ? `${value.slice(0, FIELD_HEAD)}…（中间太长，省略了）…${value.slice(-FIELD_TAIL)}`
+      : value;
+  if (Array.isArray(value)) return value.map(clipReceipt);
+  if (value && typeof value === 'object')
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, clipReceipt(item)]));
+  return value;
+}
+
 /** 某时刻在某时区的 UTC 偏移（分钟，东正西负）：用量按天分组用。 */
 function zoneOffsetMinutes(at: number, timeZone: string): number {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    hourCycle: 'h23',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  }).formatToParts(new Date(at));
-  const get = (type: string): number => Number(parts.find((p) => p.type === type)?.value);
-  const asUTC = Date.UTC(
-    get('year'),
-    get('month') - 1,
-    get('day'),
-    get('hour'),
-    get('minute'),
-    get('second'),
+  const p = localTime(at, timeZone);
+  return Math.round(
+    (Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - at) / 60000,
   );
-  return Math.round((asUTC - at) / 60000);
 }
 
 export interface Turn {
@@ -527,6 +545,7 @@ export class Journal {
     });
   }
 
+  /** 一条工具回执落进「她经历过」的账。超长的只留开头（capReceipt）。 */
   receipt(turn: Turn, tool: string, result: unknown, succeeded: boolean): string {
     return this.transaction(() => {
       const id = shortId();
@@ -537,14 +556,9 @@ export class Journal {
         turn.peer,
         turn.id,
         succeeded ? 'experienced' : 'attempted',
-        JSON.stringify({ tool, result }),
+        JSON.stringify({ tool, result: capReceipt(result) }),
         this.now(),
       );
-      if (succeeded)
-        this.setSetting(
-          'self',
-          evolveSelf(this.self(), this.now(), { kind: 'experienced', salience: 0.5 }),
-        );
       return id;
     });
   }
@@ -600,7 +614,7 @@ export class Journal {
   }
 
   self(): SelfState {
-    return projectSelf(this.setting<SelfState>('self', initialSelf(this.now())), this.now());
+    return projectSelf(this.setting<SelfState>('self', initialSelf(this.now())));
   }
 
   /** 还在她心里的情绪：过期的当场散掉（读时收敛，不需要定时器）。 */
@@ -796,16 +810,6 @@ export class Journal {
     return rows.reverse();
   }
 
-  evidence(peer: string, ids: string[]): { id: string; kind: string }[] {
-    return [...new Set(ids)].flatMap((id) => {
-      const row = this.statement('SELECT id,kind FROM kernel_events WHERE peer=? AND id=?').get(
-        peer,
-        id,
-      );
-      return row ? [{ id: String(row.id), kind: String(row.kind) }] : [];
-    });
-  }
-
   /** 时间窗内的事件（往年今天、当晚唤醒度统计都用它）。半开区间 [from, to)。 */
   eventsBetween(peer: string, kinds: string[], from: number, to: number, limit = 100): EventRow[] {
     if (!kinds.length || from >= to) return [];
@@ -842,17 +846,16 @@ export class Journal {
     return row?.at === undefined || row.at === null ? undefined : Number(row.at);
   }
 
-  /** 收到事件里引用的媒体路径集（孤儿媒体清扫用）：SQL 先筛出含 media
-   *  字段的行，不再为几条图片引用 JSON.parse 整部聊天史。outbox 在途件
-   *  （pending/sending/unknown）一并计入——清扫跑在气泡投递中时，还没
-   *  落成 said 事件的图不能被当孤儿删掉，否则 send 报「文件不存在」。 */
-  referencedMedia(peer: string): Set<string> {
+  /** 她还看得见的对话所引用的媒体路径集（孤儿媒体清扫用）：只认逐字历史
+   *  窗口（HISTORY_LIMIT）内的事件——窗口外的图她再也读不到，留着只是占盘
+   *  （此前认的是全部历史：事件只增不减，收到的图就永远不删）。outbox 在途
+   *  件（pending/sending/unknown）一并计入：清扫跑在气泡投递中时，还没落成
+   *  said 事件的图不能被当孤儿删掉，否则 send 报「文件不存在」。 */
+  referencedMedia(peer: string, limit = HISTORY_LIMIT): Set<string> {
     const out = new Set<string>();
-    for (const row of this.statement(
-      "SELECT content FROM kernel_events WHERE peer=? AND kind IN ('received','said') AND content LIKE '%\"media\":%' OR peer=? AND kind='said' AND content LIKE '%\"path\":%'",
-    ).all(peer, peer) as unknown as { content: string }[])
+    const take = (content: string): void => {
       try {
-        const parsed = JSON.parse(row.content) as {
+        const parsed = JSON.parse(content) as {
           media?: { path?: unknown }[];
           type?: unknown;
           path?: unknown;
@@ -862,17 +865,14 @@ export class Journal {
         // 出站图气泡（said 落账的 part）：路径就是它自己的 path 字段。
         if (parsed?.type === 'image' && typeof parsed.path === 'string') out.add(parsed.path);
       } catch {
-        /* 文本里恰好包含 "media": 或 "path": 字样，不是 JSON */
+        /* 文本里恰好带这些字样，不是 JSON */
       }
+    };
+    for (const row of this.conversation(peer, limit)) take(row.content);
     for (const row of this.statement(
       "SELECT part FROM kernel_outbox WHERE peer=? AND status IN ('pending','sending','unknown') AND part LIKE '%\"path\":%'",
     ).all(peer) as unknown as { part: string }[])
-      try {
-        const part = JSON.parse(row.part);
-        if (part?.type === 'image' && typeof part.path === 'string') out.add(part.path);
-      } catch {
-        /* 不可能：outbox part 一律是本进程写入的 JSON */
-      }
+      take(row.part);
     return out;
   }
 

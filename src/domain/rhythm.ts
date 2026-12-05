@@ -11,12 +11,27 @@ export interface LocalTime {
   minute: number;
   second: number;
 }
-const zoneFormatters = new Map<string, Intl.DateTimeFormat>();
+/** Intl.DateTimeFormat 的构造是这颗进程里最贵的时钟操作，而材料构建
+ *  每拍要给上百个时刻换算日历——格式化器按（语言、时区、选项）造一次
+ *  常驻。线上只有一个时区，缓存里始终只有几项。 */
+const formatters = new Map<string, Intl.DateTimeFormat>();
+export const zoneFormat = (
+  locale: string,
+  timeZone: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat => {
+  const key = `${locale}|${timeZone}|${JSON.stringify(options)}`;
+  let formatter = formatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, { timeZone, ...options });
+    formatters.set(key, formatter);
+  }
+  return formatter;
+};
+
 export function localTime(at: number, timeZone: string): LocalTime {
-  let f = zoneFormatters.get(timeZone);
-  if (!f) {
-    f = new Intl.DateTimeFormat('en-CA', {
-      timeZone,
+  const parts = Object.fromEntries(
+    zoneFormat('en-CA', timeZone, {
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -24,11 +39,7 @@ export function localTime(at: number, timeZone: string): LocalTime {
       minute: '2-digit',
       second: '2-digit',
       hourCycle: 'h23',
-    });
-    zoneFormatters.set(timeZone, f);
-  }
-  const parts = Object.fromEntries(
-    f
+    })
       .formatToParts(at)
       .filter((p) => p.type !== 'literal')
       .map((p) => [p.type, Number(p.value)]),
@@ -100,22 +111,21 @@ export function instant(value: unknown, tz?: string): number {
   return at;
 }
 
-const minuteFormatters = new Map<string, Intl.DateTimeFormat>();
 /** 本地时钟的当天分钟数（0–1439）：抖动后的睡眠窗不再是整点，判定要用分。 */
 export function minutesOfDay(at: number, timeZone: string): number {
-  let formatter = minuteFormatters.get(timeZone);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat('en-GB', {
-      timeZone,
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    });
-    minuteFormatters.set(timeZone, formatter);
-  }
-  const [h, m] = formatter.format(new Date(at)).split(':');
+  const [h, m] = zoneFormat('en-GB', timeZone, {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  })
+    .format(at)
+    .split(':');
   return Number(h) * 60 + Number(m);
 }
+
+/** 本地小时数（0–23）：短信的深夜闸、朋友的作息、材料的时段都问它。 */
+export const hourOf = (at: number, timeZone: string): number =>
+  Math.floor(minutesOfDay(at, timeZone) / 60);
 
 /** 某时刻所在本地日的零点时刻。从 at 反推（at 减去它的本地分钟数），
  *  任何偏移（含负偏移/DST）的时区都对；此前"UTC 零点猜再回退偏移"的
@@ -159,12 +169,11 @@ export function inSleepMinutes(minute: number, startMin: number, endMin: number)
 }
 
 export function dayKeyOf(at: number, timeZone: string): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone,
+  return zoneFormat('en-CA', timeZone, {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).format(new Date(at));
+  }).format(at);
 }
 
 const sleepWindowCache = new Map<string, { startMin: number; endMin: number }>();

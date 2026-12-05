@@ -100,10 +100,9 @@ test('extractMediaRefs 提取附件并容忍类型号撒谎', () => {
 });
 
 test('isAllowedMediaUrl SSRF 防线：白名单内外与攻击面', () => {
-  const opts = { cdnBaseUrl: 'https://cdn.weixin.example.com', extraHosts: ['media.self.example'] };
+  const opts = { cdnBaseUrl: 'https://cdn.weixin.example.com' };
   assert.equal(isAllowedMediaUrl('https://cdn.weixin.example.com/a.jpg', opts), true);
   assert.equal(isAllowedMediaUrl('https://a.weixin.qq.com/b.jpg', opts), true);
-  assert.equal(isAllowedMediaUrl('https://media.self.example/c.jpg', opts), true);
   // 攻击面：内网字面量、带凭据、非 http 协议、解析不了的串。
   assert.equal(isAllowedMediaUrl('http://127.0.0.1:3000/healthz', opts), false);
   assert.equal(isAllowedMediaUrl('http://10.0.0.5/x', opts), false);
@@ -125,8 +124,6 @@ test('extractText 拼接文字与语音转写，空消息返回 null', () => {
     ],
   };
   assert.equal(extractText(msg), '第一句\n语音内容');
-  // 不收语音转写时只剩文字。
-  assert.equal(extractText(msg, { includeVoiceTranscript: false }), '第一句');
   // 全空。
   assert.equal(extractText({ item_list: [{ type: ITEM_TYPE.text }] }), null);
 });

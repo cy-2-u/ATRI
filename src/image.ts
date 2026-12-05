@@ -44,11 +44,7 @@ export class ImagePainter {
     const apiKey = nai ? c.nai?.apiKey : c.apiKey;
     const model = nai ? c.nai?.model : c.model;
     if (!model || !apiKey || !baseUrl)
-      throw new Error(
-        nai
-          ? 'NAI 画图渠道未配置，请在管理页填写 NAI 模型与密钥'
-          : '画笔尚未配置，请在管理页填写画图模型与密钥',
-      );
+      throw new Error(nai ? '你的画笔现在用不了' : '你的画笔现在用不了');
     const trimmed = prompt.trim();
     if (!trimmed || trimmed.length > 4000)
       throw new TypeError('画图描述必须是一段不超过 4000 字的文本');
@@ -87,16 +83,16 @@ export class ImagePainter {
     try {
       data = JSON.parse(await response.text()) as typeof data;
     } catch {
-      throw new Error('画图服务返回了无效 JSON');
+      throw new Error('画笔的回应看不懂');
     }
     const item = data.data?.[0];
-    if (!item) throw new Error('画图服务没有返回图片');
+    if (!item) throw new Error('画笔画了半天没出图');
     let bytes: Buffer | undefined;
     if (item.b64_json) bytes = Buffer.from(item.b64_json, 'base64');
     else if (item.url) bytes = await this.download(item.url, signal);
-    if (!bytes?.length) throw new Error('画图返回了空图片');
+    if (!bytes?.length) throw new Error('画笔画出来一张空图');
     const mime = sniffMediaMime(bytes);
-    if (!mime?.startsWith('image/')) throw new Error('画图返回的不是图片文件');
+    if (!mime?.startsWith('image/')) throw new Error('画笔画出来的东西不是图');
     if (bytes.length > IMAGE_MAX_BYTES)
       throw new Error(
         `图片超过 ${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)} MB 上限（实际 ${Math.round(bytes.length / 1024 / 1024)} MB），发不出去`,
@@ -111,7 +107,7 @@ export class ImagePainter {
     try {
       parsed = new URL(url);
     } catch {
-      throw new Error('画图服务返回了无效图片地址');
+      throw new Error('画笔给的图片地址不对');
     }
     if (
       !['http:', 'https:'].includes(parsed.protocol) ||

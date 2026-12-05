@@ -322,9 +322,9 @@ test('她刷到的热帖：每个吧取最上面三条，单个吧读不到就�
       return Buffer.from('');
     },
   });
-  await assert.rejects(off.headlines(['画画']), /贴吧没开/);
-  await assert.rejects(off.fetchThread('1'), /贴吧没开/);
-  await assert.rejects(off.sign('画画'), /贴吧没开/);
-  await assert.rejects(off.reply('画画', '1', '来了'), /贴吧没开/);
+  await assert.rejects(off.headlines(['画画']), /打不开/);
+  await assert.rejects(off.fetchThread('1'), /打不开/);
+  await assert.rejects(off.sign('画画'), /打不开/);
+  await assert.rejects(off.reply('画画', '1', '来了'), /打不开/);
   assert.equal(calls.includes('off'), false);
 });

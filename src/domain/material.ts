@@ -16,6 +16,7 @@ import {
 import {
   dayKeyOf,
   eveningArousalMinutes,
+  hourOf,
   inSleepMinutes,
   localMidnightOf,
   minutesOfDay,
@@ -23,6 +24,7 @@ import {
   sleepDayKeyOf,
   sleepWindow,
   wokeAtToday,
+  zoneFormat,
 } from './rhythm.js';
 import type { EmbeddingClient } from './embeddings.js';
 import type { Stickers } from '../stickers.js';
@@ -60,11 +62,7 @@ const vagueDays = (days: number): string => {
   return '一年多了';
 };
 const daypart = (at: number, timeZone: string): string => {
-  const hour = Number(
-    new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hourCycle: 'h23' }).format(
-      new Date(at),
-    ),
-  );
+  const hour = hourOf(at, timeZone);
   if (hour < 5) return '凌晨';
   if (hour < 11) return '早上';
   if (hour < 13) return '中午';
@@ -72,31 +70,22 @@ const daypart = (at: number, timeZone: string): string => {
   return '晚上';
 };
 const clock = (at: number, timeZone: string): string =>
-  new Intl.DateTimeFormat('zh-CN', {
-    timeZone,
+  zoneFormat('zh-CN', timeZone, {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
     hourCycle: 'h23',
-  }).format(new Date(at));
+  }).format(at);
 /** 当天分钟数 → 墙钟 "HH:MM"（睡眠窗两端都是分钟数，直接渲染）。 */
 const hm = (minute: number): string =>
   `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
 const fullMoment = (at: number, timeZone: string): string =>
-  new Intl.DateTimeFormat('zh-CN', { timeZone, dateStyle: 'full', timeStyle: 'short' }).format(
-    new Date(at),
-  );
+  zoneFormat('zh-CN', timeZone, { dateStyle: 'full', timeStyle: 'short' }).format(at);
 const weekdayOf = (at: number, timeZone: string): string =>
-  new Intl.DateTimeFormat('zh-CN', { timeZone, weekday: 'long' }).format(new Date(at));
-const hourOf = (at: number, timeZone: string): number =>
-  Number(
-    new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hourCycle: 'h23' }).format(
-      new Date(at),
-    ),
-  );
+  zoneFormat('zh-CN', timeZone, { weekday: 'long' }).format(at);
 const monthOf = (at: number, timeZone: string): number =>
-  Number(new Intl.DateTimeFormat('en-GB', { timeZone, month: '2-digit' }).format(new Date(at)));
+  Number(zoneFormat('en-GB', timeZone, { month: '2-digit' }).format(at));
 /** 季节是她身体的日历：不用任何库，月份段直接给。 */
 const SEASONS = [
   '隆冬',
@@ -309,66 +298,83 @@ const LOOKUPS = new Set([
   'tieba_read',
 ]);
 
-/** 一条经历说成人话（给后续拍的她看：自己刚做过什么）。查询类返回空。 */
-function renderExperience(event: EventRow, timeZone: string): string | undefined {
-  let tool = '',
-    brief = '';
-  try {
-    const parsed = JSON.parse(event.content) as { tool?: string; result?: unknown };
-    tool = parsed.tool ?? '';
-    if (LOOKUPS.has(tool)) return undefined;
-    const result = parsed.result;
-    if (tool === 'run_command' && result && typeof result === 'object') {
-      const r = result as { ok?: boolean; command?: string; stdout?: string; timedOut?: boolean };
-      const out = (r.stdout ?? '').trim().slice(-160);
-      brief = `${r.command ?? ''}${r.ok ? '' : `（失败${r.timedOut ? '，超时' : ''}）`}${out ? ` → ${out}` : ''}`;
-    } else if (tool === 'web_search') {
-      const r = result as { results?: { title: string }[] };
-      brief = `搜索到：${
-        (r.results ?? [])
+const cut = (value: unknown, max: number): string =>
+  typeof value === 'string' ? value.slice(0, max) : '';
+
+/** 每件事的两种说法：做成了说做成了什么，没做成说想做什么。 */
+const DEEDS: Record<string, [(r: Record<string, unknown>) => string, string]> = {
+  run_command: [
+    (r) =>
+      `在电脑上跑了 \`${cut(r.command, 80)}\`${r.timedOut ? '（超时了）' : ''}${
+        typeof r.stdout === 'string' && r.stdout.trim() ? ` → ${r.stdout.trim().slice(-120)}` : ''
+      }`,
+    '想跑条命令',
+  ],
+  web_search: [
+    (r) =>
+      `搜了一下：${
+        (Array.isArray(r.results) ? r.results : [])
           .slice(0, 3)
-          .map((item) => item.title)
+          .map((item) => cut((item as { title?: unknown })?.title, 40))
           .filter(Boolean)
-          .join('、') || '（无结果）'
-      }`;
-    } else if (tool === 'open_page') {
-      const r = result as { url?: string; content?: string };
-      brief = `读了 ${r.url ?? ''}：${(r.content ?? '').slice(0, 160)}…`;
-    } else if (tool === 'write_file' || tool === 'delete_file') {
-      const r = result as { path?: string };
-      brief = `${tool === 'write_file' ? '写了' : '删了'} ${r.path ?? ''}`;
-    } else if (tool === 'draw_image') brief = `画了 ${(result as { path?: string }).path ?? ''}`;
-    else if (tool === 'publish') brief = '发了一条朋友圈';
-    else if (tool === 'remember') brief = '记下了一条记忆';
-    else if (tool === 'update_peer_model') brief = '更新了对他的认识';
-    else if (tool === 'update_topic_notes') brief = '记下了话题笔记';
-    else if (tool === 'write_journal') brief = '写了日记';
-    else if (tool === 'say') {
-      const said = (result as { to?: string; text?: string; via?: string } | undefined) ?? {};
-      brief = `跟${said.to ?? '身边的人'}${said.via === 'face' ? '当面' : '发微信'}说——「${(said.text ?? '').slice(0, 60)}」`;
-    } else if (tool === 'react') {
-      const r = (result as { liked?: boolean; commented?: string } | undefined) ?? {};
-      brief = [
+          .join('、') || '没搜到什么'
+      }`,
+    '想上网搜东西',
+  ],
+  open_page: [(r) => `读了 ${cut(r.url, 80)}：${cut(r.content, 160)}…`, '想读个网页'],
+  write_file: [(r) => `写了 ${cut(r.path, 80)}`, '想写文件'],
+  delete_file: [(r) => `删了 ${cut(r.path, 80)}`, '想删文件'],
+  draw_image: [(r) => `画了 ${cut(r.path, 80)}`, '想画图'],
+  publish: [() => '发了一条朋友圈', '想发朋友圈'],
+  remember: [() => '记下了一条记忆', '想记一条记忆'],
+  update_peer_model: [() => '更新了对他的认识', '想更新对他的认识'],
+  update_topic_notes: [() => '记下了话题笔记', '想记话题笔记'],
+  write_journal: [() => '写了日记', '想写日记'],
+  say: [
+    (r) =>
+      `跟${cut(r.to, 20) || '身边的人'}${r.via === 'face' ? '当面' : '发微信'}说——「${cut(r.text, 60)}」`,
+    '想跟身边的人说话',
+  ],
+  react: [
+    (r) =>
+      [
         r.liked === true ? '点了赞' : r.liked === false ? '取消了赞' : '',
-        r.commented ? `评论「${r.commented.slice(0, 40)}」` : '',
+        typeof r.commented === 'string' ? `评论「${cut(r.commented, 40)}」` : '',
       ]
         .filter(Boolean)
-        .join('，');
-    } else if (tool === 'send_sms') {
-      const sms = (result as { text?: string } | undefined)?.text ?? '';
-      brief = sms ? `给他发了条短信——「${sms.slice(0, 60)}」` : '给他发了条短信';
-    } else if (tool === 'tieba_reply') {
-      const r = (result as { forum?: string; content?: string } | undefined) ?? {};
-      brief = `在${r.forum ?? ''}吧回帖「${(r.content ?? '').slice(0, 60)}」`;
-    } else if (tool === 'tieba_sign')
-      brief = `在${(result as { forum?: string })?.forum ?? ''}吧签了到`;
-    else if (tool === 'tieba_like') brief = '给一个帖子点了赞';
-    else brief = JSON.stringify(result)?.slice(0, 160) ?? '';
+        .join('，'),
+    '想回应他的朋友圈',
+  ],
+  send_sms: [
+    (r) => `给他发了条短信${cut(r.text, 60) ? `——「${cut(r.text, 60)}」` : ''}`,
+    '想给他发短信',
+  ],
+  tieba_reply: [(r) => `在${cut(r.forum, 20)}吧回帖「${cut(r.content, 60)}」`, '想在贴吧回帖'],
+  tieba_sign: [(r) => `在${cut(r.forum, 20)}吧签了到`, '想在贴吧签到'],
+  tieba_like: [() => '给一个帖子点了赞', '想在贴吧点赞'],
+};
+
+/** 一条经历说成人话（给后续拍的她看：自己刚做过什么）。查询类返回空。
+ *  不带工具名——她回看的是自己的日子，不是一份日志。 */
+function renderExperience(event: EventRow, timeZone: string): string | undefined {
+  let brief = '';
+  try {
+    const parsed = JSON.parse(event.content) as { tool?: string; result?: unknown };
+    const tool = parsed.tool ?? '';
+    if (LOOKUPS.has(tool)) return undefined;
+    const record = (
+      parsed.result && typeof parsed.result === 'object' ? parsed.result : {}
+    ) as Record<string, unknown>;
+    const deed = DEEDS[tool];
+    brief = !deed
+      ? (JSON.stringify(parsed.result)?.slice(0, 160) ?? '')
+      : event.kind === 'attempted'
+        ? `${deed[1]}，没成${cut(record.error, 80) ? `（${cut(record.error, 80)}）` : ''}`
+        : deed[0](record);
   } catch {
     brief = event.content.slice(0, 200);
   }
-  const label = event.kind === 'attempted' ? '没做成' : '做了';
-  return `${label}：${tool}${brief ? `——${brief}` : ''}（${clock(event.created_at, timeZone)}）`;
+  return `${brief}（${clock(event.created_at, timeZone)}）`;
 }
 
 export interface MaterialDeps {
@@ -380,7 +386,7 @@ export interface MaterialDeps {
   sandboxFiles?(): Promise<{ name: string; kind: string; size: number }[] | undefined>;
   /** 她画过的图（pictures/ 清单，沙箱开着才给）：想再发同一张时直接发
    *  path 不重画——她得先知道自己有什么，才会复用（beta 实测省 token）。 */
-  sandboxPictures?(): Promise<{ name: string; at: number }[] | undefined>;
+  sandboxPictures?(): Promise<{ name: string }[] | undefined>;
   webConfigured(): boolean;
   vision(): boolean;
   /** 画笔可用（画图渠道配置了且沙箱开着——图要落进沙箱才能发）。 */
@@ -595,12 +601,10 @@ export class LifeMaterial {
    *  没有别处可说，不说她就会对着做不了的事硬做。 */
   private abilities(): string {
     const missing = [
-      !this.deps.sandboxEnabled() &&
-        '你没有手（沙箱未开启）：做不了需要动手的事，想做就如实说"想做"',
-      !this.deps.webConfigured() &&
-        '你没有眼（联网搜索未配置）：不知道的实时信息如实说不知道，别编',
+      !this.deps.sandboxEnabled() && '你没有手：做不了需要动手的事，想做就如实说"想做"',
+      !this.deps.webConfigured() && '你没有眼：上不了网，不知道的实时信息如实说不知道，别编',
       !this.deps.vision() && '他发来的图片你看不到画面内容，如实说看不到，不要假装看到了',
-      !this.deps.imageConfigured?.() && '你没有画笔（画图未配置）：画不了图，想画就如实说想画',
+      !this.deps.imageConfigured?.() && '你没有画笔：画不了图，想画就如实说想画',
     ].filter(Boolean);
     return ['你只属于他一个人；你们只在微信里认识。', ...missing].join('\n');
   }
@@ -981,7 +985,7 @@ export class LifeMaterial {
       // 挂在这里，自她上次翻过之后。上次凑近的时刻墙自己记着。
       ...(() => {
         if (!this.deps.wall) return {};
-        const { count, latest } = this.deps.wall.unseenByHim();
+        const { count, latest } = this.deps.wall.unseenByHer();
         const reactions = this.deps.wall.reactionsForHer();
         const wallSign =
           count > 0 || reactions.length
@@ -1121,14 +1125,9 @@ export class LifeMaterial {
   private hisHours(peer: string, now: number, timeZone: string): string {
     const rows = this.deps.journal.eventsBetween(peer, ['received'], now - 14 * 86400000, now, 300);
     if (rows.length < 12) return '';
-    const formatter = new Intl.DateTimeFormat('en-GB', {
-      timeZone,
-      hour: '2-digit',
-      hourCycle: 'h23',
-    });
     const buckets = new Map<number, number>();
     for (const row of rows) {
-      const hour = Number(formatter.format(new Date(row.created_at)));
+      const hour = hourOf(row.created_at, timeZone);
       buckets.set(hour, (buckets.get(hour) ?? 0) + 1);
     }
     const top = [...buckets.entries()]

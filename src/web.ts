@@ -206,7 +206,7 @@ export class TavilyWeb implements WebTools {
   ) {}
   async search(query: string, freshness?: string, signal?: AbortSignal): Promise<WebResult[]> {
     const apiKey = this.getKey();
-    if (!apiKey) throw new Error('联网搜索尚未配置，请在管理页填写搜索密钥');
+    if (!apiKey) throw new Error('你现在上不了网，搜不了');
     if (!query.trim() || query.length > 600) throw new Error('查询文本长度无效');
     const response = await this.fetcher('https://api.tavily.com/search', {
       method: 'POST',

@@ -50,7 +50,6 @@ test('微信的门：额度用尽被拒即关，关门后一个请求都不发�
   const deps = {
     stickers: {} as Stickers,
     dataDir: '.',
-    vision: () => false,
     newClient: (s: WechatSession) => new WechatClient(s, fetcher),
   };
   const bridge = new WechatBridge(journal, () => {}, deps);
@@ -67,7 +66,7 @@ test('微信的门：额度用尽被拒即关，关门后一个请求都不发�
     const held = await bridge.send(peer, { type: 'text', text: '三' });
     assert.ok(Array.isArray(held));
     assert.equal(held[0], 'failed');
-    assert.match(held[1], /门关着/);
+    assert.match(held[1], /发不过去/);
     await bridge.composing(peer, true);
     assert.equal(calls, before, '关门后发送与「输入中」都不再发请求');
     // 落库：重启不会把关着的门当成开着的，再白撞一次。

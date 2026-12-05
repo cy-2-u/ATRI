@@ -272,9 +272,9 @@ export const feedDue = (feed: TiebaFeed | undefined, now: number): boolean =>
 export class TiebaBlocked extends Error {
   constructor(
     readonly until: number,
-    reason = '接口拒绝服务',
+    reason = '刷不出页面',
   ) {
-    super(`贴吧风控熔断：${reason}，8 小时内不再尝试`);
+    super(`贴吧这会儿不让你进了（${reason}），今天先别逛了`);
     this.name = 'TiebaBlocked';
   }
 }
@@ -374,7 +374,7 @@ export class Tieba {
    *  没人读，关了她照样逛）；熔断期同样一个请求都不发（读接口也一样——
    *  宁可今天不逛）。 */
   private assertOpen(): void {
-    if (!this.options.enabled()) throw new TypeError('贴吧没开');
+    if (!this.options.enabled()) throw new TypeError('你手机上的贴吧打不开了');
     if (this.blocked) throw new TiebaBlocked(this.blockedUntil);
   }
 
@@ -491,12 +491,12 @@ export class Tieba {
     quotePid?: string,
   ): Promise<{ fallback?: string }> {
     this.assertOpen();
-    if (!this.options.replyEnabled()) throw new TypeError('贴吧回帖未开启');
-    if (content.length > 200) throw new TypeError('回帖内容过长');
+    if (!this.options.replyEnabled()) throw new TypeError('这个号现在发不了帖，只能看');
+    if (content.length > 200) throw new TypeError('回帖太长了：两百字以内');
     const fid = await this.forumFid(forum);
     const tbs = await this.tbs();
     const bduss = bdussOf(this.options.cookie());
-    if (!bduss) throw new TypeError('凭证里没有 BDUSS，无法回帖');
+    if (!bduss) throw new TypeError('你的贴吧号没登着，回不了帖');
     let body: Buffer;
     let fallback: string | undefined;
     if (quotePid) {
@@ -558,7 +558,7 @@ export class Tieba {
         // 的人机验证，识别错一次代价更大。
         if (result.errno === 5 || /验证码/.test(result.errmsg)) {
           this.blockedUntil = Date.now() + BLOCK_MS;
-          throw new TiebaBlocked(this.blockedUntil, '回帖被要求验证码，请在手机上完成验证后再来');
+          throw new TiebaBlocked(this.blockedUntil, '回帖被要求验证码，得先在手机上把验证过掉');
         }
         throw new Error(
           `贴吧回帖被拒（${result.errno}）：${result.errmsg.slice(0, 80) || '未知原因'}`,
@@ -589,7 +589,7 @@ export class Tieba {
     this.assertOpen();
     const cookie = this.options.cookie().trim();
     const bduss = bdussOf(cookie);
-    if (!bduss) throw new TypeError('贴吧未配置凭证（BDUSS）');
+    if (!bduss) throw new TypeError('你的贴吧号没登着');
     const jar = await this.writeJar(bduss, stokenOf(cookie));
     try {
       const out = await this.curl(
@@ -642,14 +642,14 @@ export class Tieba {
     return { count: Number(data.data?.current_rank_info?.sign_count) || 0 };
   }
 
-  /** 点赞（c/c/agree/opAgree）：楼层（带 pid）或主题帖，undo 撤赞（真机
-   *  验证与反悔用）。tbs 必填——aiotieba HEAD 缺它报 300004（真机实证）。 */
-  async like(tid: string, pid?: string, undo = false): Promise<void> {
+  /** 点赞（c/c/agree/opAgree）：楼层（带 pid）或主题帖。tbs 必填——aiotieba
+   *  HEAD 缺它报 300004（真机实证）。 */
+  async like(tid: string, pid?: string): Promise<void> {
     const tbs = await this.tbs();
     const params = {
       agree_type: '2',
       content_type: pid ? '1' : '3',
-      op_type: undo ? '1' : '0',
+      op_type: '0',
       post_id: pid || '0',
       thread_id: tid,
       tbs,
@@ -673,7 +673,7 @@ export class Tieba {
     if (this.feedCache?.forum === forum && this.feedCache.fid) return this.feedCache.fid;
     await this.fetchForum(forum);
     const fid = this.feedCache?.fid;
-    if (!fid) throw new Error('未能识别吧编号，吧名可能不存在');
+    if (!fid) throw new Error('没找到这个吧：名字是不是写错了');
     return fid;
   }
 
@@ -688,7 +688,7 @@ export class Tieba {
     if (cached && Date.now() - cached.at < 10 * 60_000) return cached.value;
     return this.once('tbs', async () => {
       const bduss = bdussOf(this.options.cookie());
-      if (!bduss) throw new TypeError('贴吧未配置凭证（BDUSS）');
+      if (!bduss) throw new TypeError('你的贴吧号没登着');
       const jar = await this.writeJar(bduss);
       try {
         const out = await this.curl(
@@ -719,10 +719,10 @@ export class Tieba {
           data = JSON.parse(text);
         } catch {
           // assertAlive 已滤掉大半（code 200 且 { 开头），这里兜残余的截断响应
-          throw new Error('tbs 接口响应异常（空或非 JSON），可能被风控限频，稍后再试');
+          throw new Error('贴吧这会儿不搭理你，过会儿再试');
         }
         if (!data.is_login || typeof data.tbs !== 'string' || !data.tbs)
-          throw new Error('贴吧登录态校验失败：凭证已过期或被风控，请更新 Cookie');
+          throw new Error('你的贴吧号掉登录了（或者被限制了），得重新登一下');
         this.tbsCache = { value: data.tbs, at: Date.now() };
         return data.tbs;
       } finally {

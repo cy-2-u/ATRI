@@ -773,20 +773,32 @@ test('材料：认识满 100 天浮出里程碑，非整数日不浮', async () 
   }
 });
 
-test('思考循环：工具回执超限降级为截断文本，不把巨量输出灌进上下文', async () => {
+test('思考循环：超限的工具回执削成「头 + 尾」，短字段原样留着，上下文与落账是同一条线', async () => {
   const journal = new Journal(':memory:');
   try {
     journal.receive('peer', 'seed', 'hello');
-    const spew: ToolHandler = {
+    const tool = (name: string, result: () => unknown): ToolHandler => ({
       definition: {
-        name: 'spew',
-        description: '输出巨量结果',
+        name,
+        description: name,
         parameters: { type: 'object', properties: {}, additionalProperties: false },
       },
       async execute() {
-        return { blob: 'x'.repeat(60_000) };
+        return result();
       },
-    };
+    });
+    const tools = [
+      tool('run', () => ({
+        command: 'cat notes.txt',
+        exitCode: 1,
+        stdout: 'x'.repeat(60_000),
+        stderr: `${'e'.repeat(30_000)}Traceback: boom`,
+      })),
+      tool('thread', () => ({ floors: [{ text: `${'z'.repeat(20_000)}最后一层` }] })),
+      tool('flood', () => ({
+        pages: Array.from({ length: 40 }, (_, i) => `第${i}页 ${'y'.repeat(1_000)}`),
+      })),
+    ];
     const model: Model = {
       async complete(messages) {
         const last = messages.at(-1)!;
@@ -795,28 +807,52 @@ test('思考循环：工具回执超限降级为截断文本，不把巨量输�
             message: {
               role: 'assistant',
               content: '',
-              calls: [{ id: 'c1', name: 'spew', arguments: {} }],
+              calls: ['run', 'thread', 'flood'].map((name, i) => ({
+                id: `c${i}`,
+                name,
+                arguments: {},
+              })),
             },
             usage: { input: 1, output: 1, cached: 0 },
           };
         assert.equal(last.role, 'tool');
-        const payload = JSON.parse(last.content) as {
-          truncated?: boolean;
-          result?: unknown;
-        };
-        assert.equal(payload.truncated, true);
-        assert.ok(String(payload.result).length < 20_000);
-        assert.ok(String(payload.result).includes('已截断'));
+        const receipts = messages
+          .filter((item) => item.role === 'tool')
+          .map((item) => JSON.parse(String(item.content)) as { result: unknown });
+        assert.equal(receipts.length, 3);
+        const [run, thread, flood] = receipts.map((item) => item.result) as [
+          { command: string; exitCode: number; stdout: string; stderr: string },
+          { floors: { text: string }[] },
+          unknown,
+        ];
+        // 命令与退出码原样：她知道自己刚跑了什么、没成。
+        assert.deepEqual([run.command, run.exitCode], ['cat notes.txt', 1]);
+        assert.ok(run.stdout.length < 7_000 && run.stdout.includes('省略'), '长输出留头尾');
+        assert.ok(run.stderr.endsWith('Traceback: boom'), '报错在输出的最后，尾要留着');
+        assert.ok(thread.floors[0]!.text.length < 7_000, '嵌套楼层里的长正文也削');
+        // 削不动（四十页都不到削的门槛）才整条硬切。
+        assert.equal(typeof flood, 'string');
+        assert.ok(String(flood).endsWith('（输出过长，已截断）'));
         return {
           message: { role: 'assistant', content: '{"action":"nothing"}' },
           usage: { input: 1, output: 1, cached: 0 },
         };
       },
     };
-    const mind = new Mind(model, journal, [spew]);
+    const mind = new Mind(model, journal, tools);
     const turn = journal.begin('peer', 'chat');
     const thought = await mind.think(turn, '', [], {}, { deadlineAt: Date.now() + 5000 });
     assert.equal(thought.action, 'nothing');
+    // 落进「她经历过」的那份是同一个上限：她真在电脑上 cat 了一个大文件，
+    // 也不会有一条几百 KB 的账跟着每次材料构建被读出来、还原样进备份。
+    const stored = journal.recentEvents('peer', ['experienced'], 5);
+    assert.equal(stored.length, 3);
+    for (const row of stored)
+      assert.ok(row.content.length < 15_100, `落账 ${row.content.length} 字符`);
+    assert.ok(
+      stored.some((row) => row.content.includes('cat notes.txt')),
+      '账上记着她跑的命令',
+    );
   } finally {
     journal.close();
   }
@@ -1079,7 +1115,8 @@ test('材料：经历只留做过的事；窗口里只剩她的话时，他多�
     journal.receipt(turn, 'draw_image', { path: 'pictures/cat.png' }, true);
     journal.fail(turn, '收口');
     const first = await build();
-    assert.deepEqual(first.lifeLog, [`做了：draw_image——画了 pictures/cat.png（${clockOf(at)}）`]);
+    // 她回看的是自己的日子，不是日志：经历是「做了什么」，不带工具名。
+    assert.deepEqual(first.lifeLog, [`画了 pictures/cat.png（${clockOf(at)}）`]);
     // 构建材料时待发队列必空（上一轮的残件先发完才会开始想）：字段不该存在。
     assert.equal(first.waitingDrafts, undefined);
     assert.deepEqual(

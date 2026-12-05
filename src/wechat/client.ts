@@ -27,6 +27,8 @@ export interface WechatSession {
 const DEFAULT_CDN = 'https://novac2c.cdn.weixin.qq.com/c2c';
 /** typing_ticket 约 24 小时有效，取 20 小时留余量。 */
 const TYPING_TICKET_TTL_MS = 20 * 60 * 60 * 1000;
+/** 取 ticket 失败后的重试间隔。 */
+const TICKET_RETRY_MS = 60 * 60 * 1000;
 const MEDIA_MAX_BYTES = 12 * 1024 * 1024;
 
 interface Reply {
@@ -104,7 +106,8 @@ const cdnDownloadUrl = (cdn: string, encryptedQueryParam: string) =>
 export class WechatClient {
   /** typing_ticket 单缓存：联系人是个位数，无需淘汰（TTL 读时判定）。 */
   private typingTicket?: { ticket: string; expiresAt: number };
-  private refreshedTicket = false;
+  /** 上次取 ticket 失败的时刻：一小时内的气泡不再为它多打一次请求。 */
+  private ticketFailedAt = 0;
 
   constructor(
     private readonly session?: WechatSession,
@@ -242,8 +245,8 @@ export class WechatClient {
 
   /** 会话级 typing ticket：必须按联系人（带会话上下文）取——v6 重写时
    *  丢了 ilink_user_id/context_token 三个字段，上游 ret=-2 拒发，指示
-   *  从未生效。缓存 20 小时，过期重取一次；重取仍失败就放弃——指示是
-   *  装饰，不能挡住真消息。 */
+   *  从未生效。缓存 20 小时，过期重取；取不到就一小时后再试——指示是
+   *  装饰，不能挡住真消息，但也不该因为头一回网络抖了一下就永久失效。 */
   private async ticket(
     address: string,
     context: string,
@@ -251,8 +254,7 @@ export class WechatClient {
   ): Promise<string | undefined> {
     const cached = this.typingTicket;
     if (cached && cached.expiresAt > Date.now()) return cached.ticket;
-    if (this.refreshedTicket) return undefined;
-    this.refreshedTicket = true;
+    if (Date.now() - this.ticketFailedAt < TICKET_RETRY_MS) return undefined;
     try {
       const reply = await this.request(
         '/ilink/bot/getconfig',
@@ -271,13 +273,11 @@ export class WechatClient {
           ticket: reply.typing_ticket,
           expiresAt: Date.now() + TYPING_TICKET_TTL_MS,
         };
-        // 重取成功后复位：20 小时后缓存过期还要再取，不复位指示会
-        // 永久失效（进程内只剩一次机会）。
-        this.refreshedTicket = false;
         return this.typingTicket.ticket;
       }
     } catch {
       // 拿不到 ticket 就不显示"输入中"。
+      this.ticketFailedAt = Date.now();
     }
     return undefined;
   }

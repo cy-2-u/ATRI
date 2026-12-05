@@ -341,7 +341,7 @@ const material = new LifeMaterial({
     if (!sandbox.enabled) return undefined;
     try {
       const { entries } = await sandbox.list('pictures');
-      return entries.filter((e) => e.kind === 'file').map((e) => ({ name: e.name, at: 0 }));
+      return entries.filter((e) => e.kind === 'file').map((e) => ({ name: e.name }));
     } catch {
       return undefined; // 还没画过第一张：目录不存在，正常
     }
@@ -384,7 +384,6 @@ const bridge = new WechatBridge(journal, onError, {
   stickers,
   sandbox,
   dataDir,
-  vision: () => config().primary.vision,
 });
 
 /** 睡着的她没有心跳：排进睡眠窗的时刻一律推到她醒来（与入站消息同一套
@@ -580,9 +579,9 @@ function startBackgroundMaintenance(): void {
     for (const peer of journal.peers()) dripBackfill(journal, client, peer).catch(onError);
   }, 5 * 60_000);
   drip.unref();
-  // 收到的图片只在对话事件里被引用：事件之外的文件永远没人读。启动与
-  // 每天各扫一次，引用集之外即孤儿（写入与扫描同一进程，时序上先落盘
-  // 后入事件——扫掉的只可能是早已无人引用的）。
+  // 收到的图片只在对话窗口（逐字历史的条数）内会被读到：窗口之外的文件永远
+  // 没人再看。启动与每天各扫一次，引用集之外即孤儿（写入与扫描同一进程，
+  // 时序上先落盘后入事件——扫掉的只可能是早已无人引用的）。
   const sweep = setInterval(sweepMedia, 24 * 3_600_000);
   sweep.unref();
   sweepMedia();

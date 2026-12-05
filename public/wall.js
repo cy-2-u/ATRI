@@ -148,6 +148,12 @@ function render(notes) {
       saveHint.className = 'save-hint';
       saveHint.textContent = '点开可存图';
       item.append(saveHint);
+    } else if (note.imageExpired) {
+      // 图库满了会清掉最老的图：便签还在，图标成过期（原图她的工作目录里还有）。
+      const gone = document.createElement('span');
+      gone.className = 'save-hint expired';
+      gone.textContent = '图片已过期';
+      item.append(gone);
     }
     const time = document.createElement('time');
     time.textContent = `${who(note.from)} · ${timeText(note.at)}`;

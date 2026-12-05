@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
 import type { Journal } from '../storage/journal.js';
-import { dayKeyOf, minutesOfDay } from './rhythm.js';
+import { dayKeyOf, localMidnightOf, minutesOfDay, zoneFormat } from './rhythm.js';
 
 /** 她的世界（游戏式低成本模拟）：她周围的人与校园生活。三条原则——
  *  玩家视线外的世界不渲染（她的拍就是世界的钟，step 只在 beat 拍推进，
  *  拍间世界不存在）；世界不另立账本（当日事件只在材料与她的日记/记忆里
  *  存续——人本来就是这样记事的：昨天的琐事记得，上月的琐事只记得
  *  写下来的）。剧情与琐事从数据模板生成；只有「朋友发来的消息」走一次
- *  小调用（见 companions.ts）——模板说不出一个人的口气。
+ *  小调用（见 people.ts）——模板说不出一个人的口气。
  *
  *  世界的钟不是轮回：terms 是一根真实日历轴（教学周→考试周→假期→
  *  下学期新课表，Persona/Stardew 的共识——学期与场景查表切换，而不是
@@ -100,6 +100,8 @@ interface WorldState {
 
 const ARC_COOLDOWN_MS = 7 * 86_400_000;
 const DRIPS_PER_DAY = 2;
+/** 醒着的每一拍冒出一件琐事的概率：一天十六拍上下，期望一天多一点点。 */
+const DRIP_PER_BEAT = 0.08;
 /** 近期琐事池的容量：池内不出重复，容量小到「上周的事可以说」。 */
 const DRIPS_POOL = 6;
 const DAY_MS = 86_400_000;
@@ -107,9 +109,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** 周日=0，与课表数组的下标对齐。 */
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const weekdayIndex = (at: number, timeZone: string): number =>
-  WEEKDAYS.indexOf(
-    new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(new Date(at)),
-  );
+  WEEKDAYS.indexOf(zoneFormat('en-US', timeZone, { weekday: 'short' }).format(at));
 /** 三顿饭的钟点（分钟）：食堂里室友凑在一桌。 */
 const MEALS: [number, number][] = [
   [7 * 60, 8 * 60 + 30],
@@ -303,54 +303,68 @@ export class WorldSim {
   }
 
   /** 进入这段日历的第几天（她的本地日期，start 当天 = 第 1 天）。 */
-  private elapsedDays(term: WorldTerm, now: number): number {
-    return Math.floor((now - Date.parse(`${term.start}T00:00:00Z`)) / DAY_MS) + 1;
+  private elapsedDays(term: WorldTerm, now: number, timeZone: string): number {
+    return (
+      Math.round(
+        (localMidnightOf(now, timeZone) -
+          localMidnightOf(Date.parse(`${term.start}T00:00:00Z`), timeZone)) /
+          DAY_MS,
+      ) + 1
+    );
   }
 
   /** 世界的钟：只在 beat 拍推进（她的拍就是世界的钟）。剧情线开线/推进/
-   *  退场每天最多走一步（幂等），琐事一天最多两条。场景外的剧情静默：
-   *  假期里宿舍的空调之争没人吵，campus 弧不推进不退场；家里的弧照常走。 */
+   *  退场每天最多走一步（幂等）；琐事发生在她在场的时候——醒着的每一拍都
+   *  可能冒出来，一天最多两条（此前是每天第一拍一次性抽签，一半的日子从早
+   *  到晚什么都不发生）。场景外的剧情静默：假期里宿舍的空调之争没人吵，
+   *  campus 弧不推进不退场；家里的弧照常走。 */
   step(now: number, timeZone: string): void {
     const state = this.load(now, timeZone);
-    if (state.stepped) return;
     const term = this.termOf(now, timeZone);
-    for (const arc of this.data.arcs) {
-      if (arc.where !== term.scene) continue;
-      const running = state.active[arc.id];
-      if (running) {
-        const days = Math.floor((now - running.since) / DAY_MS);
-        if (running.stage >= arc.stages.length - 1) {
-          // 收尾阶段满两天后自然退场：结局已在 events 里出现过，退场即忘。
-          if (days >= 2 && this.random() < 0.5) {
-            delete state.active[arc.id];
-            state.archived[arc.id] = now;
+    let changed = false;
+    if (!state.stepped) {
+      state.stepped = true;
+      changed = true;
+      for (const arc of this.data.arcs) {
+        if (arc.where !== term.scene) continue;
+        const running = state.active[arc.id];
+        if (running) {
+          const days = Math.floor((now - running.since) / DAY_MS);
+          if (running.stage >= arc.stages.length - 1) {
+            // 收尾阶段满两天后自然退场：结局已在 events 里出现过，退场即忘。
+            if (days >= 2 && this.random() < 0.5) {
+              delete state.active[arc.id];
+              state.archived[arc.id] = now;
+            }
+          } else if (days >= 1 && this.random() < arc.weight) {
+            running.stage += 1;
+            running.since = now;
+            state.events.push({ text: arc.stages[running.stage]!, at: now });
           }
-        } else if (days >= 1 && this.random() < arc.weight) {
-          running.stage += 1;
-          running.since = now;
-          state.events.push({ text: arc.stages[running.stage]!, at: now });
-        }
-      } else if (now - (state.archived[arc.id] ?? -Infinity) > ARC_COOLDOWN_MS) {
-        // 开线比推进难：概率减半。剧情线不是每天都能冒出来的。
-        if (this.random() < arc.weight * 0.5) {
-          state.active[arc.id] = { stage: 0, since: now };
-          state.events.push({ text: arc.stages[0]!, at: now });
+        } else if (now - (state.archived[arc.id] ?? -Infinity) > ARC_COOLDOWN_MS) {
+          // 开线比推进难：概率减半。剧情线不是每天都能冒出来的。
+          if (this.random() < arc.weight * 0.5) {
+            state.active[arc.id] = { stage: 0, since: now };
+            state.events.push({ text: arc.stages[0]!, at: now });
+          }
         }
       }
     }
     const pool = this.data.drips
       .filter((drip) => drip.where === term.scene)
       .map((drip) => drip.text);
-    while (state.dripsToday < DRIPS_PER_DAY && this.random() < 0.5) {
+    if (state.dripsToday < DRIPS_PER_DAY && this.random() < DRIP_PER_BEAT) {
       const fresh = pool.filter((drip) => !state.drips.includes(drip));
-      if (!fresh.length) break;
-      const drip = fresh[Math.floor(this.random() * fresh.length)]!;
-      state.drips.push(drip);
-      if (state.drips.length > DRIPS_POOL) state.drips.shift();
-      state.dripsToday++;
-      state.events.push({ text: drip, at: now });
+      if (fresh.length) {
+        const drip = fresh[Math.floor(this.random() * fresh.length)]!;
+        state.drips.push(drip);
+        if (state.drips.length > DRIPS_POOL) state.drips.shift();
+        state.dripsToday++;
+        state.events.push({ text: drip, at: now });
+        changed = true;
+      }
     }
-    this.journal.setSetting('world:state', { ...state, stepped: true });
+    if (changed) this.journal.setSetting('world:state', state);
   }
 
   /** 她此刻在哪：课表上有课就在教室，三顿饭在食堂，其余醒着的时间在
@@ -410,7 +424,7 @@ export class WorldSim {
   } {
     const state = this.load(now, timeZone);
     const term = this.termOf(now, timeZone);
-    const elapsed = this.elapsedDays(term, now);
+    const elapsed = this.elapsedDays(term, now, timeZone);
     const { place } = this.presence(now, timeZone);
     const teaching = term.days?.some((day) => day.length);
     const when =
@@ -436,7 +450,7 @@ export class WorldSim {
       // 在系统提示里说一次，这里只给此刻的事实。
       note: `现在是${when}${term.note ? `：${term.note}` : ''}。`,
       place: PLACE_LABEL[place],
-      // 人在场就够：chat 里的文风与概率是给 Companions 的，不进她的材料。
+      // 人在场就够：chat 里的文风与概率是给 people.ts 用的，不进她的材料。
       cast: this.data.cast
         .filter((person) => person.where === term.scene)
         .map(({ name, role, trait }) => ({ name, role, trait })),

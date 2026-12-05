@@ -1,7 +1,4 @@
 export interface SelfState {
-  social: number;
-  expression: number;
-  integratedAt: number;
   stimulatedAt: number;
   lastReceivedAt: number;
   lastDeliveredAt: number;
@@ -20,9 +17,6 @@ export const clamp = (value: number, min = 0, max = 1): number =>
 
 export function initialSelf(now: number): SelfState {
   return {
-    social: 0.8,
-    expression: 0,
-    integratedAt: now,
     stimulatedAt: now,
     lastReceivedAt: 0,
     lastDeliveredAt: 0,
@@ -35,15 +29,18 @@ export function initialSelf(now: number): SelfState {
   };
 }
 
-// 时间积分只依赖 integratedAt；修改正在做的事不会吞掉这段时间。
-// 旧库存档没有 closeness/closenessDay：补默认值，让升级无缝。
-export function projectSelf(state: SelfState, now: number): SelfState {
-  const hours = Math.max(0, now - state.integratedAt) / 3_600_000;
+// 逐字段重建而不是展开：库里的旧账还带着早已摘掉的「社交电量」「表达欲」
+// 几个死字段，展开会让它们永远跟着走。旧库存档没有 closeness/closenessDay：
+// 补默认值，让升级无缝。
+export function projectSelf(state: SelfState): SelfState {
   return {
-    ...state,
-    social: clamp(state.social + hours / 6),
-    expression: state.expression * 2 ** (-hours / 2),
-    integratedAt: Math.max(now, state.integratedAt),
+    stimulatedAt: state.stimulatedAt,
+    lastReceivedAt: state.lastReceivedAt,
+    lastDeliveredAt: state.lastDeliveredAt,
+    activity: state.activity,
+    activitySince: state.activitySince,
+    pursuit: state.pursuit,
+    pursuitSince: state.pursuitSince,
     closeness: clamp(state.closeness ?? 0.5),
     closenessDay: state.closenessDay ?? '',
   };
@@ -52,33 +49,16 @@ export function projectSelf(state: SelfState, now: number): SelfState {
 export type SelfEvent =
   | { kind: 'received' }
   | { kind: 'delivered' }
-  | { kind: 'experienced'; salience: number }
   | { kind: 'activity'; value: string }
   | { kind: 'pursuit'; value: string };
 
 export function evolveSelf(previous: SelfState, now: number, event: SelfEvent): SelfState {
-  const state = projectSelf(previous, now);
+  const state = projectSelf(previous);
   switch (event.kind) {
     case 'received':
-      return {
-        ...state,
-        social: clamp(state.social - 0.025),
-        stimulatedAt: now,
-        lastReceivedAt: now,
-      };
+      return { ...state, stimulatedAt: now, lastReceivedAt: now };
     case 'delivered':
-      return {
-        ...state,
-        social: clamp(state.social - 0.025),
-        expression: state.expression * 0.4,
-        lastDeliveredAt: now,
-      };
-    case 'experienced':
-      return {
-        ...state,
-        expression: clamp(state.expression + clamp(event.salience) * 0.2),
-        stimulatedAt: now,
-      };
+      return { ...state, lastDeliveredAt: now };
     case 'activity':
       return state.activity === event.value
         ? state
@@ -112,19 +92,24 @@ export interface MemoryStrength {
   importance: number;
   emotion: number;
   consolidation: number;
-  interference: number;
   createdAt: number;
   evaluatedAt: number;
   lastRehearsedAt: number;
 }
 
-export function projectMemory(memory: MemoryStrength, now: number): MemoryStrength {
+/** interference 是「后来的事搅扰多少」（0–1），让细节淡得快些。记忆本身
+ *  从不记搅扰——夜里整理、白天复述都不改它；只有翻日记时给一点。 */
+export function projectMemory(
+  memory: MemoryStrength,
+  now: number,
+  interference = 0,
+): MemoryStrength {
   const days = Math.max(0, now - memory.evaluatedAt) / 86_400_000;
   const rate =
     0.12 *
     (1 - 0.55 * Math.abs(memory.emotion)) *
     (1 - 0.65 * memory.consolidation) *
-    (1 + 0.9 * memory.interference);
+    (1 + 0.9 * interference);
   return {
     ...memory,
     detail: memory.detail * Math.exp(-Math.max(0.005, rate) * days),
@@ -160,7 +145,6 @@ export function beatDelay(
   // 刚主动开过口还没等到回应：收敛，别追问——连着发主动消息是轰炸。
   if (state.lastDeliveredAt > state.lastReceivedAt && now - state.lastDeliveredAt < 2 * 3_600_000)
     minutes *= 1.35;
-  if (Math.max(needs.boredom, needs.longing, state.expression) > 0.75) minutes *= 0.55;
-  if (state.social < 0.3) minutes *= 1.6;
+  if (Math.max(needs.boredom, needs.longing) > 0.75) minutes *= 0.55;
   return clamp(minutes * (0.75 + clamp(random) * 0.5), 3, 240) * 60_000;
 }

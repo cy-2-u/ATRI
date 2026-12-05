@@ -193,7 +193,7 @@ test('Responses 协议：instructions 承接 system，工具与图片按 input �
       content: '',
       calls: [{ id: 'tool-1', name: 'read', arguments: { path: 'a' } }],
     },
-    { role: 'tool', content: '{"result":"data"}', callId: 'tool-1', name: 'read' },
+    { role: 'tool', content: '{"result":"data"}', callId: 'tool-1' },
     { role: 'user', content: '看图', images: ['data:image/png;base64,aGk='] },
   ];
   const config = endpoint('test');

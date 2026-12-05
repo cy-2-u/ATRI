@@ -3,6 +3,7 @@ import { gzipSync } from 'node:zlib';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { WebDavConfig } from './settings.js';
+import { dayKeyOf, hourOf } from './domain/rhythm.js';
 
 /** WebDAV 每日备份：数据库快照（gzip）+ 自定义表情 + 她的作品（墙图与
  *  她的工作目录整棵），PUT 到远端 atri-backup/<日期戳>/，保留最近 KEEP 份。
@@ -15,27 +16,6 @@ const RETRY_DELAY_MS = 5000;
 const TIMEOUT_MS = 60_000;
 /** 失败后的重试冷却：地址填错时 10 分钟一查会变成 144 次失败/天。 */
 const FAIL_COOLDOWN_MS = 3_600_000;
-
-/** 时区感知的本地日期戳（en-CA = YYYY-MM-DD）：同一份日期只备一次。 */
-function dayKeyOf(now: number, timeZone: string): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(now);
-}
-
-/** 本地时钟的小时数（0–23）：备份定在凌晨 4 点后第一个 tick。 */
-function hourOf(now: number, timeZone: string): number {
-  return Number(
-    new Intl.DateTimeFormat('en-GB', {
-      timeZone,
-      hour: '2-digit',
-      hourCycle: 'h23',
-    }).format(new Date(now)),
-  );
-}
 
 export interface BackupState {
   /** 上次成功备份的日期戳；从未成功为 undefined。 */
