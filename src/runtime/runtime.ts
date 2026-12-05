@@ -31,10 +31,12 @@ export interface RuntimeOptions {
   reach?(turn: Turn): { maySpeak: boolean; door: 'open' | 'closed' } | undefined;
   /** 气泡间隔的行走时间：第 2 条起按长度停顿，像在打字。 */
   pacing: boolean | (() => boolean);
-  /** 开口反应时长：思考产出首个气泡后到发送前停顿的一小段（她"想了
-   *  一下"才说，与思考并行不串行）。装配层按对话账面算热冷注入
-   *  （reactionDelay：2 分钟内有来往 0.8–2s，冷启动/心跳 1–4s）；
-   *  不注入则气泡闭合即发（测试直连）。 */
+  /** 开口反应时长（beta reactionMs 语义）：思考产出首个气泡后到发送前停顿的
+   *  一小段（她"想了一下"才说）。对话轮里它与思考并行——想的时间就是打字
+   *  的时间，只想完剩下的那部分；独处的轮气泡发出前才点亮「输入中」，停顿
+   *  照给。2 分钟内有来往 0.8–2s（热对话，接得快），冷启动/心跳 1–4s，
+   *  判定读对话账面的最近一条 created_at，received/said 都算来往。不注入
+   *  则气泡入队即发（测试直连）。 */
   reactionMs?(peer: string): number;
   /** 当前可用的表情 slug（发送前校验，目录外的贴纸不投递）。 */
   stickerSlugs(): Set<string>;
@@ -284,6 +286,8 @@ export class Runtime {
     // 认领到任务之后才知道这一轮要不要指示（开头的残件清理不经指示）。
     let showsTyping = false;
     let typingEager = false;
+    // 本轮开始想的时刻：对话轮的思考就是她的打字时间，开口反应与之并行。
+    let thinkingAt = Date.now();
     const composing = async (active: boolean): Promise<void> => {
       typingOn = active;
       await Promise.race([
@@ -312,19 +316,22 @@ export class Runtime {
         if (signal.aborted || this.stopped) return false;
       }
       if (first && this.options.reactionMs) {
-        // 首气泡的开口反应（她"想了一下"才说）：与思考并行时这是免费的
-        // 停顿——生成还在进行，不串行加时；等 think 收口后才走到这里
-        // （全量路径）就是一小段人类节奏的延迟。独处的轮到这里才点亮
-        // 「输入中」：亮起的这几秒后面一定跟着一句话。
+        // 首气泡的开口反应（她"想了一下"才说）。对话轮想了多久就抵多久，
+        // 想完再干等一段不是人；独处的轮到这里才点亮「输入中」，亮起的这
+        // 几秒后面一定跟着一句话，停顿照给。
+        const reaction = Math.max(0, this.options.reactionMs(peer));
         if (showsTyping && !typingEager) await composing(true);
-        await pause(Math.max(0, this.options.reactionMs(peer)), signal);
+        await pause(
+          typingEager ? Math.max(0, reaction - (Date.now() - thinkingAt)) : reaction,
+          signal,
+        );
         if (signal.aborted || this.stopped) return false;
       }
       await composing(false);
       if (!this.journal.startDelivery(envelope.id)) return false;
       first = false;
-      // 发送前的同一把清洗尺：渐进与全量路径的气泡都在这里去 markdown
-      // 记号与句末句号——洗的是投递面，账面（历史/回执）保留原样可核实。
+      // 发送前的同一把清洗尺：气泡在这里去 markdown 记号与句末句号——
+      // 洗的是投递面，账面（历史/回执）保留原样可核实。
       const part =
         envelope.part.type === 'text'
           ? { ...envelope.part, text: cleanBubbleText(envelope.part.text ?? '') }
@@ -344,33 +351,13 @@ export class Runtime {
       // 造成乱序重复；failed 是确定性死亡，同轮后续气泡照发。
       return status !== 'unknown';
     };
-    /** 排干当前 pending。返回 false 表示发送链被打断（unknown/领件失败），
-     *  调用方据此决定是否继续后续动作。 */
-    const drain = async (): Promise<boolean> => {
+    /** 排干当前 pending。返回 false 表示发送链被打断（unknown/领件失败）。 */
+    const drain = async (): Promise<void> => {
       while (!signal.aborted && !this.stopped && this.journal.pending(peer).length)
-        if (!(await tryDeliver())) return false;
-      return true;
-    };
-    // 投递泵（#4）：与思考并行跑，渐进气泡闭合即入队、泵立刻领发——
-    // 生成与投递重叠，这是渐进投递的完整意图（beta 双泵的最小等价物）。
-    // 40ms 是空队列的歇息粒度，一整轮思考的空转开销可忽略。
-    let pumping = false;
-    const pump = async (): Promise<void> => {
-      pumping = true;
-      try {
-        while (pumping && !signal.aborted && !this.stopped) {
-          if (!this.journal.pending(peer).length) {
-            await pause(40, signal);
-            continue;
-          }
-          if (!(await tryDeliver())) return;
-        }
-      } finally {
-        pumping = false;
-      }
+        if (!(await tryDeliver())) return;
     };
     // 先清上一轮的残件（前次 work 中断没发完的件），发链断了就整段让路。
-    if (!(await drain())) return;
+    await drain();
     if (signal.aborted || this.stopped) return;
     const job = this.journal.jobs().find((job) => job.peer === peer && job.due_at <= Date.now());
     if (!job) return;
@@ -381,15 +368,12 @@ export class Runtime {
     // true 也必须等待：火后不管的 true 走网络慢了会迟到——false 清完指示
     // 它才到，把指示重新点亮，气泡发完了"输入中"还挂着。
     if (typingEager) await composing(true);
-    const pumpPromise = pump();
+    thinkingAt = Date.now();
     try {
       await this.think(turn, signal);
     } finally {
-      // 停泵并排干本轮残件：think 返回时泵可能停在歇息点上；收尾 drain
-      // 把渐进已入队未领的尾巴与全量 draft 的气泡一次发完。失败的思考
-      // 不回滚已入队的气泡——已经说出口（或已入队）的话是真话。
-      pumping = false;
-      await pumpPromise.catch(() => undefined);
+      // 想完的话一次发出：失败的思考不回滚已入队的气泡——已经说出口
+      // （或已入队）的话是真话。
       await drain();
       // 指示还亮着才收：决定不说/失败/被打断时别让"输入中"挂死；刚被
       // drain 发完的，指示已在发送前清过，不再多发一次取消请求。
@@ -423,7 +407,7 @@ export class Runtime {
       deadlineAt: Date.now() + numeric(this.options.timeoutMs),
       sessionId: turn.peer,
     };
-    // 开口的闸：不能开口的拍，渐进气泡一个都不入队（sink 拒收即停渐进）。
+    // 开口的闸：不能开口的拍，模型给了话也不入队（存成念头，见下）。
     const gate = this.options.reach?.(turn);
     const speakable = gate?.maySpeak !== false;
     try {
@@ -436,9 +420,6 @@ export class Runtime {
         turn.kind === 'diary' || turn.kind === 'tidy' ? [] : await this.history(turn.peer),
         material,
         options,
-        speakable
-          ? { draft: (ordinal, part) => this.journal.draftOne(turn, ordinal, part) }
-          : { draft: () => false },
       );
       signal.throwIfAborted();
       // 门关着她还是给了话：不丢，存成「想说没说出口」的念头——门开了
@@ -460,23 +441,18 @@ export class Runtime {
               .filter(Boolean)
               .join('\n') || '想说点什么，没说出口',
         };
-      // 渐进已收口的轮次（finishDraft 已绑效果）跳过全量 draft；
-      // 表情白名单的静默过滤只走全量路径（渐进轻校验已做）。
-      if (this.journal.turnState(turn.id) === 'running') {
-        // 目录外的表情不是她的表情：静默丢弃，别让一次幻觉变成发不出的死信。
-        const slugs = this.options.stickerSlugs();
-        const parts = thought.parts.filter(
-          (part) => part.type !== 'sticker' || slugs.has(part.slug ?? ''),
-        );
-        if (thought.action === 'speak' && parts.length !== thought.parts.length && !parts.length) {
-          this.journal.fail(turn, '表情不在目录中，气泡全部失效');
-          return;
-        }
-        this.settleSelf(turn.peer, thought);
-        this.journal.draft(turn, parts, thought.effects);
-      } else {
-        this.settleSelf(turn.peer, thought);
+      // 目录外的表情不是她的表情：静默丢弃，别让一次幻觉变成发不出的死信。
+      // draft 落在自己的轮次上：他此刻插话把这一轮作废了，气泡就不入队。
+      const slugs = this.options.stickerSlugs();
+      const parts = thought.parts.filter(
+        (part) => part.type !== 'sticker' || slugs.has(part.slug ?? ''),
+      );
+      if (thought.action === 'speak' && parts.length !== thought.parts.length && !parts.length) {
+        this.journal.fail(turn, '表情不在目录中，气泡全部失效');
+        return;
       }
+      this.settleSelf(turn.peer, thought);
+      this.journal.draft(turn, parts, thought.effects);
       // 门关着的拍里写下的念头都是「想说没说出口」——她自己收住的和被闸
       // 拦下的同样算：提示词让她把话攒进 thought，带回来的承诺对两条路
       // 都得兑现，不能只奖励违规的那条。
@@ -527,11 +503,11 @@ export class Runtime {
 
   /** 聊天/提醒把心跳往后推（「安静期」语义）：心跳的触发条件是「一个节奏
    *  没说话」而不是「距上次心跳一个节奏」——话音刚落她又「主动想起你」
-   *  不是人。必须在气泡全部送达之后调用：渐进投递下 think 返回时尾巴还
-   *  在发送，那时 lastReceived 晚于 lastDelivered，nextBeat 走 5 分钟警觉
-   *  窗，算出来的时刻比现有 beat 还早，「只推迟不提前」就让推迟整个落空
-   *  （实录：15 次聊完 2~20 分钟她又开口）。quietMs 是安静期下限：无论
-   *  节拍怎么算，聊完至少这么久她才可能主动开口。 */
+   *  不是人。必须在气泡全部送达之后调用：只要还有一条没送到，账面上
+   *  lastReceived 就晚于 lastDelivered，nextBeat 走 5 分钟警觉窗，算出来的
+   *  时刻比现有 beat 还早，「只推迟不提前」就让推迟整个落空（实录：15 次
+   *  聊完 2~20 分钟她又开口）。quietMs 是安静期下限：无论节拍怎么算，聊完
+   *  至少这么久她才可能主动开口。 */
   private deferBeat(peer: string): void {
     const beat = this.journal.jobs().find((job) => job.peer === peer && job.kind === 'beat');
     if (!beat) return;

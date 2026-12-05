@@ -210,11 +210,6 @@ const embeddingProbe = () =>
   });
 
 const router = new ModelRouter(() => settings.routes(), httpTransport, {
-  // 流式探测自愈（#8）：渠道"必须流式"的结论落 kernel_settings，重启不丢。
-  // 键带渠道指纹（格式+地址+模型+密钥），换渠道自动失效。
-  streamRestore: (fingerprint) =>
-    journal.setting<string | undefined>(`probe:stream:${fingerprint}`, undefined) === 'required',
-  streamPersist: (fingerprint) => journal.setSetting(`probe:stream:${fingerprint}`, 'required'),
   observe: ({ channel, model, completion, error }) => {
     if (completion)
       journal.recordUsage(

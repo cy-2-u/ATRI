@@ -49,8 +49,9 @@ export interface RequestOptions {
   signal?: AbortSignal;
   deadlineAt: number;
   sessionId?: string;
-  /** 渐进投递的增量回调：正文 delta 逐段透传（SSE 流式）。缺席 = 非流式。 */
-  onDelta?: (delta: string) => void;
+  /** 结构化输出：把模型正文约束成这个 JSON Schema。只有支持它的协议会带上
+   *  （见 http.ts）；渠道不认时路由器当轮摘掉重试（见 router.ts）。 */
+  schema?: { name: string; schema: Record<string, unknown> };
 }
 
 export interface Model {
@@ -63,8 +64,8 @@ export class RequestError extends Error {
     readonly kind: 'transport' | 'http' | 'protocol' | 'budget' | 'capability',
     readonly status?: number,
     readonly retryAfterMs?: number,
-    /** 渠道拒绝时的原始响应体（流式探测自愈用）：400 + 错误体含 "stream"
-     *  是"此渠道必须流式"的确定性证据，探测错误 ≠ 不支持。 */
+    /** 渠道拒绝时的原始响应体（结构化输出探测自愈用）：400 + 错误体点名
+     *  schema/format 是"此渠道不认结构化输出"的证据。 */
     readonly body?: string,
   ) {
     super(message);

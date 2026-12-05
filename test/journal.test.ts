@@ -300,23 +300,23 @@ test('终态念头超龄退场，idle 的一律保留', () => {
 
 test('过程数据退场：终态轮次连投递件与效果行一起走，未结算的 ready 与事件不动', () => {
   const env = fixture();
+  const state = (turn: { id: string }) =>
+    String(env.journal.db.prepare('SELECT state FROM kernel_turns WHERE id=?').get(turn.id)!.state);
   try {
     // other：气泡在队里等发送、效果还没结算（ready + pending）——必须保留。
     const live = env.journal.begin('other', 'chat');
-    env.journal.draftOne(live, 0, { type: 'text', text: '等发送' });
-    env.journal.finishDraft(live, {});
+    env.journal.draft(live, [{ type: 'text', text: '等发送' }], {});
     env.advance();
     // 草稿就绪、还没来得及发他就插话：气泡作废，这一轮却永远挂在 ready。
     const stuck = env.journal.begin('peer', 'chat');
     assert.equal(env.journal.draft(stuck, [{ type: 'text', text: '被打断的话' }]), true);
     env.journal.receive('peer', '1', '插话');
-    assert.equal(env.journal.turnState(stuck.id), 'ready');
+    assert.equal(state(stuck), 'ready');
     env.advance();
-    // 想到一半他插话：superseded，渐进草稿作废。
+    // 想到一半他插话：superseded。
     const mid = env.journal.begin('peer', 'chat');
-    env.journal.draftOne(mid, 0, { type: 'text', text: '想到一半' });
     env.journal.receive('peer', '2', '又插话');
-    assert.equal(env.journal.turnState(mid.id), 'superseded');
+    assert.equal(state(mid), 'superseded');
     env.advance();
     // 正常说完送达：done。
     const done = env.journal.begin('peer', 'chat');
@@ -324,7 +324,7 @@ test('过程数据退场：终态轮次连投递件与效果行一起走，未�
     const envelope = env.journal.pending('peer')[0]!;
     assert.equal(env.journal.startDelivery(envelope.id), true);
     env.journal.delivery(envelope.id, 'sent');
-    assert.equal(env.journal.turnState(done.id), 'done');
+    assert.equal(state(done), 'done');
     // 8 天后：上面的超龄；other 仍在等发送，fresh 是刚说完的新轮次。
     for (let i = 0; i < 8; i++) env.advance(86_400_000);
     const fresh = env.journal.begin('peer', 'chat');
@@ -348,7 +348,7 @@ test('过程数据退场：终态轮次连投递件与效果行一起走，未�
     }
     // 她的历史是事件表：一条不少，清理只动过程数据。
     assert.equal(events(), before);
-    assert.equal(env.journal.turnState(live.id), 'ready');
+    assert.equal(state(live), 'ready');
     assert.equal(env.journal.pruneTerminal(7 * 86_400_000), 0);
   } finally {
     env.close();
@@ -458,8 +458,8 @@ test('待补嵌入计数不随一批语料的上限截断', () => {
 test('referencedMedia 并入 outbox 在途件：正在发的图不被当孤儿', () => {
   const env = fixture();
   try {
-    // 渐进/全量路径落进 outbox 的图气泡：还没送达（无 said 事件），清扫
-    // 跑在这条投递中间时不能把它删了。
+    // 落进 outbox 的图气泡：还没送达（无 said 事件），清扫跑在这条投递
+    // 中间时不能把它删了。
     env.journal.receive('peer', '1', '画一张');
     const turn = env.journal.begin('peer', 'chat');
     env.journal.draft(turn, [{ type: 'image', path: 'media/in-flight.png' }]);

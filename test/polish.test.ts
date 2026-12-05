@@ -1,23 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { setTimeout as delay } from 'node:timers/promises';
 import {
   inSleepMinutes,
   jitteredSleepWindow,
   nextWakeAfter,
   sleepWindow,
 } from '../src/domain/rhythm.js';
-import {
-  cleanBubbleText,
-  reactionDelay,
-  Runtime,
-  trailingDebounce,
-} from '../src/runtime/runtime.js';
-import { Journal } from '../src/storage/journal.js';
-import { Mind } from '../src/domain/mind.js';
-import { lifeTools } from '../src/domain/tools.js';
+import { cleanBubbleText, reactionDelay, trailingDebounce } from '../src/runtime/runtime.js';
 
-// beta 移植四件（气泡清洗/半句等待/抖动守恒/并行投递泵）的行为面。
+// beta 移植三件（气泡清洗/半句等待/抖动守恒）的行为面。
 
 test('气泡清洗：markdown 记号剥离、句末句号收敛、省略号保留', () => {
   assert.equal(cleanBubbleText('**加粗**文字'), '加粗文字');
@@ -83,155 +74,6 @@ test('开口反应：热对话 0.8–2s，冷启动/心跳 1–4s', () => {
   assert.ok(reactionDelay(now - 300_000, now, () => 0) >= 1000);
   assert.ok(reactionDelay(now - 300_000, now, () => 0.999) <= 4000);
   assert.ok(reactionDelay(undefined, now, () => 0) >= 1000); // 无来往=冷
-});
-
-test('并行投递泵：渐进气泡闭合即发，不等整轮思考收口', async () => {
-  const journal = new Journal(':memory:');
-  let runtime: Runtime | undefined;
-  try {
-    journal.receive('peer', 'one', '给我讲个三段的小故事');
-    const sent: string[] = [];
-    let round = 0;
-    // 慢思考：每个气泡闭合点之间留间隙，泵有窗口在整轮 JSON 生成完之前领发。
-    const mind = new Mind(
-      {
-        async complete(_messages, _tools, opts) {
-          round++;
-          const full = JSON.stringify({
-            action: 'speak',
-            parts: [
-              { type: 'text', text: '第一段' },
-              { type: 'text', text: '第二段' },
-              { type: 'text', text: '第三段' },
-            ],
-          });
-          // 四个分片，每片之间歇 60ms：第一气泡闭合（cut 18）在全文吐完前。
-          const cuts = [18, 60, 95, full.length];
-          let cursor = 0;
-          for (const cut of cuts) {
-            opts.onDelta?.(full.slice(cursor, cut));
-            cursor = cut;
-            await delay(60);
-          }
-          return {
-            message: { role: 'assistant' as const, content: full },
-            usage: { input: 10, output: 5, cached: 0 },
-          };
-        },
-      },
-      journal,
-      lifeTools(journal, {}),
-      '',
-      () => 24_000,
-    );
-    runtime = new Runtime(journal, mind, {
-      persona: () => '人格',
-      material: () => ({}),
-      send: (_peer, part) => {
-        sent.push(part.type === 'text' ? (part.text ?? '') : `[${part.type}]`);
-        return Promise.resolve('sent' as const);
-      },
-      nextBeat: () => undefined,
-      onComposing: () => Promise.resolve(),
-      onError: () => {},
-      debounceMs: 5,
-      timeoutMs: 20_000,
-      concurrency: 2,
-      pacing: false,
-      stickerSlugs: () => new Set<string>(),
-      vision: () => false,
-      readFile: () => Promise.resolve(undefined),
-    });
-    runtime.start();
-    const end = Date.now() + 15_000;
-    while (Date.now() < end && sent.length < 3) await delay(10);
-    assert.deepEqual(sent, ['第一段', '第二段', '第三段']);
-    // 全链路无失败：泵送与收口对账没有踩出账面问题。
-    assert.equal(journal.events('peer', ['failure']).length, 0);
-  } finally {
-    await runtime?.stop();
-    journal.close();
-  }
-});
-
-test('收口竞态不丢账：气泡全部发出后才收口，expressed 效果直提落账', async () => {
-  const journal = new Journal(':memory:');
-  let runtime: Runtime | undefined;
-  try {
-    journal.receive('peer', 'one', '我昨天说的那件事你还记得吗');
-    // 她有一个期待表达的念头。
-    const thought = {
-      id: 't1',
-      topic: '约定回响',
-      meaning: '他昨天说今天要来',
-      sources: [],
-      evidence: 'e1',
-      state: 'idle' as const,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    journal.saveThought('peer', thought);
-    let round = 0;
-    // 发送极快（气泡入队即被领走），思考收口时 pending 已空——finishDraft
-    // 的空绑定兜底必须把效果直接落账。
-    const mind = new Mind(
-      {
-        async complete(_messages, _tools) {
-          round++;
-          return {
-            message: {
-              role: 'assistant' as const,
-              content: JSON.stringify({
-                action: 'speak',
-                parts: [{ type: 'text', text: '我记得呀' }],
-                effects: { expressed: ['t1'] },
-              }),
-            },
-            usage: { input: 10, output: 5, cached: 0 },
-          };
-        },
-      },
-      journal,
-      lifeTools(journal, {}),
-      '',
-      () => 24_000,
-    );
-    runtime = new Runtime(journal, mind, {
-      persona: () => '人格',
-      material: () => ({}),
-      send: () => Promise.resolve('sent' as const),
-      nextBeat: () => undefined,
-      onComposing: () => Promise.resolve(),
-      onError: () => {},
-      debounceMs: 5,
-      timeoutMs: 20_000,
-      concurrency: 2,
-      pacing: false,
-      stickerSlugs: () => new Set<string>(),
-      vision: () => false,
-      readFile: () => Promise.resolve(undefined),
-    });
-    runtime.start();
-    const end = Date.now() + 15_000;
-    while (
-      Date.now() < end &&
-      journal.thoughts('peer').find((item) => item.id === 't1')?.state !== 'expressed'
-    )
-      await delay(10);
-    assert.equal(
-      journal.thoughts('peer').find((item) => item.id === 't1')?.state,
-      'expressed',
-      '效果必须落账',
-    );
-    // 气泡确实发出（没有因收口竞态被卡住）。
-    assert.equal(
-      journal.events('peer', ['said']).some((event) => event.content.includes('我记得呀')),
-      true,
-    );
-  } finally {
-    await runtime?.stop();
-    journal.close();
-  }
 });
 
 test('睡眠窗折拍：窗内的下一拍折到醒来时刻（钟表睡觉，晚安不参与判定）', () => {

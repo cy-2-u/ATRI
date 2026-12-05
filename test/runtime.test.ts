@@ -360,31 +360,32 @@ test('聊完有安静期：落在 quietMs 里的心跳托到下限，更晚的�
   }
 });
 
-test('渐进气泡还在发送时不算聊完：安静期从最后一条送达起算', async () => {
-  // think 返回时尾巴还在发送：此刻 lastReceived 晚于 lastDelivered，
-  // 节拍落在 5 分钟警觉窗——推迟若在这里做就整个落空。
+test('聊完的定义是气泡全部送达：安静期从最后一条送达起算', async () => {
+  // 只要还有一条没送到，账面上 lastReceived 晚于 lastDelivered，节拍落在
+  // 5 分钟警觉窗——推迟若在发送途中做就整个落空。
   const quietMs = 25 * 60_000;
   const sentAt: number[] = [];
   const askedAt: number[] = [];
-  const streamed: Model = {
-    async complete(_messages, _tools, opts) {
-      const full = JSON.stringify({
-        action: 'speak',
-        parts: [
-          { type: 'text', text: '先说' },
-          { type: 'text', text: '再说' },
-        ],
-        effects: {},
-      });
-      opts.onDelta?.(full);
+  const twoBubbles: Model = {
+    async complete() {
       return {
-        message: { role: 'assistant', content: full },
+        message: {
+          role: 'assistant',
+          content: JSON.stringify({
+            action: 'speak',
+            parts: [
+              { type: 'text', text: '先说' },
+              { type: 'text', text: '再说' },
+            ],
+            effects: {},
+          }),
+        },
         usage: { input: 1, output: 1, cached: 0 },
       };
     },
   };
   const env = setup(
-    streamed,
+    twoBubbles,
     async () => {
       await delay(40);
       sentAt.push(Date.now());
@@ -419,24 +420,25 @@ test('渐进气泡还在发送时不算聊完：安静期从最后一条送达�
 test('门关着的拍不说话：气泡不入队，想说的话存成念头等门开', async () => {
   // 心跳让她活着，不是催她开口：材料判定这一拍说不上话，模型照样给了
   // 两条气泡——一个字都不能发出去，但话不丢。
-  const streamed: Model = {
-    async complete(_messages, _tools, opts) {
-      const full = JSON.stringify({
-        action: 'speak',
-        parts: [
-          { type: 'text', text: '早' },
-          { type: 'text', text: '想你了' },
-        ],
-        effects: {},
-      });
-      opts.onDelta?.(full);
+  const speakAnyway: Model = {
+    async complete() {
       return {
-        message: { role: 'assistant', content: full },
+        message: {
+          role: 'assistant',
+          content: JSON.stringify({
+            action: 'speak',
+            parts: [
+              { type: 'text', text: '早' },
+              { type: 'text', text: '想你了' },
+            ],
+            effects: {},
+          }),
+        },
         usage: { input: 1, output: 1, cached: 0 },
       };
     },
   };
-  const env = setup(streamed, async () => 'sent', {
+  const env = setup(speakAnyway, async () => 'sent', {
     reach: (turn) =>
       turn.peer === 'shut' ? { maySpeak: false, door: 'closed' as const } : undefined,
   });

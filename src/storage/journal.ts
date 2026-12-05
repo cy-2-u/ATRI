@@ -319,7 +319,7 @@ export class Journal {
 
   /** 表达效果落库的那一行。校验松绑（用户裁决 2026-11-26：她乐意说个假
    *  的就让她说，不拦）：expressed/asked 引用失效对象不再打回整轮——坏
-   *  引用静默剔除，快照只记真实存在的对象。全量 draft 与渐进收口共用。 */
+   *  引用静默剔除，快照只记真实存在的对象。 */
   private effectRow(peer: string, effects: Record<string, unknown>): string {
     const thoughts = this.thoughts(peer);
     const commitments = this.commitments(peer);
@@ -352,70 +352,6 @@ export class Journal {
         "SELECT id,turn_id AS turn,peer,ordinal,part,status FROM kernel_outbox WHERE peer=? AND status='pending' ORDER BY created_at,turn_id,ordinal",
       ).all(peer) as unknown as EnvelopeRow[]
     ).map(toEnvelope);
-  }
-
-  /** 渐进投递的对账读数：思考收口后 runtime 靠 turn 状态区分「渐进已收口
-   *  （ready/done，勿再全量 draft）」与「走全量路径（仍 running）」。 */
-  turnState(turnId: string): string | undefined {
-    const row = this.statement('SELECT state FROM kernel_turns WHERE id=?').get(turnId);
-    return row ? String(row.state) : undefined;
-  }
-
-  /** 渐进投递的单气泡草稿：思考仍在进行（turn running），气泡闭合即入队
-   *  ——投递循环下一圈就能发出去。effects 暂存空（记账字段等全量收口时
-   *  由 finishDraft 绑定），表达效果尚未生效所以 turn 不转 ready。 */
-  draftOne(turn: Turn, ordinal: number, part: Bubble): boolean {
-    return this.transaction(() => {
-      if (!this.live(turn)) return false;
-      this.statement(
-        "INSERT INTO kernel_outbox(id,turn_id,peer,ordinal,part,status,created_at) VALUES(?,?,?,?,?,'pending',?)",
-      ).run(randomUUID(), turn.id, turn.peer, ordinal, JSON.stringify(part), this.now());
-      return true;
-    });
-  }
-
-  /** 渐进草稿回滚（工具轮）：思考没到最终轮，已入队的气泡全部撤回。
-   *  只撤 pending——已经在发的（sending）撤不动，让它走完自然终态。 */
-  cancelDrafts(turnId: string): void {
-    this.statement("DELETE FROM kernel_outbox WHERE turn_id=? AND status='pending'").run(turnId);
-  }
-
-  /** 渐进收口：思考完成，把本 turn 的表达效果绑定到最后一个气泡上并转
-   *  done（无气泡）/ready（有气泡待发）。与全量 draft 的账面语义一致。 */
-  finishDraft(turn: Turn, effects: Record<string, unknown>): boolean {
-    return this.transaction(() => {
-      if (!this.live(turn)) return false;
-      const upsert =
-        'INSERT INTO kernel_effects(turn_id,value,ordinal) VALUES(?,?,?) ON CONFLICT(turn_id) DO UPDATE SET value=excluded.value,ordinal=excluded.ordinal';
-      const pending = this.pending(turn.peer).filter((envelope) => envelope.turn === turn.id);
-      const last = pending.at(-1);
-      if (last) {
-        this.statement(upsert).run(turn.id, this.effectRow(turn.peer, effects), last.ordinal);
-        this.statement("UPDATE kernel_turns SET state='ready' WHERE id=?").run(turn.id);
-        return true;
-      }
-      // 气泡已被并行投递泵全部领走（#4）：无 pending 可绑。按"是否仍有
-      // 在途件"分两路——仍有 sending/unknown/failed 的先落未提交效果行，
-      // 由 commitEffects 在送达时结算（与全量路径账面语义一致）；全部
-      // 已送达的就地直接结算，效果不因泵先发而丢账。
-      const rows = this.statement(
-        'SELECT ordinal,status FROM kernel_outbox WHERE turn_id=? ORDER BY ordinal',
-      ).all(turn.id) as unknown as { ordinal: number; status: string }[];
-      const maxOrdinal = rows.length ? Number(rows.at(-1)!.ordinal) : 0;
-      if (rows.length && rows.some((row) => String(row.status) !== 'sent')) {
-        this.statement(upsert).run(turn.id, this.effectRow(turn.peer, effects), maxOrdinal);
-        this.statement("UPDATE kernel_turns SET state='ready' WHERE id=?").run(turn.id);
-      } else if (rows.length) {
-        this.statement(
-          'INSERT OR REPLACE INTO kernel_effects(turn_id,value,ordinal) VALUES(?,?,?)',
-        ).run(turn.id, this.effectRow(turn.peer, effects), maxOrdinal);
-        this.commitEffects(turn.id, turn.peer, maxOrdinal);
-        this.statement("UPDATE kernel_turns SET state='done' WHERE id=?").run(turn.id);
-      } else {
-        this.statement("UPDATE kernel_turns SET state='done' WHERE id=?").run(turn.id);
-      }
-      return true;
-    });
   }
 
   /** 发送失败待确认/未收场的件（unknown 封通道，failed 是刚死还没有
@@ -482,9 +418,7 @@ export class Journal {
       const unresolved = this.statement(
         "SELECT id FROM kernel_outbox WHERE turn_id=? AND status IN ('pending','sending','unknown')",
       ).get(String(row.turn_id));
-      // 只收口 ready（全量/渐进已绑定效果的终态）。running 不得抢标 done：
-      // 投递泵会在思考收口（finishDraft）之前发完渐进气泡，此时 turn 仍
-      // running——标了 done 收口校验就永远失败，整轮被误判作废。
+      // 这一轮的投递件全部终态：ready 转 done。
       if (!unresolved)
         this.statement("UPDATE kernel_turns SET state='done' WHERE id=? AND state='ready'").run(
           String(row.turn_id),
@@ -495,8 +429,7 @@ export class Journal {
 
   /** 效果对账提交：气泡送达（status='sent'）时把该气泡绑定的表达效果落账
    *  ——expressed 快照转 expressed、asked 约定盖 askedAt、提醒冷却重置。
-   *  从 delivery 内联逻辑抽出（#4 泵送拆分：runtime 排干循环只管发送，
-   *  账面动作收拢在这一个入口），语义与抽出前逐行一致。 */
+   *  runtime 的发送循环只管发送，账面动作收拢在这一个入口。 */
   private commitEffects(turnId: string, peer: string, ordinal: number): void {
     const effect = this.statement(
       'SELECT value FROM kernel_effects WHERE turn_id=? AND ordinal=?',
@@ -1254,7 +1187,7 @@ export class Journal {
   }
 
   /** 退役拍型的遗留排期清理：老库升级后 kernel_jobs 里可能还躺着 world
-   *  排期，不删的话 pump 会按旧时刻把它 claim 成一个幽灵拍。 */
+   *  排期，不删的话调度会按旧时刻把它 claim 成一个幽灵拍。 */
   retireJobs(kind: string): void {
     this.statement('DELETE FROM kernel_jobs WHERE kind=?').run(kind);
   }

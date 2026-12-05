@@ -99,7 +99,7 @@ test('结构错误仅修复一次，不能无限请求', async () => {
   const model: Model = {
     async complete() {
       calls++;
-      return output('bad json');
+      return output('{"action":"speak","parts":[');
     },
   };
   try {
@@ -114,6 +114,114 @@ test('结构错误仅修复一次，不能无限请求', async () => {
       ),
     );
     assert.equal(calls, 2);
+  } finally {
+    journal.close();
+  }
+});
+
+test('纯文本就是她说的话：一行一条气泡，不为格式多跑一轮', async () => {
+  // 渠道不支持结构化输出时，模型多半直接说人话。此前这被判成「结构不合法」
+  // 丢掉，再花一轮修复——修复指令只让改结构，念头心情跟着一起没了。
+  const journal = new Journal(':memory:');
+  let calls = 0;
+  const model: Model = {
+    async complete() {
+      calls++;
+      return output('那你呢，晚上吃上饭了没\n[表情：困]早点睡');
+    },
+  };
+  try {
+    const mind = new Mind(
+      model,
+      journal,
+      [],
+      '',
+      () => 24_000,
+      {},
+      (query) => (query === '困' ? 'sleepy' : undefined),
+    );
+    const thought = await mind.think(
+      journal.begin('peer', 'chat'),
+      'person',
+      [],
+      {},
+      { deadlineAt: Date.now() + 1000 },
+    );
+    assert.equal(calls, 1);
+    assert.equal(thought.action, 'speak');
+    assert.deepEqual(thought.parts, [
+      { type: 'text', text: '那你呢，晚上吃上饭了没' },
+      { type: 'sticker', slug: 'sleepy' },
+      { type: 'text', text: '早点睡' },
+    ]);
+  } finally {
+    journal.close();
+  }
+});
+
+test('夜里的纯文本是跑题：照旧走修复，修不好就失败', async () => {
+  // 日记与整理不说话，那里的纯文本不是「她想说的话」。
+  const journal = new Journal(':memory:');
+  let calls = 0;
+  const model: Model = {
+    async complete() {
+      calls++;
+      return output('今天过得挺好');
+    },
+  };
+  try {
+    const mind = new Mind(model, journal);
+    await assert.rejects(
+      mind.think(
+        journal.begin('peer', 'diary'),
+        'person',
+        [],
+        {},
+        { deadlineAt: Date.now() + 1000 },
+      ),
+    );
+    assert.equal(calls, 2);
+  } finally {
+    journal.close();
+  }
+});
+
+test('思考请求带结构化输出约束，工具往返的每一轮都带', async () => {
+  // 提示词约束不了这个模型（历史是纯文本，它就照着说人话），格式靠解码层保证。
+  const journal = new Journal(':memory:');
+  const carried: boolean[] = [];
+  const model: Model = {
+    async complete(messages, _tools, options) {
+      carried.push(options.schema?.name === 'thought' && options.schema.schema.type === 'object');
+      return messages.at(-1)?.role === 'tool'
+        ? output(silent)
+        : {
+            ...output(''),
+            message: {
+              role: 'assistant',
+              content: '',
+              calls: [{ id: 'a', name: 'peek', arguments: {} }],
+            },
+          };
+    },
+  };
+  try {
+    const mind = new Mind(model, journal, [
+      {
+        definition: { name: 'peek', description: 'peek', parameters: { type: 'object' } },
+        async execute() {
+          return { n: 1 };
+        },
+      },
+    ]);
+    await mind.think(
+      journal.begin('peer', 'chat'),
+      'person',
+      [],
+      {},
+      { deadlineAt: Date.now() + 1000 },
+    );
+    assert.deepEqual(carried, [true, true]);
   } finally {
     journal.close();
   }

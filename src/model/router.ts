@@ -33,10 +33,6 @@ export interface RouterOptions {
   now?: () => number;
   sleep?: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
   random?: () => number;
-  /** 渠道流式偏好的持久读写字段（#8 流式探测自愈）：缺省走内存。
-   *  restore 返回 'required' 表示该渠道已被探测出"必须流式"。 */
-  streamRestore?: (fingerprint: string) => boolean | undefined;
-  streamPersist?: (fingerprint: string) => void;
   observe?: (event: {
     channel: Channel;
     model: string;
@@ -57,9 +53,10 @@ export class ModelRouter implements Model {
   private state?: State;
   private readonly now: () => number;
   private readonly sleep: NonNullable<RouterOptions['sleep']>;
-  /** 已知必须流式的渠道指纹（#8 流式探测自愈，beta streamProbeKey 语义）。
-   *  每进程查一次持久层，探测命中后写回并更新内存集合。 */
-  private readonly streamRequired = new Set<string>();
+  /** 已知不认结构化输出的渠道指纹：探测命中一次（400 + 错误体点名
+   *  schema/format）本轮就摘掉 schema 重试，此后这个进程不再带。只活在
+   *  内存——换渠道即失效，重启重新探测，代价是每条渠道最多一个被拒的请求。 */
+  private readonly plain = new Set<string>();
 
   constructor(
     private readonly routes: () => Routes,
@@ -74,14 +71,6 @@ export class ModelRouter implements Model {
     return createHash('sha256')
       .update(JSON.stringify([endpoint.format, endpoint.baseUrl, endpoint.model, endpoint.apiKey]))
       .digest('hex');
-  }
-
-  private streamIsRequired(endpoint: Endpoint): boolean {
-    const fingerprint = this.fingerprint(endpoint);
-    if (!this.streamRequired.has(fingerprint) && this.options.streamRestore?.(fingerprint)) {
-      this.streamRequired.add(fingerprint);
-    }
-    return this.streamRequired.has(fingerprint);
   }
 
   private current(endpoint: Endpoint): State {
@@ -106,36 +95,30 @@ export class ModelRouter implements Model {
   ): Promise<Completion> {
     checkRequest(endpoint, messages, tools);
     let failure: unknown;
-    // 流式探测自愈（#8）：已知"必须流式"的渠道直接流式起步；非流式被
-    // 400+stream 拒绝时本轮切流式重试一次并永久记住（beta streamProbe
-    // 语义——只有这种确定性证据才写回，探测错误 ≠ 不支持）。
-    let stream = this.streamIsRequired(endpoint);
+    const fingerprint = this.fingerprint(endpoint);
+    let request =
+      options.schema && !this.plain.has(fingerprint) ? options : { ...options, schema: undefined };
     for (let index = 0; index <= endpoint.retries; index++) {
       abortCheck(options, this.now());
       try {
-        const completion = await this.transport(
-          endpoint,
-          messages,
-          tools,
-          stream ? { ...options, onDelta: options.onDelta ?? (() => undefined) } : options,
-        );
+        const completion = await this.transport(endpoint, messages, tools, request);
         abortCheck(options, this.now());
         const result = { ...completion, channel, model: endpoint.model };
         this.options.observe?.({ channel, model: endpoint.model, completion: result });
         return result;
       } catch (error) {
         options.signal?.throwIfAborted();
-        // 渠道点名要流式：切流式重试（不计入 retries 的失败链），永久记住。
+        // 渠道点名不认结构化输出：摘掉 schema 重试（不计入 retries 的失败链），
+        // 这个进程里该渠道不再带。
         if (
-          !stream &&
+          request.schema &&
           error instanceof RequestError &&
           error.status === 400 &&
-          (error.body ?? '').toLowerCase().includes('stream')
+          /schema|format/i.test(error.body ?? '')
         ) {
-          stream = true;
-          this.streamRequired.add(this.fingerprint(endpoint));
-          this.options.streamPersist?.(this.fingerprint(endpoint));
-          index--; // 重试不消耗正式重试额度
+          this.plain.add(fingerprint);
+          request = { ...options, schema: undefined };
+          index--;
           continue;
         }
         if (this.now() >= options.deadlineAt) throw error;

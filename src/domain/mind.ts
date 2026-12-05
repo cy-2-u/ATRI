@@ -8,7 +8,6 @@ import {
 import { createHash } from 'node:crypto';
 import { Journal, type Bubble, type Turn } from '../storage/journal.js';
 import { fitContext } from './context.js';
-import { JsonStreamParser } from '../stream.js';
 
 /** 参数规范化（beta canonical 语义）：键排序递归序列化——模型把同一参数
  *  换个键序重发也命中同一签名，幂等不被键序击穿。 */
@@ -20,12 +19,6 @@ function canonicalArgs(value: unknown): string {
       .map(([key, item]) => `${JSON.stringify(key)}:${canonicalArgs(item)}`)
       .join(',')}}`;
   return JSON.stringify(value);
-}
-
-/** 渐进投递的落账口：气泡闭合且轻校验通过即入队（不等整轮 JSON）。
- *  返回是否入队成功——失败（turn 已被新消息作废等）触发渐进降级。 */
-export interface BubbleSink {
-  draft(ordinal: number, part: Bubble): boolean;
 }
 
 export interface ToolHandler {
@@ -57,6 +50,60 @@ const protocol = `需要工具时调用工具；工具与资料只是材料，�
 {"action":"speak|muse|nothing","parts":[{"type":"text","text":"内容"}],"thought":"未表达的念头，可省略","activity":"此刻在做什么的更新，可省略","pursuit":"在追的事的更新，可省略","moodPulse":{"valence":-1到1,"energy":-1到1,"patience":-1到1,"reason":"简短原因，可省略"},"effects":{"expressed":["已表达的念头 id"],"asked":["本轮真正问到的约定 id"]}}
 
 parts 最多六条；speak 至少一条，muse/nothing 必须为空。图片用 {"type":"image","path":"真实存在的沙箱相对路径"}（先用 list_files 确认）；表情用 {"type":"sticker","slug":"资料目录里真实存在的 slug"}；文字里绝不出现 [表情：…] 这类系统标注格式。effects 只能引用资料中确实看到的对象 id，没有就省略。工具里的时间参数给带时区的 ISO 时间（如 2026-07-01T20:00:00+08:00），时区换算不用你算。moodPulse 是这一拍心里的真实起伏：判断依据是这段经历的内容与语境，如实给，没有波动就省略；reason 写给系统不是台词，绝不出现在 parts 里。activity 是"此刻在做什么"的更新，没有就省略；pursuit 只在真的想立/更新/放下时出现（放下写空字符串）。mode 是 beat 或 reminder 时你在过自己的日子，action 默认 nothing 或 muse；资料 reach 的 maySpeak 不是 true 时 speak 无效（会被存成念头），想对他说的话写进 thought。`;
+
+/** 思考结果的结构约束（JSON Schema 结构化输出）：解码层保证第一遍输出就是
+ *  合法 JSON，工具调用照常发得出。只靠提示词里的「只返回 JSON」约束不了这个
+ *  模型——历史里的旧回复都是纯文本，它跟着上下文的样子直接说人话，实测
+ *  提示词放哪都是 0/24 合规，每一轮都得走结构修复轮：多一次调用、多等
+ *  几秒，修复指令还让它把 thought/moodPulse/activity 全部丢掉。 */
+const THOUGHT_SCHEMA: NonNullable<RequestOptions['schema']> = {
+  name: 'thought',
+  schema: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['speak', 'muse', 'nothing'] },
+      parts: {
+        type: 'array',
+        maxItems: 6,
+        items: {
+          type: 'object',
+          properties: {
+            type: { type: 'string', enum: ['text', 'sticker', 'image'] },
+            text: { type: 'string' },
+            slug: { type: 'string' },
+            path: { type: 'string' },
+          },
+          required: ['type'],
+          additionalProperties: false,
+        },
+      },
+      thought: { type: 'string' },
+      activity: { type: 'string' },
+      pursuit: { type: 'string' },
+      moodPulse: {
+        type: 'object',
+        properties: {
+          valence: { type: 'number' },
+          energy: { type: 'number' },
+          patience: { type: 'number' },
+          reason: { type: 'string' },
+        },
+        required: ['valence', 'energy', 'patience'],
+        additionalProperties: false,
+      },
+      effects: {
+        type: 'object',
+        properties: {
+          expressed: { type: 'array', items: { type: 'string' } },
+          asked: { type: 'array', items: { type: 'string' } },
+        },
+        additionalProperties: false,
+      },
+    },
+    required: ['action', 'parts'],
+    additionalProperties: false,
+  },
+};
 
 const clampAxis = (value: unknown): number => {
   const n = Number(value);
@@ -96,14 +143,37 @@ function splitInlineStickers(
   return out;
 }
 
+/** speak 的纯文本通道：渠道不支持结构化输出时，她多半干脆说了一句人话——
+ *  那就是她说的话，一行一条气泡，不为格式再跑一轮修复（修复指令只让改
+ *  结构，念头、心情、在做的事跟着一起没了）。 */
+function plainThought(text: string, stickerQuery?: (query: string) => string | undefined): Thought {
+  const parts = text
+    .split(/\r?\n/)
+    .flatMap((line) => {
+      const body = line.trim();
+      return body
+        ? stickerQuery
+          ? splitInlineStickers(body, stickerQuery)
+          : [{ type: 'text' as const, text: body }]
+        : [];
+    })
+    .slice(0, 6);
+  if (!parts.length) throw new Error('思考结果缺少正文');
+  return { action: 'speak', parts, effects: {} };
+}
+
 export function parseThought(
   text: string,
   stickerQuery?: (query: string) => string | undefined,
+  /** 这一轮允不允许纯文本发言：夜里的日记与整理不说话，那里的纯文本是跑题。 */
+  plain = true,
 ): Thought {
   const cleaned = text
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/, '');
+  if (plain && cleaned && !cleaned.startsWith('{') && !cleaned.startsWith('['))
+    return plainThought(cleaned, stickerQuery);
   const value: unknown = JSON.parse(cleaned);
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error('思考结果必须是对象');
@@ -221,7 +291,6 @@ export class Mind {
     history: Message[],
     material: unknown,
     options: RequestOptions,
-    sink?: BubbleSink,
   ): Promise<Thought> {
     const rules = typeof this.rules === 'function' ? this.rules() : this.rules;
     const system = [persona.trim(), rules.trim(), protocol].filter(Boolean).join('\n\n');
@@ -233,92 +302,20 @@ export class Mind {
     const definitions = this.definitions(turn.kind);
     messages = fitContext(messages, definitions, this.inputBudget());
     const allowedNames = new Set(definitions.map((tool) => tool.name));
+    // 思考结果走结构化输出：路由器按渠道能力带上或摘掉 schema。
+    const request: RequestOptions = { ...options, schema: THOUGHT_SCHEMA };
     let used = 0,
       repaired = false;
-    // 渐进状态：气泡闭合即轻校验入队；工具轮回滚、修复轮停渐进（已发的气泡不重投）。
-    // progressiveCount 是闭合总数（通过+丢弃），修复轮据此剪掉数量漂移的新气泡。
-    let progressiveCount = 0;
-    let progressive: { dropped: Set<number>; droppedCount: number; sealed: boolean } | undefined;
-    let draftsLive = false; // 本轮渐进气泡已在 outbox（工具轮需回滚）
-    const resetProgressive = (): void => {
-      if (sink && !repaired && turn.kind !== 'diary' && turn.kind !== 'tidy')
-        progressive = { dropped: new Set(), droppedCount: 0, sealed: false };
-      else progressive = undefined;
-    };
     // 轮数上限 = 工具轮上限 + 最终输出 + 一次结构修复：用满 4 次工具后
     // JSON 出错的轮次，修复得有位置——此前上限 5，用满工具就只剩失败。
     for (let round = 0; round < 6; round++) {
-      abortCheck(options);
-      resetProgressive();
-      let index = 0; // 模型 JSON 的 parts 下标计数（闭包共享）
-      // 围栏剥离状态：模型偶尔违规加代码围栏——剥掉再喂解析器，否则渐进全灭。
-      let fed = false;
-      let prefixBuf = '';
-      let parser: JsonStreamParser | undefined;
-      if (progressive) {
-        parser = new JsonStreamParser((element) => {
-          if (!progressive || progressive.sealed) return;
-          const i = index++;
-          try {
-            // 轻校验 = 全量解析的气泡规则前移（type/text/slug/path/围栏捞回）
-            // + 表情目录门（全量路径由 runtime 的 stickerSlugs 兜底，渐进层
-            // 在这里拦：目录外的 slug 丢弃该气泡但不炸轮）。
-            const candidates = parseThought(
-              JSON.stringify({ action: 'speak', parts: [element] }),
-              this.stickerQuery,
-            );
-            if (!candidates.parts.length) throw new Error('气泡为空');
-            const part = candidates.parts[0]!;
-            if (part.type === 'sticker' && !this.stickerQuery(part.slug ?? ''))
-              throw new Error('表情不在目录中');
-            const drafted = sink?.draft(i, part);
-            if (!drafted) {
-              // 入队失败（新消息作废本轮）：停止渐进，走全量路径兜底。
-              progressive.sealed = true;
-              return;
-            }
-            draftsLive = true;
-            progressiveCount++;
-          } catch {
-            progressive.dropped.add(i);
-            progressive.droppedCount++;
-            progressiveCount++;
-            if (progressive.droppedCount >= 2) progressive.sealed = true; // 连续胡编：停止渐进，等全量修复
-          }
-        });
-        options = {
-          ...options,
-          onDelta: (delta: string) => {
-            if (!parser) return;
-            if (fed) {
-              parser.write(delta);
-              return;
-            }
-            prefixBuf += delta;
-            const stripped = prefixBuf.replace(/^(?:\uFEFF)?\s*```(?:json)?[ \t]*\r?\n?/, '');
-            if (
-              stripped !== prefixBuf ||
-              (prefixBuf.trimStart() && !prefixBuf.trimStart().startsWith('`'))
-            ) {
-              fed = true;
-              parser.write(stripped);
-            }
-          },
-        };
-      }
-      const completion = await this.model.complete(messages, used < 4 ? definitions : [], options);
-      abortCheck(options);
+      abortCheck(request);
+      const completion = await this.model.complete(messages, used < 4 ? definitions : [], request);
+      abortCheck(request);
       messages.push(completion.message);
-      options = { ...options, onDelta: undefined }; // 后续轮（工具回执后）不再渐进
       if (completion.message.calls?.length) {
-        // 工具轮：渐进气泡全部回滚（工具轮回滚成本为零），下一轮重新渐进。
-        if (draftsLive) {
-          this.journal.cancelDrafts(turn.id);
-          draftsLive = false;
-          progressiveCount = 0;
-        }
         for (const call of completion.message.calls) {
-          abortCheck(options);
+          abortCheck(request);
           const handler = this.handlers.get(call.name);
           let result: unknown;
           let succeeded = false;
@@ -372,7 +369,7 @@ export class Mind {
             }
             if (!replayed) {
               try {
-                result = await handler.execute(call.arguments, options, turn);
+                result = await handler.execute(call.arguments, request, turn);
                 succeeded = true;
               } catch (error) {
                 result = { error: error instanceof Error ? error.message : '工具执行失败' };
@@ -381,7 +378,7 @@ export class Mind {
                 this.journal.toolFinish(
                   runId,
                   // 已被取消：副作用是否发生不可知，挂 unknown 而不是 ok。
-                  succeeded && options.signal?.aborted ? 'unknown' : succeeded ? 'ok' : 'failed',
+                  succeeded && request.signal?.aborted ? 'unknown' : succeeded ? 'ok' : 'failed',
                   result,
                 );
             }
@@ -390,7 +387,7 @@ export class Mind {
           const receipt = refused
             ? undefined
             : this.journal.receipt(turn, call.name, result, succeeded);
-          abortCheck(options);
+          abortCheck(request);
           // 回执限长：run_command 的 stdout 可达 256KB，原样回注会把
           // 上下文瞬间撑爆（视觉渠道直接预算超限）。超限时降级为截断
           // 文本——JSON 结构保持合法，模型仍读得懂。
@@ -412,33 +409,14 @@ export class Mind {
         continue;
       }
       try {
-        const thought = parseThought(completion.message.content, this.stickerQuery);
-        // 渐进已发出气泡的收口对账：模型改动 parts 数量 = 下标语义全变，
-        // 回滚全部渐进走纯全量路径；数量一致则剪掉新增气泡（已发不可增）。
-        if (draftsLive) {
-          if (thought.parts.length !== progressiveCount) {
-            this.journal.cancelDrafts(turn.id);
-            draftsLive = false;
-          } else {
-            thought.parts = thought.parts.slice(0, progressiveCount);
-          }
-        }
-        // 渐进气泡已入队：表达效果与记账字段在收口时统一绑定。
-        if (draftsLive && !this.journal.finishDraft(turn, thought.effects))
-          throw new Error('渐进收口失败：轮次已被作废');
-        return thought;
+        return parseThought(
+          completion.message.content,
+          this.stickerQuery,
+          turn.kind !== 'diary' && turn.kind !== 'tidy',
+        );
       } catch (error) {
         if (repaired) throw error;
         repaired = true;
-        if (draftsLive) {
-          // 渐进气泡已发出但全量解析失败：气泡保留只补记账，不回滚重投。
-          messages.push({
-            role: 'user',
-            content:
-              '你的部分气泡已发出。仅修正 JSON 结构及 action/parts 的一致性使全文可解析，不改变已发气泡的数量与内容，不新增经历或工具调用。',
-          });
-          continue;
-        }
         // 报错带具体原因：修复轮的模型知道错在哪才改得动，裸「结构不合法」命中率极低。
         messages.push({
           role: 'user',

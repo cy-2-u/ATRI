@@ -98,82 +98,41 @@ test('用户取消不重试、不调用备用、不增加失败计数', async ()
   assert.equal(env.router.status().failures, 0);
 });
 
-test('流式探测自愈：400+stream 切流式重试并永久记住，非流式 400 不触发', async () => {
-  const persisted: string[] = [];
-  const modes: string[] = [];
+test('结构化输出探测：400 点名 schema 时当轮摘掉重试并记住，别的 400 不触发', async () => {
+  const schema = { name: 'thought', schema: { type: 'object' } };
+  const carried: boolean[] = [];
   const env = setup(async (config, _messages, _tools, options) => {
-    modes.push(options.onDelta ? 'stream' : 'plain');
-    if (config.model === 'primary' && !options.onDelta)
+    carried.push(Boolean(options.schema));
+    // 主渠道不认结构化输出：带着 schema 就拒，错误体点名。
+    if (config.model === 'primary' && options.schema)
       throw new RequestError(
         '模型渠道返回 HTTP 400',
         'http',
         400,
         undefined,
-        'streaming is required for this model',
+        'json_schema is not supported',
       );
     return completion();
   });
-  // 主渠道非流式 400（错误体点名 stream）→ 本轮切流式重试成功，探测结果持久化。
-  assert.equal((await env.router.complete(messages, [], env.options())).channel, 'primary');
-  assert.deepEqual(modes, ['plain', 'stream']);
-  assert.equal(persisted.length, 0); // setup 未接 streamPersist，只验证内存记忆
-  // 下一轮直接流式起步（渠道偏好已被记住）。
-  await env.router.complete(messages, [], env.options());
-  assert.deepEqual(modes, ['plain', 'stream', 'stream']);
-  // 非 stream 的 400 不触发切换：重试耗尽走 fallback。
-  const plain: string[] = [];
+  const options = () => ({ ...env.options(), schema });
+  assert.equal((await env.router.complete(messages, [], options())).channel, 'primary');
+  assert.deepEqual(carried, [true, false]);
+  // 这个进程里该渠道不再带 schema：一次探测，之后直接不带。
+  await env.router.complete(messages, [], options());
+  assert.deepEqual(carried, [true, false, false]);
+  // 与结构化输出无关的 400 不触发摘除：照常走备用渠道（备用没被探测过，照带）。
+  const other: boolean[] = [];
   const env2 = setup(async (config, _messages, _tools, options) => {
-    plain.push(options.onDelta ? 'stream' : 'plain');
+    other.push(Boolean(options.schema));
     if (config.model === 'primary')
       throw new RequestError('模型渠道返回 HTTP 400', 'http', 400, undefined, 'invalid model');
     return completion();
   });
-  assert.equal((await env2.router.complete(messages, [], env2.options())).channel, 'fallback');
-  assert.ok(!plain.includes('stream'));
-});
-
-test('流式探测自愈：streamPersist 持久化与 streamRestore 重启恢复', async () => {
-  const saved = new Map<string, boolean>();
-  let now = 1000;
-  const routes = { primary: endpoint('primary'), fallback: endpoint('fallback') };
-  let firstCall = true;
-  const router = new ModelRouter(
-    () => routes,
-    async (_config, _messages, _tools, options) => {
-      if (firstCall && !options.onDelta) {
-        firstCall = false;
-        throw new RequestError('模型渠道返回 HTTP 400', 'http', 400, undefined, 'stream required');
-      }
-      return completion();
-    },
-    {
-      now: () => now,
-      sleep: async () => {},
-      streamRestore: (fingerprint) => saved.get(fingerprint) ?? false,
-      streamPersist: (fingerprint) => saved.set(fingerprint, true),
-    },
+  assert.equal(
+    (await env2.router.complete(messages, [], { ...env2.options(), schema })).channel,
+    'fallback',
   );
-  const options = { deadlineAt: now + 30_000 };
-  // 首轮：非流式 400+stream → 切流式重试成功 + 持久化。
-  assert.equal((await router.complete(messages, [], options)).channel, 'primary');
-  assert.equal(saved.size, 1);
-  // 模拟重启：新路由器从持久层恢复，直接流式起步且一次成功。
-  let restoredCalls = 0;
-  const reborn = new ModelRouter(
-    () => routes,
-    async (_config, _messages, _tools, options) => {
-      restoredCalls++;
-      assert.ok(options.onDelta, '恢复后应直接流式');
-      return completion();
-    },
-    {
-      now: () => now,
-      sleep: async () => {},
-      streamRestore: (fingerprint) => saved.get(fingerprint) ?? false,
-    },
-  );
-  assert.equal((await reborn.complete(messages, [], options)).channel, 'primary');
-  assert.equal(restoredCalls, 1);
+  assert.deepEqual(other, [true, true]);
 });
 
 test('主渠道能力或预算不匹配可走备用，不污染故障计数', async () => {
@@ -320,9 +279,18 @@ test('Responses 协议：instructions 承接 system，工具与图片按 input �
     { type: 'input_text', text: '看图' },
     { type: 'input_image', image_url: 'data:image/png;base64,aGk=', detail: 'auto' },
   ]);
+  // 结构化输出只在 Responses 协议上带；不传就不出现 text 字段。
+  assert.ok(!('text' in request.body));
+  const schema = { name: 'thought', schema: { type: 'object' } };
+  const structured = encode(config, history, [], schema);
+  assert.equal(structured.body.text.format.type, 'json_schema');
+  assert.equal(structured.body.text.format.name, 'thought');
+  assert.equal(structured.body.text.format.schema.type, 'object');
+  config.format = 'openai';
+  assert.ok(!('response_format' in encode(config, history, [], schema).body));
 });
 
-test('Responses 协议：output 数组解析文本与工具调用，兼容 completed 包裹', () => {
+test('Responses 协议：output 数组解析文本、工具调用与用量', () => {
   const config = endpoint('test');
   config.format = 'responses';
   const direct = decode(config, {
@@ -336,13 +304,5 @@ test('Responses 协议：output 数组解析文本与工具调用，兼容 compl
   assert.equal(direct.message.content, 'hello');
   assert.deepEqual(direct.usage, { input: 12, output: 3, cached: 8 });
   assert.equal(direct.message.calls?.[0]?.name, 'read');
-  const wrapped = decode(config, {
-    type: 'response.completed',
-    response: {
-      output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
-      usage: { input_tokens: 1, output_tokens: 1 },
-    },
-  });
-  assert.equal(wrapped.message.content, 'ok');
   assert.throws(() => decode(config, {}), RequestError);
 });

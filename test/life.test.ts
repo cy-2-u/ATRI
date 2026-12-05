@@ -899,15 +899,16 @@ test('门关着时想说的话不丢：存成念头，他来了浮回材料', as
   try {
     journal.receive('peer', 'k1', '晚安');
     const model: Model = {
-      async complete(_messages, _tools, opts) {
-        const full = JSON.stringify({
-          action: 'speak',
-          parts: [{ type: 'text', text: '早，我做了个梦' }],
-          effects: {},
-        });
-        opts.onDelta?.(full);
+      async complete() {
         return {
-          message: { role: 'assistant', content: full },
+          message: {
+            role: 'assistant',
+            content: JSON.stringify({
+              action: 'speak',
+              parts: [{ type: 'text', text: '早，我做了个梦' }],
+              effects: {},
+            }),
+          },
           usage: { input: 1, output: 1, cached: 0 },
         };
       },
