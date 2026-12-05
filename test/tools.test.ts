@@ -338,8 +338,8 @@ test('来源混了对象：报错点名 sources 字段，修复轮知道改哪',
   }
 });
 
-test('贴吧回帖一天一条：回成了才计，被拒的尝试不锁她', async () => {
-  let now = Date.parse('2026-12-05T15:00:00+08:00');
+test('贴吧回帖受平台的防沉迷管着：一天两条、过了她的午夜刷新；回成了才占额度', async () => {
+  let now = Date.parse('2026-12-05T15:00:00+08:00'); // 上海下午三点
   const journal = new Journal(':memory:', () => now);
   const TURN = { id: 't', peer: 'peer', version: 0, kind: 'beat' as const };
   let posted = 0;
@@ -348,10 +348,11 @@ test('贴吧回帖一天一条：回成了才计，被拒的尝试不锁她', as
     lifeTools(
       journal,
       {
+        timezone: () => 'Asia/Shanghai',
         tiebaReply: {
           browse: async (forum: string) => ({ forum, threads: [] }),
           reply: async () => {
-            // 第一次被业务拒绝（不是风控熔断）：这次尝试不该占掉今天的那一条。
+            // 第一次被业务拒绝（不是风控熔断）：这次尝试不该占掉今天的额度。
             if (refuses) {
               refuses = false;
               throw new Error('贴吧回帖被拒（4）：页面校验未通过');
@@ -367,16 +368,28 @@ test('贴吧回帖一天一条：回成了才计，被拒的尝试不锁她', as
       () => now,
     ).map((t) => [t.definition.name, t]),
   ).get('tieba_reply')!;
-  const call = (content: string) =>
-    reply.execute({ forum: '画画', tid: '1', content }, options(), TURN);
+  const call = async (content: string) =>
+    (await reply.execute({ forum: '画画', tid: '1', content }, options(), TURN)) as {
+      replied?: boolean;
+      forum?: string;
+      content?: string;
+      left?: number;
+    };
   await assert.rejects(() => call('被拒的尝试'), /被拒/);
-  await call('今天的那一条');
-  assert.equal(posted, 1);
-  await assert.rejects(() => call('还想回一条'), /今天已经在贴吧回过帖了，约 24 小时后/);
-  now += 23 * 3_600_000;
-  await assert.rejects(() => call('还差一小时'), /约 1 小时后/);
-  assert.equal(posted, 1, '限频期内一个请求都不发');
-  now += 3_600_000;
-  await call('第二天了');
-  assert.equal(posted, 2);
+  assert.deepEqual(await call('第一条'), {
+    replied: true,
+    forum: '画画',
+    content: '第一条',
+    left: 1,
+  });
+  assert.equal((await call('第二条')).left, 0, '第二条回完，今天的额度见底');
+  await assert.rejects(() => call('第三条'), /防沉迷/);
+  assert.equal(posted, 2, '额度用完后一个请求都不发');
+  // 还是今天（上海 23:00）：不刷新。
+  now += 8 * 3_600_000;
+  await assert.rejects(() => call('深夜还想回'), /防沉迷/);
+  // 过了她的午夜（上海次日凌晨一点）：新的一天，额度回来。
+  now += 2 * 3_600_000;
+  assert.equal((await call('第二天了')).left, 1);
+  assert.equal(posted, 3);
 });

@@ -87,7 +87,7 @@ const web = new TavilyWeb(() => config().webSearchKey);
 // 她的世界：数据文件在才启用（缺失/坏形状直接炸启动——她的生活不该静默变空）。
 const world = new WorldSim(join(root, 'shared', 'world', 'world.json'), journal);
 // 她的世界（贴吧）：配置现读——管理页贴 BDUSS 后她随时就能逛；公开回帖
-// 一天一条，读与轻互动的频率由她自己拿捏。
+// 受平台的防沉迷管着（一天两条），读与轻互动的频率由她自己拿捏。
 const tieba = new Tieba({
   cookie: () => config().tieba.bduss,
   enabled: () => config().tieba.enabled,

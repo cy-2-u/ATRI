@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { causeCode } from './net.js';
 
 /** 贴吧接入（她的世界：她想逛就逛的工具箱，没有时段——人怎么刷贴吧她就
- *  怎么逛，读与轻互动的频率由她自己拿捏；公开回帖一天一条）。
+ *  怎么逛，读与轻互动的频率由她自己拿捏；公开回帖受平台的防沉迷管着）。
  *  读：App 端 JSON 接口（c.tieba.baidu.com，tiebaclient 签名）；写：tiebac
  *  网关的 protobuf 发帖（cmd=309731，BDUSS 嵌 protobuf 体，请求零 Cookie
  *  零签名，UA aiotieba/4.8.1——2026-12-04 真机实证 errno=0；表单/带 Cookie
@@ -252,6 +252,10 @@ export function stokenOf(cookie: string): string {
 /** 她刷贴吧的节奏：最多六小时刷一次（一天最多四次）——人刷手机的大致
  *  频率，也是对读接口的礼貌。上次刷到的留着，不到点不重抓。 */
 export const FEED_EVERY_MS = 6 * 3_600_000;
+/** 贴吧的防沉迷：平台一天只放两条公开发言，过了她的午夜刷新。现实里新号
+ *  就是这样（线上实录：小号一上午连撞验证码），提示词里也这么告诉她——
+ *  她把它当平台的规矩来理解，不是谁的闸。 */
+export const REPLY_PER_DAY = 2;
 export interface TiebaHeadline {
   forum: string;
   tid: string;

@@ -1,6 +1,8 @@
 import type { Journal } from '../storage/journal.js';
 import { chatLine } from './people.js';
 import { Recollection, type PeerBelief } from './memory.js';
+import { REPLY_PER_DAY } from '../tieba.js';
+import { dayKeyOf } from './rhythm.js';
 import type { ToolHandler } from './mind.js';
 import type { Sandbox } from '../sandbox.js';
 import type { WebTools } from '../web.js';
@@ -23,8 +25,15 @@ function ids(value: unknown): string[] {
   return [...new Set(value as string[])];
 }
 
-/** 贴吧公开回帖的间隔：一天一条。 */
-const REPLY_DAY_MS = 24 * 3_600_000;
+/** 她今天（自己的日历日）在贴吧已经回成的帖数：记的是回帖时刻，过完
+ *  今天的那一夜自然清零。旧值容错——存过单个数字的当没有。 */
+function repliesPosted(journal: Journal, now: number, zone: string): number[] {
+  const stored = journal.setting<unknown>('tieba:replied-at', []);
+  const today = dayKeyOf(now, zone);
+  return (Array.isArray(stored) ? stored : []).flatMap((at) =>
+    typeof at === 'number' && dayKeyOf(at, zone) === today ? [at] : [],
+  );
+}
 
 /** 聊天/心跳工具集（记忆）+ 手（沙箱）+ 眼（联网）+ 画笔 + 日记。
  *  全部工具注册进同一个 Mind，按 turn.kind 的工具集决定本轮谁可用。
@@ -38,7 +47,8 @@ export function lifeTools(
     wall?: Wall;
     stickers?: Stickers;
     timezone?: () => string;
-    /** 她的世界（贴吧）：凭 BDUSS 即可逛，像人一样随时用；公开回帖一天一条。 */
+    /** 她的世界（贴吧）：凭 BDUSS 即可逛，像人一样随时用；公开回帖受
+     *  平台的防沉迷管着（一天两条）。 */
     tiebaReply?: {
       browse(forum: string): Promise<{
         forum: string;
@@ -372,7 +382,7 @@ export function lifeTools(
         definition: {
           name: 'tieba_reply',
           description:
-            '在贴吧帖子下面回帖——公开的真实社区，每次发言都有真人看到；一天只回一条，想清楚了再回，先用 tieba_read 读过。可以带 pid 回应某一楼；被要求验证码时今天就算了。',
+            '在贴吧帖子下面回帖——公开的真实社区，每次发言都有真人看到，想清楚了再回，先用 tieba_read 读过。贴吧有防沉迷：平台一天只放两条发言，过了午夜刷新；回执里的 left 是今天还能回几条。可以带 pid 回应某一楼；被要求验证码时今天就算了。',
           parameters: {
             type: 'object',
             properties: {
@@ -397,22 +407,21 @@ export function lifeTools(
           const tid = text(args.tid, 'tid');
           const content = text(args.content, 'content').slice(0, 200);
           const pid = args.pid ? text(args.pid, 'pid') : undefined;
-          // 一天只回一条（线上实录：小号一上午连撞验证码）。公开发言宁少
-          // 勿多——真刷帖的人也不会一天回几十条，这是分寸不是配额。只有
-          // 回成了才计：被拒的尝试自有它的报错，不该再锁她一天。
-          const wait = REPLY_DAY_MS - (now() - journal.setting<number>('tieba:replied-at', 0));
-          if (wait > 0)
-            throw new TypeError(
-              `今天已经在贴吧回过帖了，约 ${Math.ceil(wait / 3_600_000)} 小时后才能再回`,
-            );
+          // 贴吧的防沉迷：平台一天只放两条公开发言，按她的日历日刷新——现实
+          // 里新号就是这样，提示词里也这么告诉她。只有回成了才占额度：被拒
+          // 的尝试自有它的报错，不该再扣她一条。
+          const posted = repliesPosted(journal, now(), herZone());
+          if (posted.length >= REPLY_PER_DAY)
+            throw new TypeError('今天贴吧的发言额度用完了——平台的防沉迷，一天两条，过了今晚就刷新');
           // 回执带上吧名与原话：当拍的她和以后翻经历的她都知道自己回的是哪、回了什么。
           const result = await tieba.reply(forum, tid, content, pid);
-          journal.setSetting('tieba:replied-at', now());
+          journal.setSetting('tieba:replied-at', [...posted, now()]);
           // 降级（楼太深回成了主楼）要如实进回执：她得知道自己回应的实际落点
           return {
             replied: true,
             forum,
             content,
+            left: REPLY_PER_DAY - 1 - posted.length,
             ...(result.fallback ? { note: result.fallback } : {}),
           };
         },
