@@ -263,7 +263,10 @@ test('真 docker 在时跑一条 echo（冒烟，无 docker 则跳过）', async
     const wrote = await sandbox.run('echo my-notes > $HOME/notes.txt');
     assert.equal(wrote.ok, true, `窝里要能写自己的家（stderr: ${wrote.stderr.trim()}）`);
     assert.equal(readFileSync(join(home, 'notes.txt'), 'utf8').trim(), 'my-notes');
-    assert.equal(await nestField('{{range .Mounts}}{{.Destination}} {{end}}'), '/work /home/node ');
+    assert.equal(
+      (await nestField('{{range .Mounts}}{{.Destination}} {{end}}')).trim(),
+      '/work /home/node',
+    );
     // 镜像与配置都没变：再核对一次也不重建（她攒的环境不白丢）。
     await sandbox.ready();
     assert.equal(await nestField('{{.State.StartedAt}}'), firstStart, '没变化不该重建');
