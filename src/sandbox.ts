@@ -19,8 +19,9 @@ import { join, resolve, dirname, isAbsolute, relative, sep } from 'node:path';
 
 /** 她的手：一个常驻容器（她的窝）。她写的文件与跑的命令是同一份——窝的
  *  /work 就是她的工作目录本身，write_file 写下的 run_command 读得到，
- *  脚本产出的图 list_files 看得见。窝崩溃自拉起，她攒的环境跨轮保留；
- *  cap 全卸 + no-new-privileges + pids/内存/CPU 三限，数据库与密钥不可见。
+ *  脚本产出的图 list_files 看得见。窝崩溃自拉起；工作目录与家目录都挂在
+ *  外面，镜像更新时窝整个重建，她攒的东西照样跟着走。cap 全卸 +
+ *  no-new-privileges + pids/内存/CPU 三限，数据库与密钥不可见。
  *  没配镜像就没有手：跑命令会被拒绝——退化为宿主 shell 不是"降级隔离"，
  *  是带着数据库与全部密钥的任意代码执行。 */
 
@@ -29,6 +30,12 @@ const SANDBOX_OUTPUT_LIMIT = 256 * 1024;
 const SANDBOX_READ_LIMIT = 2 * 1024 * 1024;
 /** 目录清单最多列这么多项（超出在回执里说明，不静默截断）。 */
 const LIST_LIMIT = 200;
+
+/** 她的家（窝里的 /home/node）在磁盘上的位置：工作目录旁边的 nest-home。
+ *  挂在容器外面——换镜像重建窝时她放在家里的东西、pip 装进用户目录的包
+ *  都跟着走。备份与恢复认的也是它。 */
+export const nestHomeOf = (sandboxDir: string): string =>
+  join(dirname(resolve(sandboxDir)), 'nest-home');
 
 export interface SandboxResult {
   ok: boolean;
@@ -68,12 +75,14 @@ export interface SandboxOptions {
  *  「文件是在的，只是太大」与真正的读失败。 */
 export class SandboxLimitError extends Error {}
 
-/** 她的窝的启动参数：单独导出为纯函数——测试锁真身而不是手抄副本。
- *  memoryMb 随设置（sandbox.memoryLimitMb，0 = 不限）。 */
+/** 窝的启动参数：单独导出为纯函数——测试锁真身而不是手抄副本。
+ *  works 与 home 是两者在宿主上的真实路径；memoryMb 随设置
+ *  （sandbox.memoryLimitMb，0 = 不限）。 */
 export function dockerSpec(
   name: string,
   network: boolean,
   works: string,
+  home: string,
   tz: string,
   memoryMb: number,
 ): string[] {
@@ -82,6 +91,10 @@ export function dockerSpec(
     name,
     '--restart',
     'unless-stopped',
+    // 以 node 跑（与主进程同一个 uid）：她的工作目录与家的属主就是她本人。
+    // 窝的镜像须自带这个用户（uid 1000）——与应用镜像同构。
+    '--user',
+    'node',
     '--cap-drop=ALL',
     '--security-opt=no-new-privileges',
     '--pids-limit=64',
@@ -91,6 +104,8 @@ export function dockerSpec(
     network ? 'bridge' : 'none',
     '--mount',
     `type=bind,src=${works},dst=/work`,
+    '--mount',
+    `type=bind,src=${home},dst=/home/node`,
     '--workdir=/work',
     '--env',
     `TZ=${tz}`,
@@ -99,14 +114,43 @@ export function dockerSpec(
 
 const NEST = 'atri-sandbox';
 
-/** 窝的现成状态（容器引擎眼里的）：启动时核对一次，配置变了才重建。 */
-interface NestState {
+/** 窝的现成状态（容器引擎眼里的）：启动时核对一次，对不上才重建。 */
+export interface NestState {
   running: boolean;
+  /** 建窝时用的镜像（引擎给的镜像 ID）。 */
   image: string;
   network: string;
   works: string;
+  home: string;
   memoryBytes: number;
   tz: string;
+}
+
+/** 镜像 ID 两个来源写法不一（带不带 sha256: 前缀）：比指纹本身。 */
+const imageId = (value: string): string => value.replace(/^sha256:/, '');
+
+/** 窝还对不对得上此刻：镜像换了（部署了新版本），或网络、工作目录、
+ *  家目录、内存、时区任一改了，它就是旧窝。want.image 为空表示镜像还没
+ *  到本地（刚拉失败）——重建也会失败，不判旧窝过期，留着它住到下次核对。 */
+export function nestIsStale(
+  state: NestState,
+  want: {
+    image: string;
+    network: string;
+    works: string;
+    home: string;
+    memoryBytes: number;
+    tz: string;
+  },
+): boolean {
+  return (
+    (want.image !== '' && imageId(state.image) !== imageId(want.image)) ||
+    state.network !== want.network ||
+    stripSlash(state.works) !== stripSlash(want.works) ||
+    stripSlash(state.home) !== stripSlash(want.home) ||
+    state.memoryBytes !== want.memoryBytes ||
+    state.tz !== want.tz
+  );
 }
 
 export class Sandbox {
@@ -375,18 +419,19 @@ export class Sandbox {
     return result;
   }
 
-  /** 启动时与管理页改了沙箱设置后核对一次窝：不在就建，停了就拉起，
-   *  配置变了就重建。失败只记日志——她第一次用的时候还会再试。 */
+  /** 启动时与管理页改了沙箱设置后核对一次窝：不在就建，停了就拉起，对不上
+   *  现在的配置或镜像就拆了重建。她的东西都在挂载里（工作目录与家目录），
+   *  重建丢的只有容器里她动过的系统部分——那本就不该是她放东西的地方。
+   *  失败只记日志——她第一次用的时候还会再试。 */
   async ready(): Promise<void> {
     const image = this.options.dockerImage?.();
     this.nestReady = false;
     if (image) await this.ensureNest(image);
   }
 
-  /** 窝的现成状态对一遍：镜像、网络、挂载的工作目录、内存上限、时区任一
-   *  与配置不符就 rm -f 重建（配置改了，旧窝不配再住）；没在跑就 start
-   *  （主机重启后引擎自动拉起 unless-stopped 的容器，手动 stop 的也在这时
-   *  扶起来）。镜像只认名字不认摘要：镜像更新不该顺手清掉她攒的环境。 */
+  /** 窝的现成状态对一遍（nestIsStale 说了什么算旧窝）：旧窝 rm -f 重建；
+   *  没在跑就 start（主机重启后引擎自动拉起 unless-stopped 的容器，手动
+   *  stop 的也在这时扶起来）。 */
   private async ensureNest(image: string): Promise<void> {
     const network = this.options.network();
     const works = this.options.dockerWorks?.() ?? this.root;
@@ -396,33 +441,48 @@ export class Sandbox {
     try {
       const info = JSON.parse(await this.capture('docker', ['inspect', NEST])) as {
         State?: { Running?: unknown };
-        Config?: { Image?: unknown; Env?: unknown };
+        Image?: unknown;
         HostConfig?: { NetworkMode?: unknown; Memory?: unknown };
+        Config?: { Env?: unknown };
         Mounts?: { Destination?: unknown; Source?: unknown }[];
       }[];
       const node = info[0] ?? {};
       const env = Array.isArray(node.Config?.Env) ? node.Config.Env : [];
+      const sourceOf = (destination: string): string =>
+        String(node.Mounts?.find((mount) => mount.Destination === destination)?.Source ?? '');
       existing = {
         running: Boolean(node.State?.Running),
-        image: String(node.Config?.Image ?? ''),
+        image: String(node.Image ?? ''),
         network: String(node.HostConfig?.NetworkMode ?? ''),
-        works: String(node.Mounts?.find((mount) => mount.Destination === '/work')?.Source ?? ''),
+        works: sourceOf('/work'),
+        home: sourceOf('/home/node'),
         memoryBytes: Number(node.HostConfig?.Memory ?? 0),
         tz: String(env.find((item) => String(item).startsWith('TZ=')) ?? '').slice(3),
       };
     } catch {
       existing = undefined; // 容器不存在 / 引擎不可用：走新建
     }
-    const wantNetwork = network ? 'bridge' : 'none';
-    const stale = (state: NestState) =>
-      state.image !== image ||
-      state.network !== wantNetwork ||
-      stripSlash(state.works) !== stripSlash(works) ||
-      state.memoryBytes !== (memoryMb > 0 ? memoryMb * 1024 * 1024 : 0) ||
-      state.tz !== tz;
+    // 本地此刻的这个镜像：部署拉了新版本，它的 ID 就变了，旧窝随之重建。
+    let current = '';
+    try {
+      const [latest] = JSON.parse(await this.capture('docker', ['image', 'inspect', image])) as {
+        Id?: unknown;
+      }[];
+      current = String(latest?.Id ?? '');
+    } catch {
+      /* 镜像还没到本地：旧窝先住着，重建也会失败 */
+    }
+    const want = {
+      image: current,
+      network: network ? 'bridge' : 'none',
+      works,
+      home: nestHomeOf(works),
+      memoryBytes: memoryMb > 0 ? memoryMb * 1024 * 1024 : 0,
+      tz,
+    };
     try {
       if (!existing) await this.runNest(image);
-      else if (stale(existing)) {
+      else if (nestIsStale(existing, want)) {
         await this.capture('docker', ['rm', '-f', NEST]);
         await this.runNest(image);
       } else if (!existing.running) await this.capture('docker', ['start', NEST]);
@@ -434,10 +494,14 @@ export class Sandbox {
 
   private runNest(image: string): Promise<string> {
     const works = this.options.dockerWorks?.() ?? this.root;
+    // 家目录先在数据目录里建出来：进程以她的 uid 跑，建出来的目录属主就是
+    // 她，窝里写得进去。它是工作目录的兄弟目录——挂进窝的是它在宿主上的路径。
+    mkdirSync(nestHomeOf(this.root), { recursive: true });
     const spec = dockerSpec(
       NEST,
       this.options.network(),
       works,
+      nestHomeOf(works),
       this.options.timeZone?.() || process.env.TZ || 'UTC',
       this.options.memoryLimitMb?.() ?? 0,
     );
@@ -541,7 +605,7 @@ export class Sandbox {
     return {
       level: image ? 'persistent-workshop' : 'none',
       note: image
-        ? `她的窝：固定名常驻容器（${image}），restart unless-stopped 崩溃自拉起，可写层跨轮保留——她攒的环境不丢。cap 全卸、no-new-privileges、pids/内存/CPU 三限，工作目录 bind 挂载，数据库与密钥不可见。`
+        ? `她的窝：固定名常驻容器（${image}），restart unless-stopped 崩溃自拉起；工作目录与家目录都挂在外面，镜像更新时窝整个重建，她攒的东西照样跟着走。cap 全卸、no-new-privileges、pids/内存/CPU 三限，数据库与密钥不可见。`
         : '未配置 ATRI_SANDBOX_IMAGE：她的窝没建，她跑不了命令（读写文件不受影响）。',
       network: this.options.network() ? '已启用（窝里能上网）' : '已禁用（窝里没有网）',
     };

@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn as realSpawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { Sandbox, dockerSpec } from '../src/sandbox.js';
+import { join, resolve } from 'node:path';
+import { Sandbox, dockerSpec, nestHomeOf, nestIsStale, type NestState } from '../src/sandbox.js';
 
 // 她的窝（常驻容器）：不碰真 docker——真 docker 交互只在配置
 // ATRI_SANDBOX_IMAGE 的生产冒烟（见最后一条）。
@@ -68,10 +68,12 @@ test('配了镜像：窝的汇报带镜像名与常驻语义', () => {
   }
 });
 
-test('窝的启动参数：锁真身（名字、自拉起、三限、工作目录挂载）', () => {
-  const spec = dockerSpec('atri-sandbox', false, '/works', 'Asia/Shanghai', 2048);
+test('窝的启动参数：锁真身（名字、自拉起、以 node 跑、三限、工作目录与家的挂载）', () => {
+  const spec = dockerSpec('atri-sandbox', false, '/works', '/home', 'Asia/Shanghai', 2048);
   assert.equal(spec[spec.indexOf('--name') + 1], 'atri-sandbox');
   assert.ok(spec.includes('--restart') && spec.includes('unless-stopped'));
+  // 以 node 跑：工作目录与家的属主就是她本人（uid 1000），窝里写得进去。
+  assert.equal(spec[spec.indexOf('--user') + 1], 'node');
   assert.ok(spec.includes('--cap-drop=ALL'));
   assert.ok(spec.includes('--security-opt=no-new-privileges'));
   assert.ok(spec.includes('--pids-limit=64'));
@@ -80,10 +82,60 @@ test('窝的启动参数：锁真身（名字、自拉起、三限、工作目�
   assert.ok(spec.includes('--cpus=1'));
   assert.equal(spec[spec.indexOf('--network') + 1], 'none');
   assert.ok(spec.includes('--workdir=/work'), '命令落在她的工作目录里');
-  assert.ok(spec.some((item) => item.startsWith('type=bind')));
-  const unlimited = dockerSpec('atri-sandbox', false, '/works', 'Asia/Shanghai', 0);
+  // 两样东西挂在容器外面：工作目录与家——重建窝也跟着走。
+  assert.deepEqual(
+    spec.filter((item) => item.startsWith('type=bind')),
+    ['type=bind,src=/works,dst=/work', 'type=bind,src=/home,dst=/home/node'],
+  );
+  const unlimited = dockerSpec('atri-sandbox', false, '/works', '/home', 'Asia/Shanghai', 0);
   assert.ok(!unlimited.includes('--memory'), 'memoryLimitMb=0 时不限内存');
-  assert.equal(dockerSpec('n', true, '/w', 'UTC', 1)[spec.indexOf('--network') + 1], 'bridge');
+  assert.equal(
+    dockerSpec('n', true, '/w', '/h', 'UTC', 1)[spec.indexOf('--network') + 1],
+    'bridge',
+  );
+});
+
+test('她的家在工作目录旁边：备份、恢复、挂载认的是同一份推导', () => {
+  const root = join(resolve(tmpdir()), 'atri-nest-home-probe');
+  assert.equal(nestHomeOf(join(root, 'sandbox')), join(root, 'nest-home'));
+  assert.equal(nestHomeOf(`${join(root, 'sandbox')}/`), join(root, 'nest-home'));
+});
+
+test('窝的重建判定：镜像换了、家没挂、任一配置改了都算旧窝；镜像没到本地不判', () => {
+  const want = {
+    image: 'sha256:abc',
+    network: 'bridge',
+    works: '/srv/data/sandbox/',
+    home: '/srv/data/nest-home',
+    memoryBytes: 2048 * 1024 * 1024,
+    tz: 'Asia/Shanghai',
+  };
+  const fresh: NestState = {
+    running: true,
+    image: 'abc',
+    network: 'bridge',
+    works: '/srv/data/sandbox',
+    home: '/srv/data/nest-home',
+    memoryBytes: 2048 * 1024 * 1024,
+    tz: 'Asia/Shanghai',
+  };
+  assert.equal(
+    nestIsStale(fresh, want),
+    false,
+    '镜像 ID 带不带 sha256: 前缀、路径带不带尾斜杠，都是同一个',
+  );
+  assert.equal(nestIsStale({ ...fresh, image: 'sha256:def' }, want), true, '部署了新版本');
+  assert.equal(nestIsStale({ ...fresh, home: '' }, want), true, '上线前的旧窝没有挂家目录');
+  for (const changed of [
+    { network: 'none' },
+    { works: '/elsewhere' },
+    { home: '/elsewhere/nest-home' },
+    { memoryBytes: 0 },
+    { tz: 'UTC' },
+  ])
+    assert.equal(nestIsStale({ ...fresh, ...changed }, want), true, JSON.stringify(changed));
+  // 镜像刚拉失败、还没到本地：重建也会失败，旧窝先住着。
+  assert.equal(nestIsStale({ ...fresh, image: 'sha256:old' }, { ...want, image: '' }), false);
 });
 
 test('目录清单：目录在前、按名字排，超出上限明说而不是静默截断', async () => {
@@ -147,6 +199,9 @@ test('真 docker 在时跑一条 echo（冒烟，无 docker 则跳过）', async
   if (!available) return;
   const root = mkdtempSync(join(tmpdir(), 'atri-workshop-'));
   const workdir = join(root, 'sandbox');
+  // 她的家：工作目录的兄弟目录，窝的 /home/node 挂的就是它。
+  const home = nestHomeOf(workdir);
+  let memoryMb = 256;
   const errors: unknown[] = [];
   const sandbox = new Sandbox(workdir, {
     enabled: () => true,
@@ -154,17 +209,36 @@ test('真 docker 在时跑一条 echo（冒烟，无 docker 则跳过）', async
     sizeLimitBytes: () => 32 * 1024 * 1024,
     timeoutMs: () => 60_000,
     timeZone: () => 'Asia/Shanghai',
-    memoryLimitMb: () => 256,
+    memoryLimitMb: () => memoryMb,
     dockerImage: () => 'node:24-slim',
     // 窝的 /work 就是工作目录本身——线上的手眼分裂正是这两处指了不同的地方。
     dockerWorks: () => workdir,
     onError: (error) => errors.push(error),
   });
+  /** 窝容器的某个字段（经引擎现查）。 */
+  const nestField = (format: string): Promise<string> =>
+    new Promise((resolvePromise, reject) => {
+      const child = realSpawn('docker', ['inspect', '-f', format, 'atri-sandbox'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      let out = '';
+      child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
+      child.on('error', reject);
+      child.on('close', (code) =>
+        code === 0
+          ? resolvePromise(out.trim())
+          : reject(new Error(`docker inspect 退出码 ${code}`)),
+      );
+    });
   try {
     // 跑测试的机器 uid 多半不是 1000（窝里以 node 跑）：目录与文件得让它进得去、
-    // 读得了。线上的工作目录属主就是窝的 uid，不存在这道坎。
+    // 读得了。线上的工作目录与家属主就是窝的 uid，不存在这道坎。
     chmodSync(workdir, 0o777);
+    mkdirSync(home, { recursive: true });
+    chmodSync(home, 0o777);
     await sandbox.ready();
+    const firstStart = await nestField('{{.State.StartedAt}}');
     const result = await sandbox.run('echo hello-workshop');
     assert.equal(result.ok, true, `stderr: ${result.stderr}`);
     assert.ok(result.stdout.includes('hello-workshop'));
@@ -184,6 +258,22 @@ test('真 docker 在时跑一条 echo（冒烟，无 docker 则跳过）', async
     const where = await sandbox.run('pwd');
     assert.equal(where.stdout.trim(), '/work', `stderr: ${where.stderr.trim()}`);
     assert.equal((await sandbox.run('echo $TZ')).stdout.trim(), 'Asia/Shanghai');
+    // 她的家挂在容器外面：窝里的家就是宿主上的 nest-home，写到家的东西落在那儿。
+    assert.equal((await sandbox.run('echo $HOME')).stdout.trim(), '/home/node');
+    const wrote = await sandbox.run('echo my-notes > $HOME/notes.txt');
+    assert.equal(wrote.ok, true, `窝里要能写自己的家（stderr: ${wrote.stderr.trim()}）`);
+    assert.equal(readFileSync(join(home, 'notes.txt'), 'utf8').trim(), 'my-notes');
+    assert.equal(await nestField('{{range .Mounts}}{{.Destination}} {{end}}'), '/work /home/node ');
+    // 镜像与配置都没变：再核对一次也不重建（她攒的环境不白丢）。
+    await sandbox.ready();
+    assert.equal(await nestField('{{.State.StartedAt}}'), firstStart, '没变化不该重建');
+    // 配置变了（管理页调了内存上限）：旧窝拆了重建——家还挂着，里面的东西还在。
+    memoryMb = 128;
+    await sandbox.ready();
+    assert.notEqual(await nestField('{{.State.StartedAt}}'), firstStart, '配置变了该重建');
+    assert.equal(await nestField('{{.HostConfig.Memory}}'), String(128 * 1024 * 1024));
+    assert.equal(readFileSync(join(home, 'notes.txt'), 'utf8').trim(), 'my-notes');
+    assert.deepEqual(errors, []);
   } finally {
     // 测试建的窝随测试走：不留一个常驻容器在跑测试的机器上。
     await new Promise<void>((resolve) =>

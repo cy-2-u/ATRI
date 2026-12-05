@@ -19,9 +19,11 @@ services:
       ATRI_BIND: 0.0.0.0
       ATRI_PORT: 3000
       # 她的窝：配置镜像即启用常驻容器执行——固定名 atri-sandbox、崩溃
-      # 自拉起、她攒的环境跨轮保留、cap 全卸 + pids/内存/CPU 三限。WORKS
-      # 是窝的 /work 在宿主上的真实路径，必须就是数据目录下的 sandbox/
-      # （她的工作目录），属主 1000:1000——窝与文件工具才看的是同一份。
+      # 自拉起、cap 全卸 + pids/内存/CPU 三限。WORKS 是窝的 /work 在宿主上
+      # 的真实路径，必须就是数据目录下的 sandbox/（她的工作目录），属主
+      # 1000:1000——窝与文件工具才看的是同一份。她的家挂的是工作目录旁边
+      # 的 nest-home/（自动推导，不用另配）：镜像更新时窝自动重建，她的文件
+      # 和 pip 装进家的包都还在。
       ATRI_SANDBOX_IMAGE: ${ATRI_SANDBOX_IMAGE:-atri:local}
       ATRI_SANDBOX_WORKS: ${ATRI_SANDBOX_WORKS:-${ATRI_DATA_DIR:-/srv/atri/data}/sandbox}
       DOCKER_HOST: unix:///var/run/docker.sock

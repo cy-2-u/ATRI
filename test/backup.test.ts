@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { Journal } from '../src/storage/journal.js';
 import { Settings } from '../src/settings.js';
 import { WebDavBackup } from '../src/backup.js';
+import { nestHomeOf } from '../src/sandbox.js';
 import { createServer } from '../src/server.js';
 import { Wall } from '../src/wall.js';
 import { ModelRouter } from '../src/model/router.js';
@@ -78,24 +79,44 @@ function stubFetch(dav: ReturnType<typeof fakeDav>): void {
 }
 
 function backupFixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'atri-backup-'));
+  const root = mkdtempSync(join(tmpdir(), 'atri-backup-'));
+  const dir = join(root, 'data');
   mkdirSync(join(dir, 'custom'), { recursive: true });
   writeFileSync(join(dir, 'atri.db'), Buffer.from('db-bytes'));
   writeFileSync(join(dir, 'custom', 'meme.png'), Buffer.from('png-bytes'));
-  // 她的作品：墙图（平铺）+ 沙箱（pictures/、diary/ 两层嵌套）。
+  // 她的作品：墙图（平铺）+ 工作目录（pictures/、diary/ 两层嵌套）+ 她的家。
   mkdirSync(join(dir, 'wall'), { recursive: true });
   writeFileSync(join(dir, 'wall', 'note-1.png'), Buffer.from('wall-bytes'));
-  const sandbox = mkdtempSync(join(tmpdir(), 'atri-backup-sandbox-'));
+  // 工作目录在数据目录之外（独立卷的形状）；她的家按推导落在它旁边。
+  const sandbox = join(root, 'volume', 'sandbox');
   mkdirSync(join(sandbox, 'pictures'), { recursive: true });
   mkdirSync(join(sandbox, 'diary'), { recursive: true });
   writeFileSync(join(sandbox, 'pictures', 'jelly.png'), Buffer.from('jelly-bytes'));
   writeFileSync(join(sandbox, 'diary', '2026-11-19.md'), Buffer.from('diary-bytes'));
+  // 她写的代码在包目录之外：这是要进备份的。
+  mkdirSync(join(sandbox, 'project'), { recursive: true });
+  writeFileSync(join(sandbox, 'project', 'main.py'), Buffer.from('her-code'));
+  const home = nestHomeOf(sandbox);
+  mkdirSync(join(home, 'notes'), { recursive: true });
+  writeFileSync(join(home, 'notes', 'todo.md'), Buffer.from('home-bytes'));
+  // 可再生的环境：pip 装进她家的包、各级缓存、npm 装的包、字节码——不进备份。
+  for (const regenerable of [
+    join(home, '.local', 'lib', 'python3.14', 'site-packages', 'six.py'),
+    join(home, '.cache', 'pip', 'wheel.bin'),
+    join(home, '.npm', '_cacache', 'index-v5'),
+    join(sandbox, 'project', 'node_modules', 'dep', 'index.js'),
+    join(sandbox, 'project', '__pycache__', 'a.cpython-314.pyc'),
+  ]) {
+    mkdirSync(dirname(regenerable), { recursive: true });
+    writeFileSync(regenerable, Buffer.from('regenerable'));
+  }
   const dav = fakeDav();
   stubFetch(dav);
   return {
     dav,
     dir,
     sandbox,
+    home,
     backup: new WebDavBackup(
       dir,
       () => ({ url: 'https://dav.test/dav', user: 'u', password: 'p' }),
@@ -105,8 +126,7 @@ function backupFixture() {
     ),
     close() {
       globalThis.fetch = originalFetch;
-      rmSync(dir, { recursive: true, force: true });
-      rmSync(sandbox, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
     },
   };
 }
@@ -139,6 +159,29 @@ test('WebDAV 备份：目录创建、数据库 gzip 上传、表情逐文件、�
       env.dav.objects.get('dav/atri-backup/2023-11-15/sandbox/diary/2026-11-19.md')!.toString(),
       'diary-bytes',
     );
+    // 她的家进了备份；她写的代码（包目录之外）也在。
+    assert.equal(
+      env.dav.objects.get('dav/atri-backup/2023-11-15/nest-home/notes/todo.md')!.toString(),
+      'home-bytes',
+    );
+    assert.equal(
+      env.dav.objects.get('dav/atri-backup/2023-11-15/sandbox/project/main.py')!.toString(),
+      'her-code',
+    );
+    // 可再生的环境没进：一个最小的 Python 包就 15 个文件，进来的话几小时就撞满作品上限。
+    const uploaded = [...env.dav.objects.keys()];
+    for (const name of [
+      '/nest-home/.local/lib/',
+      '/.cache/',
+      '/.npm/',
+      '/node_modules/',
+      '/__pycache__/',
+    ])
+      assert.equal(
+        uploaded.some((key) => key.includes(name)),
+        false,
+        `${name} 可再生，不该进备份`,
+      );
     // 同一日期再跑一次：目录已存在（405 幂等），备份照常成功。
     await env.backup.run(1_700_000_000_000 + 60_000);
     assert.equal(puts.length * 2, env.dav.calls.filter((c) => c.method === 'PUT').length);
@@ -173,7 +216,9 @@ test('WebDAV 备份：作品文件超上限明确报错（不静默截断）', a
     await assert.rejects(() => env.backup.run(1_700_000_000_000), /作品文件过多/);
     // 作品一件都没上传（数据库的两笔 PUT 发生在清点之前，属正常）。
     const artworkPuts = env.dav.calls.filter(
-      (c) => c.method === 'PUT' && (c.url.includes('/wall/') || c.url.includes('/sandbox/')),
+      (c) =>
+        c.method === 'PUT' &&
+        (c.url.includes('/wall/') || c.url.includes('/sandbox/') || c.url.includes('/nest-home/')),
     );
     assert.equal(artworkPuts.length, 0);
   } finally {

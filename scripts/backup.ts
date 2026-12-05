@@ -2,8 +2,10 @@ import { mkdirSync, copyFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { isRegenerable } from '../src/backup.js';
+import { nestHomeOf } from '../src/sandbox.js';
 
-/** 冷备份数据目录：数据库快照 + custom/wall/sandbox 三棵树。用途：
+/** 冷备份数据目录：数据库快照 + custom/wall/sandbox/nest-home 四棵树。用途：
  *  换机、升级前留后路、每日例行。恢复见 restore.ts。
  *
  *  WAL 模式下直接 copyFileSync 主文件，可能拿到与 wal 对不上的不一致
@@ -45,14 +47,15 @@ try {
 const custom = join(dataDir, 'custom');
 if (statSync(custom, { throwIfNoEntry: false })?.isDirectory())
   copyDir(custom, join(outDir, 'custom'));
-// 与 restore.ts 的恢复清单一一对应：数据库之外她不可再生的东西——墙图与
-// 她的工作目录（画、她写的文件、脚本的产出都在这一棵里）一并冷备（此前
-// 只备 db+custom，换机/升级前的「留后路」会把她的作品漏在旧机器上）。
-// node_modules 与符号链接跳过，语义与 src/backup.ts 的云备份一致：环境
-// 可再生，链接指向不受控。
+// 与 restore.ts 的恢复清单一一对应：数据库之外她不可再生的东西——墙图、
+// 她的工作目录（画、她写的文件、脚本的产出都在这一棵里）与她的家（窝的
+// /home/node）一并冷备。可再生的环境与符号链接跳过，语义与 src/backup.ts
+// 的云备份一致：环境可再生，链接指向不受控。
+const sandboxDir = resolve(process.env.ATRI_SANDBOX_DIR || join(dataDir, 'sandbox'));
 for (const [name, root] of [
   ['wall', join(dataDir, 'wall')],
-  ['sandbox', resolve(process.env.ATRI_SANDBOX_DIR || join(dataDir, 'sandbox'))],
+  ['sandbox', sandboxDir],
+  ['nest-home', nestHomeOf(sandboxDir)],
 ] as const) {
   if (statSync(root, { throwIfNoEntry: false })?.isDirectory() !== true) continue;
   copyDir(root, join(outDir, name));
@@ -66,16 +69,17 @@ if (!customOut) {
 }
 console.log(`backup ok: ${outDir}`);
 
-function copyDir(from: string, to: string): void {
+function copyDir(from: string, to: string, rel = ''): void {
   mkdirSync(to, { recursive: true });
   for (const entry of readdirSync(from, { withFileTypes: true })) {
     // 符号链接一律跳过：copyFileSync 顺着链接走，会把沙箱外的东西（数据
-    // 库、密钥）原样拷进备份。node_modules 可再生，几万个小文件不背。
+    // 库、密钥）原样拷进备份。
     if (entry.isSymbolicLink()) continue;
     const full = join(from, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name === 'node_modules') continue;
-      copyDir(full, join(to, entry.name));
+      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+      if (isRegenerable(childRel)) continue;
+      copyDir(full, join(to, entry.name), childRel);
     } else if (entry.isFile()) copyFileSync(full, join(to, entry.name));
   }
 }

@@ -368,15 +368,13 @@ test('自他上次说话以来的账：气泡数与单方面开口的轮数分�
   }
 });
 
-test('崩溃恢复：running 的旧 reminder 拍并进心跳', () => {
+test('崩溃恢复：被打断的拍立刻重排，落 interrupted 不挡新拍', () => {
   const env = fixture();
   try {
     env.journal.db.exec("INSERT INTO kernel_peers(id,version) VALUES('peer',0)");
-    const insert = env.journal.db.prepare(
-      "INSERT INTO kernel_turns(id,peer,version,kind,state,created_at) VALUES(?,'peer',0,?,'running',1000)",
+    env.journal.db.exec(
+      "INSERT INTO kernel_turns(id,peer,version,kind,state,created_at) VALUES('t-beat','peer',0,'beat','running',1000)",
     );
-    insert.run('t-beat', 'beat');
-    insert.run('t-reminder', 'reminder');
     env.reopen();
     assert.deepEqual(
       env.journal

@@ -9,12 +9,14 @@ import {
 import { gunzipSync } from 'node:zlib';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { nestHomeOf } from '../src/sandbox.js';
 
 /** 从 backup.ts 产物恢复数据目录：目标必须是空库（避免覆盖更活的现在）。
  *  云端备份是 gzip（atri.db.gz）：给 .gz 就地解压，下载下来不必再手动
  *  gunzip；.db-wal.gz 恢复时不需要（checkpoint 后的干净快照即可）。
- *  她的作品与数据库同权重：墙图、沙箱目录与她手写的 works 一并恢复
- *  （沙箱根优先取 ATRI_SANDBOX_DIR——独立卷与数据卷同构恢复）。 */
+ *  她的作品与数据库同权重：墙图、她的工作目录与她的家一并恢复
+ *  （工作目录根优先取 ATRI_SANDBOX_DIR——独立卷与数据卷同构恢复；
+ *  家在它旁边，与备份端同一份推导）。 */
 
 export function restore(fromDir: string, dataDir: string, sandboxDir?: string): void {
   // 预检全部目标，通过后才动第一个字节：拒绝发生在任何拷贝之前——
@@ -25,10 +27,10 @@ export function restore(fromDir: string, dataDir: string, sandboxDir?: string): 
   for (const [label, from, to] of [
     ['自定义表情', join(fromDir, 'custom'), join(dataDir, 'custom')],
     ['墙图', join(fromDir, 'wall'), join(dataDir, 'wall')],
-    ['沙箱作品', join(fromDir, 'sandbox'), sandboxDir || join(dataDir, 'sandbox')],
-    // 与 backup.ts 的 trees 清单一一对应：备份里存了 works 就得能恢复，
-    // 不然她手写的作品备份了却回不来（旧备份没有 works 目录会自动跳过）。
-    ['她的作品', join(fromDir, 'works'), join(dataDir, 'works')],
+    ['她的工作目录', join(fromDir, 'sandbox'), sandboxDir || join(dataDir, 'sandbox')],
+    // 与备份端的树清单一一对应：备份里存了她的家就得能恢复。此前的备份
+    // 没有这个目录，自动跳过。
+    ['她的家', join(fromDir, 'nest-home'), nestHomeOf(sandboxDir || join(dataDir, 'sandbox'))],
   ] as const) {
     if (statSync(from, { throwIfNoEntry: false })?.isDirectory() !== true) continue;
     const existing = statSync(to, { throwIfNoEntry: false });

@@ -1241,9 +1241,9 @@ export class Journal {
   recover(): void {
     this.transaction(() => {
       this.statement("UPDATE kernel_outbox SET status='unknown' WHERE status='sending'").run();
-      // 被崩溃打断的轮次原样重排；旧库里的 reminder 拍已并入心跳。
+      // 被崩溃打断的轮次原样重排。
       this.statement(
-        "INSERT INTO kernel_jobs(peer,kind,due_at) SELECT peer,CASE kind WHEN 'reminder' THEN 'beat' ELSE kind END,? FROM kernel_turns WHERE state='running' ON CONFLICT(peer,kind) DO NOTHING",
+        "INSERT INTO kernel_jobs(peer,kind,due_at) SELECT peer,kind,? FROM kernel_turns WHERE state='running' ON CONFLICT(peer,kind) DO NOTHING",
       ).run(this.now());
       this.statement("UPDATE kernel_turns SET state='interrupted' WHERE state='running'").run();
       // 崩溃时 running 中的 mutates 工具副作用不可知：改判 unknown，

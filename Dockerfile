@@ -26,6 +26,11 @@ ENV NODE_ENV=production ATRI_PORT=3000
 # python3 与 pip 给她的窝：计算机系大一、动手派，电脑上只有 node 没有
 # python 不像话（线上实录：她两次 `python3` 扑空）。
 RUN apk add --no-cache tzdata curl python3 py3-pip
+# 她的窝里的出厂设置（主进程用不到这几项）：pip 装的包落进她自己的家目录
+# ——系统目录她本来也写不了，PEP 668 的闸对「装到自己家里」照样拦，得明说
+# 放行；~/.local/bin 上 PATH，装出来的命令直接敲得出来。家目录挂在容器外面
+# （见 src/sandbox.ts），换镜像重建窝也带着走。
+ENV PATH=/home/node/.local/bin:$PATH PIP_USER=1 PIP_BREAK_SYSTEM_PACKAGES=1
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist

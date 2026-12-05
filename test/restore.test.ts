@@ -12,7 +12,9 @@ import { restore } from '../scripts/restore.js';
 function restoreFixture() {
   const backupDir = mkdtempSync(join(tmpdir(), 'atri-restore-src-'));
   const dataDir = mkdtempSync(join(tmpdir(), 'atri-restore-dst-'));
-  const sandboxDir = mkdtempSync(join(tmpdir(), 'atri-restore-sandbox-'));
+  // 工作目录在数据目录之外（独立卷的形状）；她的家按推导落在它旁边。
+  const volume = mkdtempSync(join(tmpdir(), 'atri-restore-volume-'));
+  const sandboxDir = join(volume, 'sandbox');
   return {
     backupDir,
     dataDir,
@@ -20,15 +22,15 @@ function restoreFixture() {
     close() {
       rmSync(backupDir, { recursive: true, force: true });
       rmSync(dataDir, { recursive: true, force: true });
-      rmSync(sandboxDir, { recursive: true, force: true });
+      rmSync(volume, { recursive: true, force: true });
     },
   };
 }
 
-test('备份→恢复闭环：数据库、表情、墙图、沙箱与她手写的作品全部回到位', () => {
+test('备份→恢复闭环：数据库、表情、墙图、工作目录与她的家全部回到位', () => {
   const env = restoreFixture();
   try {
-    // 造一份 backup.ts 形状的产物：db.gz + custom/ + wall/ + sandbox/ + works/。
+    // 造一份 backup.ts 形状的产物：db.gz + custom/ + wall/ + sandbox/ + nest-home/。
     writeFileSync(join(env.backupDir, 'atri.db.gz'), gzipSync(Buffer.from('db-bytes')));
     mkdirSync(join(env.backupDir, 'custom'), { recursive: true });
     writeFileSync(join(env.backupDir, 'custom', 'meme.png'), 'png-bytes');
@@ -36,8 +38,8 @@ test('备份→恢复闭环：数据库、表情、墙图、沙箱与她手写�
     writeFileSync(join(env.backupDir, 'wall', 'note.png'), 'wall-bytes');
     mkdirSync(join(env.backupDir, 'sandbox', 'pictures', '2026'), { recursive: true });
     writeFileSync(join(env.backupDir, 'sandbox', 'pictures', '2026', 'jelly.png'), 'jelly-bytes');
-    mkdirSync(join(env.backupDir, 'works', '小说'), { recursive: true });
-    writeFileSync(join(env.backupDir, 'works', '小说', 'chapter.md'), 'works-bytes');
+    mkdirSync(join(env.backupDir, 'nest-home', 'notes'), { recursive: true });
+    writeFileSync(join(env.backupDir, 'nest-home', 'notes', 'todo.md'), 'home-bytes');
 
     restore(env.backupDir, env.dataDir, env.sandboxDir);
 
@@ -48,10 +50,10 @@ test('备份→恢复闭环：数据库、表情、墙图、沙箱与她手写�
       readFileSync(join(env.sandboxDir, 'pictures', '2026', 'jelly.png'), 'utf8'),
       'jelly-bytes',
     );
-    // works 与数据库同权重：她手写的东西备份了就必须回得来。
+    // 她的家跟着工作目录走：恢复到工作目录旁边的 nest-home。
     assert.equal(
-      readFileSync(join(env.dataDir, 'works', '小说', 'chapter.md'), 'utf8'),
-      'works-bytes',
+      readFileSync(join(env.sandboxDir, '..', 'nest-home', 'notes', 'todo.md'), 'utf8'),
+      'home-bytes',
     );
     // 恢复后的目录不再是"空库"：二次恢复必须被拒（不覆盖更活的现在）。
     assert.throws(() => restore(env.backupDir, env.dataDir, env.sandboxDir), /已有 atri\.db/);
@@ -60,13 +62,13 @@ test('备份→恢复闭环：数据库、表情、墙图、沙箱与她手写�
   }
 });
 
-test('旧备份没有 works 目录时自动跳过：不因树清单演进而炸恢复', () => {
+test('此前的备份没有她的家：自动跳过，不因树清单演进而炸恢复', () => {
   const env = restoreFixture();
   try {
     writeFileSync(join(env.backupDir, 'atri.db.gz'), gzipSync(Buffer.from('db-bytes')));
     restore(env.backupDir, env.dataDir, env.sandboxDir);
     assert.equal(readFileSync(join(env.dataDir, 'atri.db'), 'utf8'), 'db-bytes');
-    assert.ok(!existsSync(join(env.dataDir, 'works')));
+    assert.ok(!existsSync(join(env.sandboxDir, '..', 'nest-home')));
   } finally {
     env.close();
   }
@@ -86,6 +88,23 @@ test('恢复拒绝：目标目录已有内容时不合并两个时代', () => {
     assert.throws(() => restore(env.backupDir, env.dataDir, env.sandboxDir), /已有内容/);
     // 拒绝发生在任何拷贝之前：wall 一个字节都没落地。
     assert.ok(!existsSync(join(env.dataDir, 'wall')));
+  } finally {
+    env.close();
+  }
+});
+
+test('恢复拒绝：她的家里已有东西时同样不合并', () => {
+  const env = restoreFixture();
+  try {
+    writeFileSync(join(env.backupDir, 'atri.db.gz'), gzipSync(Buffer.from('db-bytes')));
+    mkdirSync(join(env.backupDir, 'nest-home'), { recursive: true });
+    writeFileSync(join(env.backupDir, 'nest-home', 'then.md'), 'then-bytes');
+    const home = join(env.sandboxDir, '..', 'nest-home');
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, 'now.md'), 'now-bytes');
+    assert.throws(() => restore(env.backupDir, env.dataDir, env.sandboxDir), /她的家目录已有内容/);
+    assert.ok(!existsSync(join(env.dataDir, 'atri.db')), '拒绝发生在任何拷贝之前');
+    assert.equal(readFileSync(join(home, 'now.md'), 'utf8'), 'now-bytes');
   } finally {
     env.close();
   }

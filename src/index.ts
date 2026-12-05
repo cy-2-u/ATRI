@@ -77,7 +77,8 @@ const sandbox = new Sandbox(sandboxDir, {
   network: () => config().sandbox.network,
   // 她的窝：ATRI_SANDBOX_IMAGE 配置了镜像即启用常驻容器；窝的 /work 就是
   // 上面的工作目录——ATRI_SANDBOX_WORKS 是它在宿主上的真实路径（compose
-  // 部署时 bind 挂载发生在宿主引擎，容器内的路径它看不见）。
+  // 部署时 bind 挂载发生在宿主引擎，容器内的路径它看不见）。她的家是工作
+  // 目录旁边的 nest-home（sandbox.ts 推导），镜像更新时窝自动重建。
   dockerImage: () => process.env.ATRI_SANDBOX_IMAGE || undefined,
   dockerWorks: () => process.env.ATRI_SANDBOX_WORKS || undefined,
   onError: (error) => onError(error),

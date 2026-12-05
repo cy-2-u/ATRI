@@ -4,9 +4,10 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { WebDavConfig } from './settings.js';
 import { dayKeyOf, hourOf } from './domain/rhythm.js';
+import { nestHomeOf } from './sandbox.js';
 
-/** WebDAV 每日备份：数据库快照（gzip）+ 自定义表情 + 她的作品（墙图与
- *  她的工作目录整棵），PUT 到远端 atri-backup/<日期戳>/，保留最近 KEEP 份。
+/** WebDAV 每日备份：数据库快照（gzip）+ 自定义表情 + 她的作品（墙图、
+ *  她的工作目录与她的家），PUT 到远端 atri-backup/<日期戳>/，保留最近 KEEP 份。
  *  客户端手写（fetch + Basic auth）：WebDAV 只有五个动词，不为此引依赖。
  *  失败不静默：状态与错误存进 state，管理页可见、可手动重试。 */
 
@@ -16,6 +17,17 @@ const RETRY_DELAY_MS = 5000;
 const TIMEOUT_MS = 60_000;
 /** 失败后的重试冷却：地址填错时 10 分钟一查会变成 144 次失败/天。 */
 const FAIL_COOLDOWN_MS = 3_600_000;
+
+/** 可再生的环境，不算作品、不进备份（云备份与冷备份同一条规矩）：
+ *  npm/pip 装的包与各级缓存动辄上万个文件，一个最小的 Python 包就 15 个，
+ *  几小时就能把作品上限（2000 个文件）撞满。她的文件、画的图、写的代码
+ *  都在这些目录之外。名字在任意层级都算（node_modules、__pycache__、
+ *  .cache、.npm）；.local/lib 只认树根那一份——那是她家目录里 pip 装的包。 */
+const REGENERABLE = new Set(['node_modules', '__pycache__', '.cache', '.npm', '.local/lib']);
+export const isRegenerable = (rel: string): boolean => {
+  const path = rel.replace(/\\/g, '/');
+  return REGENERABLE.has(path) || REGENERABLE.has(path.slice(path.lastIndexOf('/') + 1));
+};
 
 export interface BackupState {
   /** 上次成功备份的日期戳；从未成功为 undefined。 */
@@ -39,7 +51,8 @@ export class WebDavBackup {
     private readonly config: () => WebDavConfig | undefined,
     private readonly timeZone: () => string,
     private readonly log: (line: string) => void = console.log,
-    /** 她的工作目录（compose 部署里窝的 /work 就是它）：作品所在。 */
+    /** 她的工作目录（compose 部署里窝的 /work 就是它）：作品所在。她的家
+     *  在它旁边（nest-home），备份认同一份推导。 */
     private readonly sandboxDir?: string,
   ) {}
 
@@ -139,15 +152,17 @@ export class WebDavBackup {
       }
     }
 
-    // 她的作品：墙图（平铺）与工作目录整棵逐文件上传——数据库之外唯一
-    // 不可再生的东西。文件总数超上限明确报错：ok:true 的备份必须是完整
-    // 的，绝不静默截断。media/（微信缓存）与 node_modules（可再生的环境）
-    // 不算作品不进来。
+    // 她的作品：墙图（平铺）、工作目录与她的家逐文件上传——数据库之外
+    // 不可再生的东西。可再生的环境（isRegenerable）不进来；media/（微信
+    // 缓存）不算作品。文件总数超上限明确报错：ok:true 的备份必须是完整
+    // 的，绝不静默截断。
     const trees: { remote: string; files: { rel: string; full: string }[] }[] = [];
     let total = 0;
+    const sandboxDir = this.sandboxDir ?? join(this.dataDir, 'sandbox');
     for (const [name, root] of [
       ['wall', join(this.dataDir, 'wall')],
-      ['sandbox', this.sandboxDir ?? join(this.dataDir, 'sandbox')],
+      ['sandbox', sandboxDir],
+      ['nest-home', nestHomeOf(sandboxDir)],
     ] as const) {
       if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) continue;
       const files = this.listFiles(root);
@@ -174,9 +189,8 @@ export class WebDavBackup {
 
   /** 收集一棵目录树的全部普通文件（无限深度，深层嵌套照样备份）。
    *  符号链接一律跳过：沙箱里的链接指向哪不受控，readFileSync 顺着走
-   *  会把沙箱外的东西（数据库、密钥）原样传去网盘。
-   *  node_modules 整树跳过：她窝里 npm 装的环境可再生，几万个小文件
-   *  会把备份拖爆——她写的作品源码才是不再生的那部分。 */
+   *  会把沙箱外的东西（数据库、密钥）原样传去网盘。可再生的环境整树
+   *  跳过（isRegenerable）——她写的作品源码才是不再生的那部分。 */
   private listFiles(root: string): { rel: string; full: string }[] {
     const out: { rel: string; full: string }[] = [];
     const walk = (dir: string, rel: string): void => {
@@ -184,7 +198,7 @@ export class WebDavBackup {
         const full = join(dir, entry.name);
         const childRel = rel ? `${rel}/${entry.name}` : entry.name;
         if (entry.isDirectory()) {
-          if (entry.name === 'node_modules') continue;
+          if (isRegenerable(childRel)) continue;
           walk(full, childRel);
         } else if (entry.isFile()) out.push({ rel: childRel, full });
       }
