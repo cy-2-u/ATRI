@@ -467,6 +467,49 @@ test('门关着的拍不说话：气泡不入队，想说的话存成念头等�
   }
 });
 
+test('说得比剩余额度多：多出的气泡不入队，不替平台把门撞死', async () => {
+  // 平台的十条是硬墙：额度只剩两条她给了三条，第三条入队也只会被拒。
+  const greedy: Model = {
+    async complete() {
+      return {
+        message: {
+          role: 'assistant',
+          content: JSON.stringify({
+            action: 'speak',
+            parts: [
+              { type: 'text', text: '一' },
+              { type: 'text', text: '二' },
+              { type: 'text', text: '三' },
+            ],
+            effects: {},
+          }),
+        },
+        usage: { input: 1, output: 1, cached: 0 },
+      };
+    },
+  };
+  const sent: string[] = [];
+  const env = setup(
+    greedy,
+    async (text) => {
+      sent.push(text);
+      return 'sent';
+    },
+    {
+      reach: () => ({ maySpeak: true, door: 'open' as const, left: 2 }),
+    },
+  );
+  try {
+    env.runtime.start();
+    env.runtime.schedule('peer', Date.now());
+    await until(() => env.journal.events('peer').some((event) => event.kind === 'said'));
+    await delay(60);
+    assert.deepEqual(sent, ['一', '二']);
+  } finally {
+    await env.close();
+  }
+});
+
 test('门关着的提醒拍够不着他：一小时后再想，不是十分钟一拍', async () => {
   const env = setup(reply, async () => 'sent', {
     reach: () => ({ maySpeak: false, door: 'closed' as const }),

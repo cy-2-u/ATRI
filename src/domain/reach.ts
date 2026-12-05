@@ -5,12 +5,13 @@
 /** 微信的回复额度：他每说一句话给她十条（线上实测——第十一条起全部
  *  被拒，直到他再开口）。这是微信给的接口的规矩，不是她的性格。 */
 export const WECHAT_QUOTA = 10;
-/** 一轮满额气泡数：剩的不够说一轮囫囵话就别开口——半截话比不说更糟。 */
-const FULL_TURN = 6;
-/** 他没回，她最多单方面开几轮口：第三轮起就是刷屏。 */
-const UNANSWERED_TURNS = 2;
-/** 他多半在睡的钟点（本地分钟，左闭右开）：没有正事不出声。 */
-const NIGHT = { start: 0, end: 8 * 60 } as const;
+/** 他没回，她最多单方面开几轮口：连着四轮没人接，再发就是对着空气刷屏。 */
+const UNANSWERED_TURNS = 4;
+/** 他多半在睡的钟点（本地分钟，左闭右开）：没有正事不出声。她一点才睡，
+ *  睡前那一小时想说就说——熬夜的人给恋人发一句「还不睡」是常事。 */
+const NIGHT = { start: 60, end: 8 * 60 } as const;
+/** 额度所剩无几：材料里提醒她省着说，免得话说一半被平台截断。 */
+const SCARCE = 3;
 
 export interface ReachFacts {
   now: number;
@@ -53,14 +54,13 @@ export function reach(f: ReachFacts): Reach {
   // 醒来首拍的 beat 先跑）——这一拍不另起话头，否则同一条消息回两遍。
   const answering = f.pendingReply && f.replyQueued;
   // 正事只看门：话必须送到。chat 轮没能回上的话由这一拍接住；到点的
-  // 约定同理。闲话还要够说一轮、他没被单方面说太多轮、不是深夜——
-  // 三者都是「换了是她也会忍住」的时刻。
+  // 约定同理。闲话只看两件事——他没被单方面说太多轮、不是深夜。额度
+  // 还剩几条不拦她：平台自己的十条就是墙，墙内想说就说（想找他的人
+  // 不会先算自己还剩几句）。
   const night = f.minuteOfDay >= NIGHT.start && f.minuteOfDay < NIGHT.end;
   const urgent = (f.pendingReply && !f.replyQueued) || f.due.length > 0;
   const maySpeak =
-    door === 'open' &&
-    !answering &&
-    (urgent || (left >= FULL_TURN && f.turns < UNANSWERED_TURNS && !night));
+    door === 'open' && !answering && (urgent || (f.turns < UNANSWERED_TURNS && !night));
   return {
     door,
     left,
@@ -88,8 +88,8 @@ function describe(
   if (night) return '现在是深夜，他多半在睡：没有正事别出声，想说的话留到白天。';
   if (urgent) return `微信的门开着（他上次说话后还剩 ${left} 条回复额度），这件事现在可以跟他说。`;
   if (!maySpeak)
-    return f.turns >= UNANSWERED_TURNS
-      ? `他已经 ${f.turns} 轮没回你了：微信还留着 ${left} 条额度，再发就是单方面刷屏，把话留到他开口。`
-      : `微信只剩 ${left} 条回复额度，不够说一轮囫囵话：想说的留到他开口再说。`;
-  return `微信的门开着（他上次说话后还剩 ${left} 条回复额度）：想说可以说，一句就够；没有想说的就不说。`;
+    return `他已经 ${f.turns} 轮没回你了：微信还留着 ${left} 条额度，再发就是单方面刷屏，把话留到他开口。`;
+  if (left <= SCARCE)
+    return `微信的门开着，但回复额度只剩 ${left} 条了（他一开口才重新有）：有话一句说完，没有想说的就留到他开口。`;
+  return `微信的门开着（他上次说话后还剩 ${left} 条回复额度）：想说就说，一句就够；没有想说的就不说。`;
 }

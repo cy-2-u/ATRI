@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { shortId } from '../ids.js';
 import { Journal } from '../storage/journal.js';
 import { projectMemory, rehearseMemory, type MemoryStrength } from './state.js';
 import { cosine } from './embeddings.js';
@@ -94,7 +95,7 @@ export class Recollection {
           sources: [...new Set([...existing.sources, ...sources])],
         }
       : {
-          id: randomUUID(),
+          id: shortId(),
           content: input.content.trim(),
           gist: input.gist.trim(),
           kind: input.kind,
@@ -245,7 +246,7 @@ export class Recollection {
     if (previous?.evidence === evidence) return previous;
     const now = this.now();
     const thought: ThoughtEntry = {
-      id: previous?.id ?? randomUUID(),
+      id: previous?.id ?? shortId(),
       topic: topic.trim(),
       meaning: meaning.trim(),
       sources,

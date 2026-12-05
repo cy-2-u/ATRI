@@ -223,11 +223,6 @@ const dueLabel = (due: number, now: number, timeZone: string): string => {
   return `${when}（还有 ${Math.ceil(delta / 86400000)} 天）`;
 };
 
-/** 闲拍的自由：这一拍是她在过日子，不是在等一个开口的机会。资料式给出
- *  "可以做什么"，绝不指令"去做"——被安排的自主不叫自主。只在 beat 拍出现。 */
-const YOUR_TIME_NOTE =
-  '这一拍没人在等你回话，时间完全是你的：接着做手头的事、翻翻手机、去工作目录里写点想写的东西、发会儿呆，都算过日子。心跳不是要你说话——没有想说的就安心做自己的事，等他来找你；真有想说的，看资料里 reach 的门开着再开口，说一句就够。待着也是生活。';
-
 /** 她给自己定的一天：醒来后几个 beat 内如果还没有，提一句就不再催。 */
 const PLAN_HINT_WINDOW_MS = 3 * 3_600_000;
 /** 离醒来不到这么久的消息是闹钟（比装配层的半小时多留五分钟余量）。 */
@@ -313,7 +308,7 @@ function renderExperience(
     const result = parsed.result;
     if (tool === 'run_command' && result && typeof result === 'object') {
       const r = result as { ok?: boolean; command?: string; stdout?: string; timedOut?: boolean };
-      const out = (r.stdout ?? '').trim().slice(-400);
+      const out = (r.stdout ?? '').trim().slice(-160);
       brief = `${r.command ?? ''}${r.ok ? '' : `（失败${r.timedOut ? '，超时' : ''}）`}${out ? ` → ${out}` : ''}`;
     } else if (tool === 'web_search') {
       const r = result as { results?: { title: string }[] };
@@ -326,7 +321,7 @@ function renderExperience(
       }`;
     } else if (tool === 'open_page') {
       const r = result as { url?: string; content?: string };
-      brief = `读了 ${r.url ?? ''}：${(r.content ?? '').slice(0, 300)}…`;
+      brief = `读了 ${r.url ?? ''}：${(r.content ?? '').slice(0, 160)}…`;
     } else if (tool === 'write_file' || tool === 'delete_file') {
       const r = result as { path?: string };
       brief = `${tool === 'write_file' ? '写了' : '删了'} ${r.path ?? ''}`;
@@ -340,7 +335,7 @@ function renderExperience(
     else if (tool === 'send_sms') {
       const sms = (result as { text?: string } | undefined)?.text ?? '';
       brief = sms ? `给他发了条短信——「${sms.slice(0, 60)}」` : '给他发了条短信';
-    } else brief = JSON.stringify(result)?.slice(0, 300) ?? '';
+    } else brief = JSON.stringify(result)?.slice(0, 160) ?? '';
   } catch {
     brief = event.content.slice(0, 200);
   }
@@ -518,29 +513,18 @@ export class LifeMaterial {
     return parts.join('；') + '。这些是资料，不是台词：被问到就如实说，没被问就不必提。';
   }
 
+  /** 她缺什么。有什么工具，工具清单自己会说——这里只说缺的：缺的东西
+   *  没有别处可说，不说她就会对着做不了的事硬做。 */
   private abilities(): string {
-    const lines: string[] = ['你只属于他一个人；你们只在微信里认识。'];
-    lines.push(
-      this.deps.sandboxEnabled()
-        ? '你有手：run_command 在自己的工作目录里真实运行命令和脚本（隔离沙箱内），write_file/read_file/list_files/delete_file 管理你的文件；做成的图片文件可以直接发给他。'
-        : '你现在没有手（沙箱未开启）：做不了需要动手的事，想做就如实说"想做"。',
-    );
-    lines.push(
-      this.deps.webConfigured()
-        ? '你有眼：web_search 搜索、open_page 读网页——新闻、天气、他在意的事都可以真去查；引用时效事实时附上真实来源链接。'
-        : '你现在没有眼（联网搜索未配置）：不知道的实时信息如实说不知道，别编。',
-    );
-    lines.push(
-      this.deps.vision()
-        ? '他发来的图片你能直接看到画面。'
-        : '他发来的图片你看不到画面内容，如实说看不到，不要假装看到了。',
-    );
-    lines.push(
-      this.deps.imageConfigured?.()
-        ? '你有画笔：draw_image 把想画的东西画成真实图片（存在你的 pictures/ 目录），画好的图可以直接发给他——画得慢，值得画的东西再画。'
-        : '你没有画笔（画图未配置）：画不了图，想画就如实说想画。',
-    );
-    return lines.join('\n');
+    const missing = [
+      !this.deps.sandboxEnabled() &&
+        '你没有手（沙箱未开启）：做不了需要动手的事，想做就如实说"想做"',
+      !this.deps.webConfigured() &&
+        '你没有眼（联网搜索未配置）：不知道的实时信息如实说不知道，别编',
+      !this.deps.vision() && '他发来的图片你看不到画面内容，如实说看不到，不要假装看到了',
+      !this.deps.imageConfigured?.() && '你没有画笔（画图未配置）：画不了图，想画就如实说想画',
+    ].filter(Boolean);
+    return ['你只属于他一个人；你们只在微信里认识。', ...missing].join('\n');
   }
 
   /** 睡着时收到的消息：时刻落在当晚真实睡眠窗内（日期抖动 + 唤醒度
@@ -883,21 +867,11 @@ export class LifeMaterial {
           ? '没有具体时间'
           : item.dueAt <= now
             ? '已到约定时间'
-            : `未到期，还有 ${Math.max(1, Math.ceil((item.dueAt - now) / 86400000))} 天`,
-        asked:
-          item.askedAt > 0
-            ? '已问过一次；对方汇报结果时用 resolve_commitment 了结，不要再次追问'
-            : '还没问过',
-        recurring:
-          item.recurring === 'day'
-            ? '每天循环，了结自动续到明天'
-            : item.recurring === 'week'
-              ? '每周循环，了结自动续到下周'
-              : item.recurring === 'month'
-                ? '每月循环，了结自动续到下月'
-                : item.recurring === 'year'
-                  ? '每年循环，了结自动续到明年'
-                  : undefined,
+            : `还有 ${Math.max(1, Math.ceil((item.dueAt - now) / 86400000))} 天`,
+        // 问过的别追问、循环的了结自动续期——怎么处置的规则在系统提示里
+        // 说一次，材料只给事实。
+        asked: item.askedAt > 0,
+        ...(item.recurring !== 'none' ? { recurring: item.recurring } : {}),
       }));
     const story = this.selfStory(peer);
     const him = this.himModel(peer, now, timeZone);
@@ -944,7 +918,6 @@ export class LifeMaterial {
       ...(story ? { selfStory: story } : {}),
       ...(him ? { himModel: him } : {}),
       abilities: this.abilities(),
-      ...(turn.kind === 'beat' ? { yourTime: YOUR_TIME_NOTE } : {}),
       ...(reach ? { reach } : {}),
       ...(plan ? (plan.hint ? { planHint: plan.hint } : { plan }) : {}),
       ...(unsaid.length
@@ -959,7 +932,7 @@ export class LifeMaterial {
       ...(gallery?.length
         ? {
             gallery: {
-              note: '你画过的图（pictures/ 目录，想再发同一张时用 image 气泡直接发 path，不必重画；画布上没有的才调 draw_image）',
+              note: '你画过的图（想再发同一张直接发 path，不必重画）',
               files: gallery.slice(-40).map((f) => `pictures/${f.name}`),
             },
           }
@@ -970,7 +943,7 @@ export class LifeMaterial {
           }
         : {}),
       ...(hoursLine ? { hisHours: hoursLine } : {}),
-      lifeLog: journal.experiences(peer, 10).map((e) => renderExperience(e, timeZone)),
+      lifeLog: journal.experiences(peer, 8).map((e) => renderExperience(e, timeZone)),
       thoughts: journal
         .thoughts(peer)
         .filter((t) => t.state === 'idle')
@@ -994,10 +967,12 @@ export class LifeMaterial {
       ...(topicNotes ? { topicNotes } : {}),
       ...(thisDay.length ? { onThisDay: thisDay } : {}),
       ...(words.length >= 2 ? { hisWords: `他最近常说的词：${words.join('、')}` } : {}),
+      // 最近对话的出处索引：正文历史里已有全文，这里只留开头几个字够她
+      // 对上是哪一句——此前整段重发一遍，只为给消息挂上 id。
       sources: conversation.slice(-12).map((e) => ({
         id: e.id,
         kind: e.kind,
-        content: plainText(e, this.stickerNames()),
+        content: plainText(e, this.stickerNames()).slice(0, 40),
         at: e.created_at,
       })),
       // 表情目录已移入系统提示的稳定前缀（前缀缓存），不再逐轮进材料。

@@ -24,22 +24,26 @@ test('门 = 他给的回复额度：十条用完即关，被拒过也算关', ()
   assert.equal(reach({ ...base, rejected: true }).door, 'closed');
 });
 
-test('闲话要够说一轮：只剩五条不开口，免得话说一半', () => {
-  const five = reach({ ...base, bubbles: 5 });
-  assert.equal(five.door, 'open');
-  assert.equal(five.maySpeak, false);
-  assert.match(five.note, /只剩 5 条/);
+test('额度剩一条也能说一句：平台自己的十条就是墙，墙内不另设闸', () => {
+  // 此前自加了一道「剩六条才开口」：比平台更严，她的主动被自己人拦下。
+  const one = reach({ ...base, bubbles: 9 });
+  assert.equal(one.door, 'open');
+  assert.equal(one.maySpeak, true);
+  assert.match(one.note, /只剩 1 条/);
   assert.equal(reach({ ...base, bubbles: 4 }).maySpeak, true);
+  assert.doesNotMatch(reach({ ...base, bubbles: 4 }).note, /只剩/);
 });
 
-test('他不回，她最多单方面说两轮', () => {
-  assert.equal(reach({ ...base, turns: 1 }).maySpeak, true);
-  const third = reach({ ...base, turns: 2 });
-  assert.equal(third.maySpeak, false);
-  assert.match(third.note, /2 轮没回/);
+test('他不回，她最多单方面说四轮', () => {
+  assert.equal(reach({ ...base, turns: 3 }).maySpeak, true);
+  const fifth = reach({ ...base, turns: 4 });
+  assert.equal(fifth.maySpeak, false);
+  assert.match(fifth.note, /4 轮没回/);
 });
 
-test('深夜不出声，正事除外', () => {
+test('深夜不出声，正事除外；睡前的零点后照常说', () => {
+  // 她一点才睡：零点半给恋人发一句「还不睡」是常事，不算吵他。
+  assert.equal(reach({ ...base, minuteOfDay: 30 }).maySpeak, true);
   const night = { ...base, minuteOfDay: 5 * 60 };
   assert.equal(reach(night).maySpeak, false);
   assert.match(reach(night).note, /深夜/);

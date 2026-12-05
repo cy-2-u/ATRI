@@ -379,8 +379,9 @@ test('材料：beat 白日梦查询用她的心事，diary/tidy 各自成形', a
     };
     assert.equal(material.mode, 'beat');
     assert.ok(material.selfNow.includes('写代码'));
-    assert.ok(material.abilities.includes('你有手'));
-    assert.ok(!material.abilities.includes('你有眼：'));
+    // 有什么工具清单自己会说，材料只说她缺的：沙箱开着不提，搜索没配要点名。
+    assert.doesNotMatch(material.abilities, /手/);
+    assert.ok(material.abilities.includes('你没有眼'));
 
     const diaryTurn = { id: 'd', peer: 'peer', version: 0, kind: 'diary' as const };
     const diary = (await life.build('peer', diaryTurn)).material as {
@@ -863,12 +864,12 @@ test('材料：beat 拍带着门的事实，运行时的闸与材料读同一份
       reach?: Reach;
     };
     assert.equal(chat.reach, undefined);
-    // 额度被她自己说光了：还剩两条，不够一轮囫囵话。
+    // 额度只剩两条：门还开着，想说话照样能说——材料提醒她省着说。
     at += 60_000;
     deliver('chat', 6);
     const low = (await life.build('peer', turn)).material as { reach: Reach };
     assert.equal(low.reach.left, 2);
-    assert.equal(low.reach.maySpeak, false);
+    assert.equal(low.reach.maySpeak, true);
     assert.match(low.reach.note, /只剩 2 条/);
     // 深夜她回过了他的话：门开着也不出声——深夜没有正事。
     at = Date.parse('2026-11-19T01:30:00+08:00');

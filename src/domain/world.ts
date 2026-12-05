@@ -330,7 +330,6 @@ export class WorldSim {
         : teaching
           ? `${term.name}第${Math.floor((elapsed - 1) / 7) + 1}周`
           : term.name;
-    const life = term.scene === 'home' ? '家、家里人、假期的事' : '宿舍、课表、身边的人';
     const arcs = Object.entries(state.active)
       .map(([id, running]) => {
         const arc = this.data.arcs.find((item) => item.id === id);
@@ -344,7 +343,9 @@ export class WorldSim {
       })
       .filter((arc): arc is { title: string; stage: string; days: number } => arc !== undefined);
     return {
-      note: `现在是${when}${term.note ? `：${term.note}。` : '。'}这是你的生活（${life}）：资料不是台词，想起来就自然说，被问起「今天过得怎么样」时有真事可说；不必每拍汇报，也不是每件事都要告诉他。`,
+      // 怎么用这份资料（被问今天过得怎么样时有真事可说、不必每拍汇报）
+      // 在系统提示里说一次，这里只给此刻的事实。
+      note: `现在是${when}${term.note ? `：${term.note}` : ''}。`,
       cast: this.data.cast.filter((person) => person.where === term.scene),
       schedule: this.scheduleNow(now, timeZone, term),
       today: state.events.map((event) => event.text),

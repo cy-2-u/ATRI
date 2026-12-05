@@ -466,7 +466,7 @@ export function lifeTools(
         definition: {
           name: 'tieba_browse',
           description:
-            '打开手机上的贴吧（开着免打扰，没有红点催你，想起才去看一眼）：看看某个吧现在有什么帖子。吧名自由，你常去哪个就去哪个；看上哪个帖子用 tieba_read 读完。看一会儿就放下，别一拍一拍地刷。',
+            '打开手机上的贴吧（开着免打扰，想起才看一眼）：看看某个吧现在有什么帖子。吧名自由；看上哪个帖子用 tieba_read 读完，看一会儿就放下。',
           parameters: {
             type: 'object',
             properties: {
@@ -511,7 +511,7 @@ export function lifeTools(
         definition: {
           name: 'tieba_reply',
           description:
-            '在贴吧的一个帖子下面回帖——那是公开的真实社区，每次发言都会被真实的人看到，想清楚了、真的想说话再回，别频繁刷屏。先用 tieba_read 读过、帖子真实存在；可以带 pid 回应某一楼。被要求验证码时今天就算了，别反复试。',
+            '在贴吧帖子下面回帖——公开的真实社区，每次发言都有真人看到，想清楚了再回，别刷屏；先用 tieba_read 读过。可以带 pid 回应某一楼；被要求验证码时今天就算了。',
           parameters: {
             type: 'object',
             properties: {
@@ -595,7 +595,7 @@ export function lifeTools(
     definition: {
       name: 'send_sms',
       description:
-        '给他发一条「短信」（手机系统通知，微信之外的一声铃）。微信的门关着（资料 reach 里 door 是 closed）而这件事真的该让他现在知道——到点的约定、他交代过的事、非说不可的一句话——才用它；会响铃，深夜和闲聊别发。像真短信那样短，一句话就够。这不是追问的工具：他没回可能是睡了或忙，4 小时内最多一条，刚发过就别再发。',
+        '微信的门关着（资料 reach 里 door 是 closed）而这件事真的该让他现在知道时，给他发一条「短信」（手机系统通知，会响铃）：像真短信那样短，一句话；深夜和闲聊别发，4 小时内最多一条。',
       parameters: {
         type: 'object',
         properties: { content: { type: 'string', description: '短信内容，一句话' } },
@@ -806,7 +806,7 @@ export function lifeTools(
       definition: {
         name: 'publish',
         description:
-          '往你们的留言墙上贴一张便签（免登录网页，他路过时会看见）。text 是便签上的话（500 字内）；想配图有三个来路：sticker 给目录里的表情包 slug（回他的话用表情包最顺手，动图也行）、path 给沙箱里的图片文件路径（如 pictures/xx.png，自己画的画走这里）、两者都不给就是纯文字便签。文字与图至少有一样。便签贴上去就独立存在，不指向任何一段对话，也不需要谁回应。',
+          '往留言墙贴一张便签：text 是便签上的话（500 字内）；配图二选一——sticker 给表情包 slug、path 给沙箱里的图片路径；都不给就是纯文字。',
         parameters: {
           type: 'object',
           properties: {
@@ -840,7 +840,7 @@ export function lifeTools(
       definition: {
         name: 'read_wall',
         description:
-          '凑近看墙：墙上贴着你们俩的便签（他的和你自己的都在）。不带参数返回最近的便签目录（谁贴的、说了什么、有没有图）；给 id 看单张全文，图会复制进沙箱（用 read_file 或视觉看它）；给 from 和 limit 翻指定的人贴的更多便签。翻过之后墙上的新东西就都算你见过了。',
+          '凑近看墙：不带参数返回最近的便签目录；给 id 看单张全文（图会复制进沙箱）；from/limit 翻指定的人的更多便签。翻过之后墙上的新东西就都算你看过了。',
         parameters: {
           type: 'object',
           properties: {

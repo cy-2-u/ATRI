@@ -27,8 +27,9 @@ export interface RuntimeOptions {
    *  开口。缺省 0（测试直连只看节拍本身）。 */
   quietMs?: number | (() => number);
   /** 开口的闸（beat/reminder 拍）：材料层按事实判定此刻能不能主动开口。
-   *  缺省不管——测试直连只看模型自己。 */
-  reach?(turn: Turn): { maySpeak: boolean; door: 'open' | 'closed' } | undefined;
+   *  left 是平台还放行几条，超出的话入队也只会被拒。缺省不管——测试
+   *  直连只看模型自己。 */
+  reach?(turn: Turn): { maySpeak: boolean; door: 'open' | 'closed'; left?: number } | undefined;
   /** 气泡间隔的行走时间：第 2 条起按长度停顿，像在打字。 */
   pacing: boolean | (() => boolean);
   /** 开口反应时长（beta reactionMs 语义）：思考产出首个气泡后到发送前停顿的
@@ -444,9 +445,12 @@ export class Runtime {
       // 目录外的表情不是她的表情：静默丢弃，别让一次幻觉变成发不出的死信。
       // draft 落在自己的轮次上：他此刻插话把这一轮作废了，气泡就不入队。
       const slugs = this.options.stickerSlugs();
-      const parts = thought.parts.filter(
-        (part) => part.type !== 'sticker' || slugs.has(part.slug ?? ''),
-      );
+      // 平台的额度是硬墙：她说得比剩余额度多，多出去的入队也只会被拒
+      // （还会把门焊死）——截在这里，材料里的 reach 一直告诉她还剩几条。
+      const room = gate?.left ?? Infinity;
+      const parts = thought.parts
+        .filter((part) => part.type !== 'sticker' || slugs.has(part.slug ?? ''))
+        .slice(0, room);
       if (thought.action === 'speak' && parts.length !== thought.parts.length && !parts.length) {
         this.journal.fail(turn, '表情不在目录中，气泡全部失效');
         return;

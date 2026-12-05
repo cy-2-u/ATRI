@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync, statSync, readdirSync, readFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
+import { shortId } from './ids.js';
 import { join } from 'node:path';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { Sandbox } from './sandbox.js';
@@ -190,11 +191,11 @@ export class Wall {
       const used = this.imageDirBytes();
       if (used + stickerBytes.length > Wall.IMAGE_QUOTA)
         throw new Error('墙的图库满了，先清理旧画再发新的');
-      image = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}.${ext}`;
+      image = `${Date.now().toString(36)}-${randomBytes(4).toString('hex')}.${ext}`;
       writeFileSync(join(this.imageDir, image), stickerBytes);
     }
     const note: WallNote = {
-      id: randomUUID(),
+      id: shortId(),
       from,
       text: trimmed,
       ...(image ? { image } : {}),

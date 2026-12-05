@@ -1,5 +1,5 @@
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
-import { randomUUID } from 'node:crypto';
+import { shortId } from '../ids.js';
 import type { Memory, PeerModel, ThoughtEntry } from '../domain/memory.js';
 import { evolveSelf, initialSelf, projectSelf, type SelfState } from '../domain/state.js';
 import { nextOccurrence, type Commitment } from '../domain/commitment.js';
@@ -224,7 +224,7 @@ export class Journal {
       this.statement('INSERT OR IGNORE INTO kernel_peers(id) VALUES(?)').run(peer);
       const inserted = this.statement(
         "INSERT OR IGNORE INTO kernel_events(id,peer,kind,content,event_key,created_at) VALUES(?,?,'received',?,?,?)",
-      ).run(randomUUID(), peer, content, eventKey, this.now());
+      ).run(shortId(), peer, content, eventKey, this.now());
       if (!inserted.changes) return false;
       this.statement('UPDATE kernel_peers SET version=version+1 WHERE id=?').run(peer);
       this.statement(
@@ -251,7 +251,7 @@ export class Journal {
       const version = Number(
         this.statement('SELECT version FROM kernel_peers WHERE id=?').get(peer)!.version,
       );
-      const turn = { id: randomUUID(), peer, version, kind };
+      const turn = { id: shortId(), peer, version, kind };
       this.statement(
         "INSERT INTO kernel_turns(id,peer,version,kind,state,created_at) VALUES(?,?,?,?,'running',?)",
       ).run(turn.id, peer, version, kind, this.now());
@@ -288,7 +288,7 @@ export class Journal {
       parts.forEach((part, ordinal) => {
         this.statement(
           "INSERT INTO kernel_outbox(id,turn_id,peer,ordinal,part,status,created_at) VALUES(?,?,?,?,?,'pending',?)",
-        ).run(randomUUID(), turn.id, turn.peer, ordinal, JSON.stringify(part), this.now());
+        ).run(shortId(), turn.id, turn.peer, ordinal, JSON.stringify(part), this.now());
       });
       if (parts.length)
         this.statement('INSERT INTO kernel_effects(turn_id,value,ordinal) VALUES(?,?,?)').run(
@@ -486,7 +486,7 @@ export class Journal {
 
   receipt(turn: Turn, tool: string, result: unknown, succeeded: boolean): string {
     return this.transaction(() => {
-      const id = randomUUID();
+      const id = shortId();
       this.statement(
         'INSERT INTO kernel_events(id,peer,turn_id,kind,content,created_at) VALUES(?,?,?,?,?,?)',
       ).run(
@@ -548,7 +548,7 @@ export class Journal {
   appendEvent(peer: string, turnId: string, kind: string, content: unknown): string {
     return this.transaction(() => {
       this.statement('INSERT OR IGNORE INTO kernel_peers(id) VALUES(?)').run(peer);
-      const id = randomUUID();
+      const id = shortId();
       this.statement(
         'INSERT INTO kernel_events(id,peer,turn_id,kind,content,created_at) VALUES(?,?,?,?,?,?)',
       ).run(id, peer, turnId, kind, JSON.stringify(content), this.now());
@@ -1133,7 +1133,7 @@ export class Journal {
         ...input,
         content: input.content.trim(),
         sources: [...new Set([...(existing?.sources ?? []), ...input.sources])],
-        id: existing?.id ?? randomUUID(),
+        id: existing?.id ?? shortId(),
         state: 'open',
         askedAt: existing?.dueAt === input.dueAt ? existing.askedAt : 0,
         createdAt: existing?.createdAt ?? this.now(),
@@ -1215,7 +1215,7 @@ export class Journal {
       const version = Number(
         this.statement('SELECT version FROM kernel_peers WHERE id=?').get(peer)!.version,
       );
-      const turn: Turn = { id: randomUUID(), peer, version, kind };
+      const turn: Turn = { id: shortId(), peer, version, kind };
       this.statement(
         "INSERT INTO kernel_turns(id,peer,version,kind,state,created_at) VALUES(?,?,?,?,'running',?)",
       ).run(turn.id, peer, version, kind, this.now());
@@ -1232,7 +1232,7 @@ export class Journal {
       if (changed)
         this.statement(
           "INSERT INTO kernel_events(id,peer,turn_id,kind,content,created_at) VALUES(?,?,?,'failure',?,?)",
-        ).run(randomUUID(), turn.peer, turn.id, error, this.now());
+        ).run(shortId(), turn.peer, turn.id, error, this.now());
     });
   }
 
