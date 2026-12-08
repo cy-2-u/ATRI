@@ -105,8 +105,10 @@ const FEELINGS: Record<FeelingKind, { label: string; minutes: number; atHim: boo
 export const isFeelingKind = (value: unknown): value is FeelingKind =>
   typeof value === 'string' && Object.hasOwn(FEELINGS, value);
 
-/** 新的情绪落进心里：冲着他的负面情绪互相顶替（气着气着转成委屈是一件事），
- *  最多同时留两种，旧的先散。 */
+/** 新的情绪落进心里：同类再宣布 = 「这会儿还是这样」——刷新强度与缘由、
+ *  计时重算，不裂成两件（低落着又宣布低落，还是同一场低落）；冲着他的
+ *  负面情绪互相顶替（气着气着转成委屈是一件事），不同种类并存，最多
+ *  同时留两种，旧的先散。 */
 export function feel(
   active: Feeling[],
   kind: FeelingKind,
@@ -115,7 +117,9 @@ export function feel(
   now: number,
 ): Feeling[] {
   const spec = FEELINGS[kind];
-  const kept = active.filter((item) => !(spec.atHim && FEELINGS[item.kind].atHim));
+  const kept = active.filter(
+    (item) => item.kind !== kind && !(spec.atHim && FEELINGS[item.kind].atHim),
+  );
   return [
     ...kept,
     {

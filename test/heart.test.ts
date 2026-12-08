@@ -127,19 +127,45 @@ test('情绪：冲着他的负面互相顶替，别的同时留，最多两种�
     active.map((item) => item.kind),
     ['hurt', 'shy'],
   );
+  // 同类再宣布 = 还是这一件：刷新强度与缘由、计时重算，不裂成两件。
+  active = feel(active, 'shy', 0.6, '被他夸了', t0 + MINUTE);
+  assert.deepEqual(
+    active.map((item) => item.kind),
+    ['hurt', 'shy'],
+  );
+  assert.equal(active[1]!.intensity, 0.6);
+  assert.equal(active[1]!.since, t0 + MINUTE);
   // 在气头上的人不想主动找他；开心不算。
   assert.equal(sulking(active), 0.5);
   assert.equal(sulking([active[1]!]), 0);
   assert.equal(sulking([]), 0);
-  // 到点自己散：害羞十分钟，委屈四十五分钟。
+  // 到点自己散：害羞在 t0+1 被重申刷新过，t0+11 散；委屈四十五分钟。
   assert.deepEqual(
     liveFeelings(active, t0 + 10 * MINUTE).map((item) => item.kind),
+    ['hurt', 'shy'],
+  );
+  assert.deepEqual(
+    liveFeelings(active, t0 + 11 * MINUTE).map((item) => item.kind),
     ['hurt'],
   );
   assert.deepEqual(liveFeelings(active, t0 + 46 * MINUTE), []);
   assert.equal(isFeelingKind('pout'), true);
   assert.equal(isFeelingKind('rage'), false);
   assert.equal(isFeelingKind(undefined), false);
+  // 回归：低落（不冲着他）连着两拍宣布，心里只留一件——不然她的话里
+  // 「你有点低落」会重复渲染两行，各算各的钟。
+  const downed = feel(
+    feel([], 'down', 0.5, '连着两轮主动都没回音', t0),
+    'down',
+    0.7,
+    '画也提不起劲',
+    t0 + 20 * MINUTE,
+  );
+  assert.equal(downed.length, 1);
+  assert.equal(downed[0]!.kind, 'down');
+  assert.equal(downed[0]!.intensity, 0.7);
+  assert.equal(downed[0]!.since, t0 + 20 * MINUTE);
+  assert.equal(downed[0]!.because, '画也提不起劲');
 });
 
 test('情绪说给她听：她的原话、已经多久、还要多久；贴切的表情顺手点两个', () => {
