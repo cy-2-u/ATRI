@@ -90,3 +90,73 @@ test('微信的门：额度用尽被拒即关，关门后一个请求都不发�
     journal.close();
   }
 });
+
+test('CDN 上传 5xx 重试一次能吃掉瞬时抖动；4xx 是确定性失败不重试', async () => {
+  const journal = new Journal(':memory:');
+  journal.setSetting('wechat:session', session);
+  // uploadBytes 先打 getuploadurl，然后 POST 到 CDN，最后 sendmessage。
+  const makeFetcher =
+    (upload: () => Response) =>
+    (input: Parameters<typeof fetch>[0]): Promise<Response> => {
+      const url = String(input);
+      if (url.includes('getuploadurl'))
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ret: 0,
+              upload_full_url: 'https://novac2c.cdn.weixin.qq.com/c2c/upload?x=1',
+            }),
+            { status: 200 },
+          ),
+        );
+      if (url.includes('/upload')) return Promise.resolve(upload());
+      return Promise.resolve(new Response(JSON.stringify({ ret: 0 }), { status: 200 }));
+    };
+  const sendImage = (fetcher: typeof fetch) =>
+    new WechatClient(session, fetcher, undefined, 10).sendImage(
+      'him',
+      'ctx',
+      Buffer.from('fake-png-bytes'),
+    );
+  try {
+    // 5xx → 重试 → 200：吃掉抖动。
+    let cdnCalls = 0;
+    await sendImage(
+      makeFetcher(() => {
+        cdnCalls++;
+        return cdnCalls === 1
+          ? new Response('upstream hiccup', { status: 500 })
+          : new Response(null, { status: 200, headers: { 'x-encrypted-param': 'dl' } });
+      }),
+    );
+    assert.equal(cdnCalls, 2, '第一次 500，30 秒后（测试里 10ms）重试第二次成功');
+    // 连续 5xx：只重试一次，第二回照旧失败。
+    cdnCalls = 0;
+    await assert.rejects(
+      () =>
+        sendImage(
+          makeFetcher(() => {
+            cdnCalls++;
+            return new Response('still down', { status: 500 });
+          }),
+        ),
+      /HTTP 500/,
+    );
+    assert.equal(cdnCalls, 2, '5xx 重试一次即止');
+    // 4xx：确定性失败，不重试。
+    cdnCalls = 0;
+    await assert.rejects(
+      () =>
+        sendImage(
+          makeFetcher(() => {
+            cdnCalls++;
+            return new Response('forbidden', { status: 403 });
+          }),
+        ),
+      /HTTP 403/,
+    );
+    assert.equal(cdnCalls, 1, '4xx 不重试');
+  } finally {
+    journal.close();
+  }
+});
