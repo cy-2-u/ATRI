@@ -92,6 +92,41 @@ test('NAI 子配置：密钥留空保持已存（保存不带 apiKey 不静默�
   }
 });
 
+test('NAI 独立凭据：引擎 nai 可只配 nai 子组，不要求 GPT 顶层凭据；半截 NAI 拒绝', () => {
+  const { journal, settings } = fixture();
+  try {
+    settings.update({
+      image: {
+        engine: 'nai',
+        nai: { baseUrl: 'https://nai.example.com/', model: 'nai-diffusion-4-5-full', apiKey: 'k' },
+      },
+    });
+    const image = settings.get().image!;
+    assert.equal(image.engine, 'nai');
+    assert.equal(image.model, '');
+    assert.equal(image.baseUrl, '');
+    assert.equal(image.nai!.apiKey, 'k');
+    assert.equal(image.nai!.baseUrl, 'https://nai.example.com');
+    // 留空 apiKey 的保存沿用已存密钥；从零开始配半截 NAI 则明确拒绝。
+    settings.update({ image: { engine: 'nai', nai: { model: 'nai-next' } } });
+    assert.equal(settings.get().image!.nai!.model, 'nai-next');
+    assert.equal(settings.get().image!.nai!.apiKey, 'k');
+    settings.update({ image: null });
+    assert.throws(
+      () => settings.update({ image: { engine: 'nai', nai: { model: 'only-model' } } }),
+      /同时配置/,
+    );
+    // 清掉 NAI 组时，旧顶层凭据完整仍可保留占位对象（既有契约）。
+    settings.update({
+      image: { engine: 'nai', model: 'gpt', apiKey: 'g', baseUrl: 'https://gpt.example.com' },
+    });
+    settings.update({ image: { nai: null } });
+    assert.equal(settings.get().image!.nai, undefined);
+  } finally {
+    journal.close();
+  }
+});
+
 test('通知配置：env 迁移入库一次，设置里的密钥/通道优先且公开配置脱敏', () => {
   const journal = new Journal(':memory:');
   const notifyOf = (settings: Settings) =>

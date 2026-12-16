@@ -4,6 +4,7 @@ import {
   readFileSync,
   copyFileSync,
   readdirSync,
+  rmSync,
   statSync,
 } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
@@ -13,7 +14,9 @@ import { nestHomeOf } from '../src/sandbox.js';
 
 /** 从 backup.ts 产物恢复数据目录：目标必须是空库（避免覆盖更活的现在）。
  *  云端备份是 gzip（atri.db.gz）：给 .gz 就地解压，下载下来不必再手动
- *  gunzip；.db-wal.gz 恢复时不需要（checkpoint 后的干净快照即可）。
+ *  gunzip；checkpoint 失败时备份会带 atri.db-wal(.gz)，恢复一并带回，
+ *  由 SQLite 打开时自恢复（shm 由它重建，不恢复）；目标残留的旧
+ *  atri.db-wal/shm 先清掉，别让旧日志盖到新库上。
  *  她的作品与数据库同权重：墙图、她的工作目录与她的家一并恢复
  *  （工作目录根优先取 ATRI_SANDBOX_DIR——独立卷与数据卷同构恢复；
  *  家在它旁边，与备份端同一份推导）。 */
@@ -38,8 +41,18 @@ export function restore(fromDir: string, dataDir: string, sandboxDir?: string): 
       throw new Error(`拒绝恢复：${label}目录已有内容（${to}）。先清空它再恢复。`);
     plan.push({ from, to });
   }
+  // 预检备份里的数据库：不在目标目录留下半套恢复前就报错。
+  if (
+    !['atri.db.gz', 'atri.db'].some((name) =>
+      statSync(join(fromDir, name), { throwIfNoEntry: false })?.isFile(),
+    )
+  )
+    throw new Error('备份里没有 atri.db（找了 atri.db.gz 和 atri.db）');
   mkdirSync(dataDir, { recursive: true });
   restoreFile(fromDir, dataDir, 'atri.db');
+  for (const stale of ['atri.db-wal', 'atri.db-shm']) rmSync(join(dataDir, stale), { force: true });
+  const wal = readBackup(fromDir, 'atri.db-wal');
+  if (wal) writeFileSync(join(dataDir, 'atri.db-wal'), wal);
   for (const item of plan) copyDir(item.from, item.to);
 }
 
@@ -70,21 +83,20 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
 }
 
 /** 优先 .gz（自动解压，gzip 魔数 1f 8b 防误命名），退回同名裸文件。 */
-function restoreFile(fromDir: string, dataDir: string, name: string): void {
+function readBackup(fromDir: string, name: string): Buffer | undefined {
   const gzPath = join(fromDir, `${name}.gz`);
-  const gz = statSync(gzPath, { throwIfNoEntry: false });
-  if (gz?.isFile()) {
+  if (statSync(gzPath, { throwIfNoEntry: false })?.isFile()) {
     const raw = readFileSync(gzPath);
-    const bytes = raw.subarray(0, 2).equals(Buffer.from([0x1f, 0x8b])) ? gunzipSync(raw) : raw;
-    writeFileSync(join(dataDir, name), bytes);
-    return;
+    return raw.subarray(0, 2).equals(Buffer.from([0x1f, 0x8b])) ? gunzipSync(raw) : raw;
   }
   const plainPath = join(fromDir, name);
-  if (statSync(plainPath, { throwIfNoEntry: false })?.isFile()) {
-    copyFileSync(plainPath, join(dataDir, name));
-    return;
-  }
-  throw new Error(`备份里没有 ${name}（找了 ${name}.gz 和 ${name}）`);
+  if (statSync(plainPath, { throwIfNoEntry: false })?.isFile()) return readFileSync(plainPath);
+  return undefined;
+}
+function restoreFile(fromDir: string, dataDir: string, name: string): void {
+  const bytes = readBackup(fromDir, name);
+  if (!bytes) throw new Error(`备份里没有 ${name}（找了 ${name}.gz 和 ${name}）`);
+  writeFileSync(join(dataDir, name), bytes);
 }
 
 function copyDir(from: string, to: string): void {

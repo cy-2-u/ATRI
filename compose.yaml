@@ -17,6 +17,10 @@ services:
       - no-new-privileges
     env_file: .env
     environment:
+      # 容器内路径固定跟着上面的数据卷走；覆盖 .env 里可能填的宿主路径，
+      # 否则程序会去写容器里不存在的目录。
+      ATRI_DATA_DIR: /app/data
+      ATRI_SANDBOX_DIR: /app/data/sandbox
       ATRI_BIND: 0.0.0.0
       ATRI_PORT: 3000
       # 她的窝：配置镜像即启用常驻容器执行——固定名 atri-sandbox、崩溃

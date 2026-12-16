@@ -224,22 +224,6 @@ function imageConfig(value: unknown, previous: ImageConfig | undefined): ImageCo
       throw new TypeError(`image.${key} 必须是字符串`);
   if (merged.engine !== 'gpt' && merged.engine !== 'nai')
     throw new TypeError("image.engine 必须是 'gpt' 或 'nai'");
-  if (!merged.model && !merged.apiKey) return undefined;
-  if (!merged.model || !merged.apiKey) throw new TypeError('画图需要 model 与 apiKey 同时配置');
-  // baseUrl 留空保持旧值（前端另有"退主渠道地址"的兜底，这里守 API 直调）。
-  if (!String(merged.baseUrl).trim()) {
-    if (!previous?.baseUrl) throw new TypeError('请填写画图服务地址');
-    merged.baseUrl = previous.baseUrl;
-  }
-  const url = new URL(String(merged.baseUrl));
-  if (
-    !['http:', 'https:'].includes(url.protocol) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
-  )
-    throw new TypeError('画图地址必须是无凭据的 HTTP 地址');
   // NAI 子配置：只校验提交了的字段——空 = 没配（engine 切 nai 时前端先填）。
   // 合并起点含 previous：前端「密钥留空 = 保持已存」的契约与主段同源，
   // 否则保存时提交不带 apiKey 的 nai 会把已存密钥静默清掉（画笔当场
@@ -289,9 +273,44 @@ function imageConfig(value: unknown, previous: ImageConfig | undefined): ImageCo
       };
     }
   }
+  const engine = merged.engine as ImageConfig['engine'];
+  // NAI 有自己的一套凭据：引擎选 nai 时不强求同一份对象里再填 GPT 组；
+  // 显式清掉 nai 子配置时沿用旧契约（顶层凭据完整仍可保留占位）。
+  const needsTop = engine === 'gpt' || !nai;
+  if (needsTop) {
+    if (!merged.model && !merged.apiKey) {
+      if (engine === 'nai' && patch.nai !== null && patch.nai !== undefined)
+        throw new TypeError('NAI 画图需要 model 与 apiKey 同时配置');
+      return undefined;
+    }
+    if (!merged.model || !merged.apiKey)
+      throw new TypeError(
+        engine === 'nai'
+          ? 'NAI 画图需要 model 与 apiKey 同时配置'
+          : '画图需要 model 与 apiKey 同时配置',
+      );
+    // baseUrl 留空保持旧值（前端另有"退主渠道地址"的兜底，这里守 API 直调）。
+    if (!String(merged.baseUrl).trim()) {
+      if (!previous?.baseUrl) throw new TypeError('请填写画图服务地址');
+      merged.baseUrl = previous.baseUrl;
+    }
+  }
+  let baseUrl = '';
+  if (String(merged.baseUrl).trim()) {
+    const url = new URL(String(merged.baseUrl));
+    if (
+      !['http:', 'https:'].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    )
+      throw new TypeError('画图地址必须是无凭据的 HTTP 地址');
+    baseUrl = url.toString().replace(/\/+$/, '');
+  }
   return {
-    engine: merged.engine as ImageConfig['engine'],
-    baseUrl: url.toString().replace(/\/+$/, ''),
+    engine,
+    baseUrl,
     apiKey: String(merged.apiKey),
     model: String(merged.model),
     ...(nai ? { nai } : {}),

@@ -19,7 +19,9 @@ let authenticated = false,
   sandboxFilesOpen = false,
   pollTimer = 0,
   pollTick = null,
-  pollVisibleBound = false;
+  pollVisibleBound = false,
+  loginWatch = 0,
+  loginWatchToken = 0;
 /** 最近一次 /api/deliveries 结果：打开抽屉时据此写已读指纹。 */
 let lastIssues = [];
 
@@ -45,6 +47,22 @@ function show(message, error = false) {
 function empty(node, message) {
   node.replaceChildren(el('p', message, 'empty'));
 }
+function stopLoginWatch() {
+  loginWatchToken++;
+  clearTimeout(loginWatch);
+  loginWatch = 0;
+}
+function clearSessionUi() {
+  authenticated = false;
+  configCache = null;
+  fillPersonaForm.done = false;
+  fillSystemForm.done = false;
+  stopLoginWatch();
+  clearInterval(pollTimer);
+  pollTimer = 0;
+  pollTick = null;
+  for (const drawer of document.querySelectorAll('.drawer')) drawer.hidden = true;
+}
 async function api(path, options = {}) {
   const response = await fetch(path, {
     method: options.method ?? 'GET',
@@ -52,7 +70,7 @@ async function api(path, options = {}) {
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   if (response.status === 401 && authenticated) {
-    authenticated = false;
+    clearSessionUi();
     $('dashboard').hidden = true;
     $('login').hidden = false;
     throw new Error('登录已过期，请重新进入');
@@ -117,6 +135,7 @@ function timeText(at) {
     hour: '2-digit',
     minute: '2-digit',
     hourCycle: 'h23',
+    timeZone: configCache?.timezone || 'Asia/Shanghai',
   }).format(new Date(at));
 }
 function hmTime(at) {
@@ -125,6 +144,7 @@ function hmTime(at) {
     hour: '2-digit',
     minute: '2-digit',
     hourCycle: 'h23',
+    timeZone: configCache?.timezone || 'Asia/Shanghai',
   }).format(new Date(at));
 }
 // 微信 ID 是 40+ 字符不可读串：保留两端，两个联系人仍可区分，title 里有全名。
@@ -183,9 +203,7 @@ $('login-form').onsubmit = async (event) => {
 $('logout').onclick = async () => {
   await perform(async () => {
     await api('/api/logout', { method: 'POST' });
-    authenticated = false;
-    configCache = null;
-    clearInterval(pollTimer);
+    clearSessionUi();
     $('dashboard').hidden = true;
     $('login').hidden = false;
   });
@@ -778,6 +796,19 @@ function fillSystemForm(config) {
     $('fallback-timeout').value = fallback.timeoutMs ?? 45000;
     $('fallback-max-tokens').value = fallback.maxTokens ?? 3000;
     $('fallback-retries').value = fallback.retries ?? 2;
+  } else {
+    // 备用渠道已关闭时别留上一套值，切回启用不该继承别人的配置。
+    fallbackFormat.value = 'openai';
+    $('fallback-model').value = '';
+    $('fallback-url').value = '';
+    $('fallback-key').value = '';
+    $('fallback-key-state').textContent = '（未设置）';
+    $('fallback-key').placeholder = '';
+    $('fallback-vision').checked = false;
+    $('fallback-temp').value = '';
+    $('fallback-timeout').value = 45000;
+    $('fallback-max-tokens').value = 3000;
+    $('fallback-retries').value = 2;
   }
   $('web-key').value = '';
   $('web-key-state').textContent = config.hasWebSearchKey ? '（已保存）' : '（未设置）';
@@ -918,29 +949,43 @@ $('save-system').onclick = () =>
     if (!$('image-on').checked) body.image = null;
     else {
       const engine = imageEngine.value === 'nai' ? 'nai' : 'gpt';
-      const model = $('image-model').value.trim();
-      if (!model) throw new Error('启用画笔需要填写画图模型');
-      body.image = {
-        engine,
-        model,
-        baseUrl:
-          $('image-url').value.trim() ||
-          configCache?.image?.baseUrl ||
-          configCache?.primary?.baseUrl ||
-          '',
-        ...($('image-key').value.trim() ? { apiKey: $('image-key').value.trim() } : {}),
-      };
-      // NAI 子配置：填了模型+密钥才算配（空 = 后端保持旧值/忽略）。
       const naiModel = $('image-nai-model').value.trim();
       const naiKey = $('image-nai-key').value.trim();
-      if (naiModel && (naiKey || configCache?.image?.nai?.hasApiKey)) {
-        body.image.nai = {
+      const image = { engine };
+      const model = $('image-model').value.trim();
+      const baseUrl = $('image-url').value.trim();
+      const key = $('image-key').value.trim();
+      if (engine === 'nai') {
+        // NAI 走自己的凭据组；GPT 旧字段隐藏时可能为空，不拿它当门槛。
+        if (!naiModel) throw new Error('NAI 画图需要填写画图模型');
+        if (!naiKey && !configCache?.image?.nai?.hasApiKey)
+          throw new Error('NAI 画图需要填写画图密钥');
+        if (model) image.model = model;
+        if (baseUrl) image.baseUrl = baseUrl;
+        if (key) image.apiKey = key;
+        image.nai = {
           model: naiModel,
           baseUrl: $('image-nai-url').value.trim() || configCache?.image?.nai?.baseUrl || '',
           steps: Math.min(28, Math.max(1, Number($('image-nai-steps').value) || 28)),
           ...(naiKey ? { apiKey: naiKey } : {}),
         };
+      } else {
+        if (!model) throw new Error('启用画笔需要填写画图模型');
+        image.model = model;
+        image.baseUrl =
+          baseUrl || configCache?.image?.baseUrl || configCache?.primary?.baseUrl || '';
+        if (key) image.apiKey = key;
+        // NAI 子配置：填了模型+密钥才算配（空 = 后端保持旧值/忽略）。
+        if (naiModel && (naiKey || configCache?.image?.nai?.hasApiKey)) {
+          image.nai = {
+            model: naiModel,
+            baseUrl: $('image-nai-url').value.trim() || configCache?.image?.nai?.baseUrl || '',
+            steps: Math.min(28, Math.max(1, Number($('image-nai-steps').value) || 28)),
+            ...(naiKey ? { apiKey: naiKey } : {}),
+          };
+        }
       }
+      body.image = image;
     }
     // WebDAV：开关关 = 关闭备份；开着沿用旧值（密码留空保持已存的）。
     if (!$('webdav-on').checked) body.webdav = null;
@@ -1322,23 +1367,34 @@ async function refreshDrawers() {
 
 $('wechat-login').onclick = () =>
   perform(async () => {
+    stopLoginWatch();
     await api('/api/wechat/login', { method: 'POST' });
     show('二维码生成中，几秒后刷新这里。');
-    setTimeout(refreshDrawers, 3000);
     // 扫码窗口 5 分钟：人走了或一直没扫就停轮询，别让观察者永远空转。
+    // 递归 setTimeout + 令牌换代：单飞不重叠，登出/重登/401 立刻作废旧链。
     const started = Date.now();
-    const watch = setInterval(async () => {
-      if (Date.now() - started > 5 * 60_000) return clearInterval(watch);
+    const token = loginWatchToken;
+    const watch = async () => {
+      if (token !== loginWatchToken || !authenticated) return;
+      if (Date.now() - started > 5 * 60_000) return stopLoginWatch();
       const status = await api('/api/wechat/status').catch(() => null);
-      if (!status) return clearInterval(watch);
+      if (token !== loginWatchToken || !authenticated) return;
+      if (!status) return stopLoginWatch();
       if (status.status === '已连接') {
-        clearInterval(watch);
+        stopLoginWatch();
         await refreshDrawers();
         show('她上线了。');
-      } else if (status.status?.includes('过期') || status.status?.includes('失败'))
-        clearInterval(watch);
-      else await refreshDrawers();
-    }, 4000);
+        return;
+      }
+      if (status.status?.includes('过期') || status.status?.includes('失败')) {
+        await refreshDrawers();
+        if (token === loginWatchToken) stopLoginWatch();
+        return;
+      }
+      await refreshDrawers();
+      if (token === loginWatchToken && authenticated) loginWatch = setTimeout(watch, 4000);
+    };
+    loginWatch = setTimeout(watch, 3000);
   });
 $('wechat-logout').onclick = () =>
   perform(async () => {

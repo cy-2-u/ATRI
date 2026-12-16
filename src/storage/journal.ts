@@ -752,14 +752,17 @@ export class Journal {
     return rows.reverse();
   }
 
-  /** 时间窗内的事件（往年今天、当晚唤醒度统计都用它）。半开区间 [from, to)。 */
+  /** 时间窗内的事件：半开区间 [from, to)，按 seq 升序。超量时保留
+   *  最近的 limit 条（窗口是"最近 N 小时"语义，截最早的会让新鲜事消失）。 */
   eventsBetween(peer: string, kinds: string[], from: number, to: number, limit = 100): EventRow[] {
     if (!kinds.length || from >= to) return [];
     const placeholders = kinds.map(() => '?').join(',');
     return this.statement(
-      `SELECT id,kind,content,created_at FROM kernel_events
-       WHERE peer=? AND kind IN (${placeholders}) AND created_at>=? AND created_at<?
-       ORDER BY seq LIMIT ?`,
+      `SELECT id,kind,content,created_at FROM (
+         SELECT seq,id,kind,content,created_at FROM kernel_events
+         WHERE peer=? AND kind IN (${placeholders}) AND created_at>=? AND created_at<?
+         ORDER BY seq DESC LIMIT ?
+       ) ORDER BY seq`,
     ).all(
       peer,
       ...kinds,
@@ -1111,6 +1114,11 @@ export class Journal {
         'INSERT INTO kernel_jobs(peer,kind,due_at) VALUES(?,?,?) ON CONFLICT(peer,kind) DO UPDATE SET due_at=excluded.due_at',
       ).run(peer, kind, due);
     });
+  }
+
+  /** 撤掉某种尚未认领的排期（心跳关闭时清掉遗留的 beat 拍）。 */
+  unschedule(peer: string, kind: Turn['kind']): void {
+    this.statement('DELETE FROM kernel_jobs WHERE peer=? AND kind=?').run(peer, kind);
   }
 
   /** 只提前不推后：已有的排期比这晚才改（到点的心事把最近的一拍拉过来，

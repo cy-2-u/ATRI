@@ -81,8 +81,9 @@ push `main` 后 CI 构建并推送镜像到 `ghcr.io/cy-2-u/atri`（`v*` tag 也
   自定义表情与她的作品（墙图、她的工作目录、她的家）到 `atri-backup/<日期>/`，保留最近 30 份；
   `pip`/`npm` 装的包与各级缓存可再生，不进备份。也可在管理页点「立即备份」。
 - **本地冷备份**：先 `npm run build`，再 `npm run backup`（默认输出到 `data/backups/<时间戳>/`，保留最近 10 份）。
-- **恢复**：`npm run build` 后执行 `npm run restore -- <备份目录>`（`.db.gz` 会自动解压）。恢复前目标数据目录不能已有 `atri.db`，
-  工作目录跟着 `ATRI_SANDBOX_DIR` 走。
+- **恢复**：`npm run build` 后执行 `npm run restore -- <备份目录>`（`.db.gz` 会自动解压，备份里的
+  `.db-wal(.gz)` 一并带回并替换目标旧日志）。恢复前目标数据目录不能已有 `atri.db`；目标的自定义表情、
+  墙图、工作目录或她的家已有内容也会拒绝（不合并两个时代）。工作目录跟着 `ATRI_SANDBOX_DIR` 走。
 
 ## 开发与验证
 

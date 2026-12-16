@@ -74,6 +74,35 @@ test('此前的备份没有她的家：自动跳过，不因树清单演进而�
   }
 });
 
+test('恢复带回 WAL 日志并清掉目标陈旧 shm/wal：checkpoint 失败回的副本也能一致性恢复', () => {
+  const env = restoreFixture();
+  try {
+    writeFileSync(join(env.backupDir, 'atri.db'), 'db-bytes');
+    writeFileSync(join(env.backupDir, 'atri.db-wal.gz'), gzipSync(Buffer.from('wal-bytes')));
+    writeFileSync(join(env.dataDir, 'atri.db-wal'), 'stale-wal');
+    writeFileSync(join(env.dataDir, 'atri.db-shm'), 'stale-shm');
+    restore(env.backupDir, env.dataDir, env.sandboxDir);
+    assert.equal(readFileSync(join(env.dataDir, 'atri.db'), 'utf8'), 'db-bytes');
+    assert.equal(readFileSync(join(env.dataDir, 'atri.db-wal'), 'utf8'), 'wal-bytes');
+    assert.ok(!existsSync(join(env.dataDir, 'atri.db-shm')), 'shm 由 SQLite 重建');
+  } finally {
+    env.close();
+  }
+});
+
+test('恢复预检缺库时不改目标目录里任何旧文件', () => {
+  const env = restoreFixture();
+  try {
+    writeFileSync(join(env.dataDir, 'atri.db-wal'), 'old-wal');
+    writeFileSync(join(env.dataDir, 'atri.db-shm'), 'old-shm');
+    assert.throws(() => restore(env.backupDir, env.dataDir, env.sandboxDir), /备份里没有 atri\.db/);
+    assert.equal(readFileSync(join(env.dataDir, 'atri.db-wal'), 'utf8'), 'old-wal');
+    assert.equal(readFileSync(join(env.dataDir, 'atri.db-shm'), 'utf8'), 'old-shm');
+  } finally {
+    env.close();
+  }
+});
+
 test('恢复拒绝：目标目录已有内容时不合并两个时代', () => {
   const env = restoreFixture();
   try {

@@ -122,8 +122,9 @@ export class WechatBridge {
         if (!controller.signal.aborted) this.onError(error);
       })
       .finally(() => {
-        this.polling = undefined;
-        if (this.session && this.session !== session) this.startPoll();
+        // 换绑/登出时旧轮询可能已经让位给新轮询：只清自己那格。
+        if (this.polling?.controller === controller) this.polling = undefined;
+        if (!this.stopped && this.session && this.session !== session) this.startPoll();
       });
     this.polling = { controller, promise };
   }
@@ -303,20 +304,28 @@ export class WechatBridge {
         .join('\n');
     if (!text.trim()) return;
 
-    const media: { path: string; mime: string }[] = [];
+    // 先下载完所有图，再同步写盘 + 入账：若两张图之间 await，第一张已落盘
+    // 而事件还没写，sweepMedia 会把刚下的图当无人引用的垃圾删掉。
+    const downloaded: { data: Buffer; mime: string }[] = [];
     const client = this.session ? this.sharedClient() : undefined;
     for (const ref of refs.filter((item) => item.kind === 'image').slice(0, 2)) {
       if (!client) break;
       try {
-        const downloaded = await client.downloadMedia(ref, { maxBytes: 5 * 1024 * 1024 });
-        if (!isVisionMime(downloaded.mime)) continue;
-        const dir = join(this.deps.dataDir, 'media');
-        mkdirSync(dir, { recursive: true });
-        const file = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${downloaded.mime!.split('/')[1]}`;
-        writeFileSync(join(dir, file), downloaded.data);
-        media.push({ path: `media/${file}`, mime: downloaded.mime! });
+        const file = await client.downloadMedia(ref, { maxBytes: 5 * 1024 * 1024 });
+        if (!isVisionMime(file.mime)) continue;
+        downloaded.push({ data: file.data, mime: file.mime! });
       } catch (error) {
         if (error instanceof WechatError && error.uncertain) this.onError(error);
+      }
+    }
+    const media: { path: string; mime: string }[] = [];
+    if (downloaded.length) {
+      const dir = join(this.deps.dataDir, 'media');
+      mkdirSync(dir, { recursive: true });
+      for (const file of downloaded) {
+        const name = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${file.mime.split('/')[1]}`;
+        writeFileSync(join(dir, name), file.data);
+        media.push({ path: `media/${name}`, mime: file.mime });
       }
     }
     const content = media.length ? JSON.stringify({ text, media }) : text;

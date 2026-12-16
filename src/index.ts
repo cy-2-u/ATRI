@@ -499,6 +499,14 @@ const runtime = new Runtime(journal, mind, {
     Promise.resolve(bridge.readMedia(path, maxBytes)),
 });
 
+function unscheduleBeats(): void {
+  for (const peer of journal.peers()) journal.unschedule(peer, 'beat');
+}
+// 启动时若心跳关着，清掉上个进程遗留的 beat 排期，不然到点仍会跑一拍；
+// 运行中只在 true→false 切换时清——绑定时 approve 主动排的首拍不受影响。
+let heartbeatWasOn = config().heartbeat;
+if (!heartbeatWasOn) unscheduleBeats();
+
 /** 周期任务排期：日记与整理各自每天一次（日记点 + 1 小时）；心跳开着但
  *  没有下一拍时补种一拍。beat 链平时自我续排（跑完一拍排下一拍），唯独
  *  第一拍没有母亲——冷启动、迁移换库、开关刚打开，kernel_jobs 里都没有
@@ -562,6 +570,9 @@ const app = createServer({
   stickers,
   sandbox,
   onConfigChange: () => {
+    const heartbeatOn = config().heartbeat;
+    if (heartbeatWasOn && !heartbeatOn) unscheduleBeats();
+    heartbeatWasOn = heartbeatOn;
     ensureRecurringJobs();
     // 沙箱的联网/内存/时区改了，窝要跟着重建——保存配置的那一刻核对一次。
     sandbox.ready().catch(onError);

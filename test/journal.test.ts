@@ -457,6 +457,35 @@ test('待补嵌入计数不随一批语料的上限截断', () => {
   }
 });
 
+test('eventsBetween 取窗口内最近 limit 条并按时间升序返回', () => {
+  const env = fixture();
+  try {
+    for (const key of ['e1', 'e2', 'e3', 'e4', 'e5']) env.journal.receive('peer', key, key);
+    const latest = env.journal.eventsBetween('peer', ['received'], 0, 2000, 2);
+    assert.deepEqual(
+      latest.map((event) => event.content),
+      ['e4', 'e5'],
+    );
+  } finally {
+    env.close();
+  }
+});
+
+test('unschedule 只撤指定类型的排期（关心跳留日记与整理）', () => {
+  const env = fixture();
+  try {
+    env.journal.schedule('peer', 'beat', 5000);
+    env.journal.schedule('peer', 'diary', 6000);
+    env.journal.unschedule('peer', 'beat');
+    assert.deepEqual(
+      env.journal.jobs().map((job) => job.kind),
+      ['diary'],
+    );
+  } finally {
+    env.close();
+  }
+});
+
 test('referencedMedia 并入 outbox 在途件：正在发的图不被当孤儿', () => {
   const env = fixture();
   try {
