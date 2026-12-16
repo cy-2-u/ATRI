@@ -507,6 +507,38 @@
                 </div>
               </div>
               <div class="card">
+                <h2>她的声音：通知</h2>
+                <p class="hint">
+                  微信发不出去或她不想在微信里好好说时，换一条路敲你（会响铃，深夜不发）。
+                </p>
+                <label class="field">
+                  <span>通知方式</span>
+                  <div class="dropdown-host" id="notify-channel"></div>
+                </label>
+                <div id="notify-fields">
+                  <label class="field">
+                    <span>配置方式</span>
+                    <span class="hint">当前支持 timelynotify 设备推送（手机 App 接收）</span>
+                  </label>
+                  <label class="field">
+                    <span>Device Key<span id="notify-key-state" class="hint"></span></span>
+                    <input id="notify-key" type="password" autocomplete="new-password" />
+                  </label>
+                  <div class="grid-2">
+                    <label class="field"
+                      ><span>推送地址</span
+                      ><input
+                        id="notify-url"
+                        type="text"
+                        placeholder="https://timelynotify.oicode.cn/push"
+                    /></label>
+                    <label class="field"
+                      ><span>通知标题</span><input id="notify-title" type="text" maxlength="100"
+                    /></label>
+                  </div>
+                </div>
+              </div>
+              <div class="card">
                 <h2>每日备份</h2>
                 <label class="field field-check"
                   ><input id="webdav-on" type="checkbox" class="check" /><span

@@ -17,6 +17,7 @@ import { beatDelay } from './domain/state.js';
 import {
   dayKeyOf,
   eveningArousalMinutes,
+  fromLocal,
   localMidnightOf,
   nextWakeAfter,
   sleepDayKeyOf,
@@ -117,8 +118,12 @@ const backup = new WebDavBackup(
   sandboxDir,
 );
 
-// 短信 = timelynotify 设备推送（ATRI_SMS_KEY 是 device_key，留空 = 她没有短信）。
-const smsConfigured = (): boolean => Boolean(process.env.ATRI_SMS_KEY);
+// 短信 = 设置里的通知方式（timelynotify 设备推送）；旧部署的 ATRI_SMS_KEY
+// 已在 Settings 构造时迁入设置，这里只读配置。
+const smsConfigured = (): boolean => {
+  const notify = config().notify;
+  return notify.channel === 'timelynotify' && Boolean(notify.deviceKey);
+};
 
 // 渠道体检：走与真实轮次同一个 transport 与编码——手搓测试请求会让
 // "测试通过、聊天失败"在两套代码上各自成立，探针就失去意义。连通测一发
@@ -268,21 +273,27 @@ const mind = new Mind(
           return notices;
         },
       },
-      // 短信 = timelynotify 设备推送（ATRI_SMS_KEY 是 device_key，留空=她没有短信）。
+      // 短信 = 通知设置里的 timelynotify 设备推送；10 秒超时 + 整轮取消信号，
+      // 上游不回话不能把她这一拍挂死。
       notify: {
         configured: smsConfigured,
-        push: async (smsText: string) => {
-          const response = await fetch('https://timelynotify.oicode.cn/push', {
+        push: async (smsText: string, signal?: AbortSignal) => {
+          const notify = config().notify;
+          if (notify.channel !== 'timelynotify' || !notify.deviceKey)
+            throw new Error('你发不出短信：这条路没通');
+          const timeout = AbortSignal.timeout(10_000);
+          const response = await fetch(notify.url, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
-              device_key: process.env.ATRI_SMS_KEY,
-              title: '来自亚托莉的短信',
+              device_key: notify.deviceKey,
+              title: notify.title,
               body: smsText,
               group: 'atri',
               ttl: 3600,
               sound: 'multiwayinvitation',
             }),
+            signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
           });
           if (!response.ok) throw new Error(`短信推送失败（HTTP ${response.status}）`);
         },
@@ -317,10 +328,22 @@ const tonightArousal = (): number => {
   const now = Date.now();
   const day = sleepDayKeyOf(now, c.timezone, c.sleepStart, c.sleepEnd);
   if (arousalMemo?.day === day && now - arousalMemo.at < 30_000) return arousalMemo.value;
-  // 归属好的那一晚：now 在凌晨尾段时属于昨晚（sleepDayKeyOf），昨晚的
-  // 日历日零点从当日中午时刻反推——负偏移时区里 UTC 零点会落到前一日。
-  const nightNoon = day === dayKeyOf(now, c.timezone) ? now : Date.parse(`${day}T12:00:00Z`);
-  const midnight = localMidnightOf(nightNoon, c.timezone);
+  // 归属好的那一晚：now 在凌晨尾段时属于昨晚（sleepDayKeyOf），用那一晚
+  // 的本地日历日零点（不依赖 UTC 解析的中间猜测，极端正偏移时区也稳）。
+  const midnight =
+    day === dayKeyOf(now, c.timezone)
+      ? localMidnightOf(now, c.timezone)
+      : fromLocal(
+          {
+            year: Number(day.slice(0, 4)),
+            month: Number(day.slice(5, 7)),
+            day: Number(day.slice(8, 10)),
+            hour: 0,
+            minute: 0,
+            second: 0,
+          },
+          c.timezone,
+        );
   const evening = journal
     .peers()
     .flatMap((peer) =>

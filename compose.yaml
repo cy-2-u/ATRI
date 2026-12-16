@@ -1,5 +1,6 @@
 # 自托管模板（docker 引擎）：按需改路径与端口。密码不入库——
-# ATRI_ADMIN_PASSWORD 从同目录 .env 读，缺失直接报错。
+# 在 .env 里设置 ADMIN_PASSWORD（至少 12 位）；未设置时首启生成到
+# 数据目录 admin-secret.txt。
 # 沙箱执行经引擎 socket 起「她的窝」容器，镜像无需特权。
 services:
   atri:

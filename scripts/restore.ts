@@ -51,8 +51,12 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const sandboxDir = process.env.ATRI_SANDBOX_DIR
     ? resolve(process.env.ATRI_SANDBOX_DIR)
     : undefined;
-  const fromDir = resolve(process.argv[2] || '');
-  if (!fromDir || statSync(fromDir, { throwIfNoEntry: false })?.isDirectory() !== true) {
+  if (!process.argv[2]) {
+    console.error('用法：node restore.mjs <备份目录>');
+    process.exit(1);
+  }
+  const fromDir = resolve(process.argv[2]);
+  if (statSync(fromDir, { throwIfNoEntry: false })?.isDirectory() !== true) {
     console.error('用法：node restore.mjs <备份目录>');
     process.exit(1);
   }

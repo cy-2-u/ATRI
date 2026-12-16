@@ -1,4 +1,9 @@
-/* ATRI 控制台 · 奶油底色的陪伴式界面（浅色主题） */
+/* ATRI 控制台 · 纸上手记（editorial print craft，浅色）
+ *
+ * 视觉原则：暖纸底 + 墨色字 + 单一砖红强调色；衬线做标题与她的长文，
+ * 人文无衬线做操作界面与元数据；印刷品式的细线、硬偏移阴影与克制的
+ * 小标签，而不是大圆角 + 柔光阴影 + 渐变玻璃。动效只在状态反馈里出现。
+ * 所有颜色都过 WCAG AA：正文 4.5:1、大字 3:1、控件/焦点 3:1。 */
 
 * {
   box-sizing: border-box;
@@ -10,50 +15,47 @@
 
 :root {
   color-scheme: light;
-  --bg: #f5f3ef;
-  --bg-soft: #efece6;
-  --surface: #ffffff;
-  --surface-2: #f4f1ea;
-  --surface-3: #ece7de;
-  --border: #e2dcd2;
-  --border-soft: #eae5dc;
-  --text: #2b2823;
-  --text-dim: #6e6960;
-  /* Contrast, not taste: #a29c92 measured 2.3–2.7:1 on these backgrounds, and it
-     carries ~20 secondary labels including 12px nav text and empty states — well under the WCAG AA floor of 4.5:1. This value clears it on --bg,
-     --bg-soft, --surface and --surface-2. */
-  --text-faint: #706a60;
-  /* Decorative accent stays saturated; anything that has to be *read* uses the
-     ink variant (5.35:1 on white, 4.80:1 on --accent-soft). */
-  --accent: #e8703c;
-  --accent-2: #f2924f;
-  --accent-ink: #b04d1b;
-  --accent-strong: #d95f2b;
-  /* Primary buttons: white text needs a darker base (5.76:1 / 4.35:1).
-     The second stop was under AA for 14px/600 white text and hover made it
-     worse by brightening it; #b4531e measures 4.9:1 and hover now darkens. */
-  --accent-btn-2: #b4531e;
+  /* 纸与墨 */
+  --bg: #f1ede2;
+  --bg-soft: #eae5d7;
+  --surface: #fbf8f0;
+  --surface-2: #f5f0e3;
+  --surface-3: #e7e0cf;
+  --border: #d5ccb8;
+  --border-soft: #e3dccb;
+  --text: #221f1a;
+  /* 次级墨色：在 --bg / --surface 上都 ≥ 5:1（WCAG AA 正文线 4.5:1）。 */
+  --text-dim: #5f584c;
+  --text-faint: #6b6357;
+  /* 强调色：砖红只做印记与关键动作；要读的字用更深的墨红。 */
+  --accent: #c24e2a;
+  --accent-2: #d9693f;
+  --accent-ink: #983a1a;
+  --accent-strong: #a8411f;
+  /* 主按钮：白字在 #a8411f 上 5.5:1，hover 再压深。 */
+  --accent-btn-2: #a8411f;
   --on-accent: #ffffff;
-  --accent-soft: rgba(232, 112, 60, 0.1);
-  --her-bubble: #fdeee3;
-  --her-border: #f3dcc9;
-  --mine-bubble: #e9ebef;
-  --mine-border: #dde0e6;
-  /* --danger is saturated and only 4.38:1 on white, so it is for borders and
-     icons. Error text — the kind the operator must actually read — uses the ink
-     variant (6.1:1 on white, 5.6:1 on --danger-soft). */
-  --danger: #d64545;
-  --danger-ink: #a82f2f;
-  --danger-soft: rgba(214, 69, 69, 0.1);
-  /* The 8px connection/allowed dot is the only colour signal for that state;
-     2.82:1 was below the 3:1 non-text minimum. */
-  --ok: #1a7259;
-  --shadow: 0 8px 28px rgba(60, 50, 40, 0.14);
-  --shadow-xs: 0 1px 3px rgba(60, 50, 40, 0.1);
-  --overlay: rgba(43, 40, 35, 0.45);
-  --radius: 14px;
-  --radius-sm: 10px;
-  --serif: 'Noto Serif SC', 'Songti SC', 'SimSun', Georgia, 'Times New Roman', serif;
+  --accent-soft: rgba(194, 78, 42, 0.1);
+  --her-bubble: #f6ead9;
+  --her-border: #e0cdb2;
+  --mine-bubble: #e9e8e2;
+  --mine-border: #d7d4ca;
+  /* 危险色：饱和红只做边与点；错误文字用更深的墨红。 */
+  --danger: #b33a32;
+  --danger-ink: #8f2a24;
+  --danger-soft: rgba(179, 58, 50, 0.1);
+  --ok: #256b57;
+  /* 印刷品式硬阴影：1px 细边 + 短偏移，而不是大范围柔和投影。 */
+  --shadow: 0 1px 0 rgba(34, 31, 26, 0.08), 0 10px 26px -14px rgba(34, 31, 26, 0.35);
+  --shadow-xs: 0 1px 0 rgba(34, 31, 26, 0.1);
+  --overlay: rgba(34, 31, 26, 0.45);
+  --radius: 6px;
+  --radius-sm: 4px;
+  --serif:
+    'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', SimSun, Georgia, 'Times New Roman', serif;
+  --sans:
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans SC',
+    'Segoe UI', sans-serif;
 }
 
 html,
@@ -63,14 +65,17 @@ body {
 }
 
 body {
-  background: var(--bg);
+  background-color: var(--bg);
+  /* 极淡的横向纸纹：每 4px 一条 1.8% 墨线，给暖纸一点手感，不是全屏噪点。 */
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(34, 31, 26, 0.018) 0,
+    rgba(34, 31, 26, 0.018) 1px,
+    transparent 1px,
+    transparent 4px
+  );
   color: var(--text);
-  font:
-    15px/1.6 system-ui,
-    -apple-system,
-    'PingFang SC',
-    'Microsoft YaHei',
-    sans-serif;
+  font: 15px/1.65 var(--sans);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -79,10 +84,14 @@ svg {
   height: 20px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: 1.75;
   stroke-linecap: round;
   stroke-linejoin: round;
   flex: none;
+}
+
+::selection {
+  background: rgba(194, 78, 42, 0.22);
 }
 
 ::-webkit-scrollbar {
@@ -102,62 +111,78 @@ svg {
 }
 
 :focus-visible {
-  /* --accent on --bg is 2.78:1, short of the 3:1 a focus indicator needs. */
   outline: 2px solid var(--accent-ink);
   outline-offset: 2px;
 }
 
-/* ---------- 登录 ---------- */
+/* ── 登录 ─────────────────────────────────────────────── */
 
 .login {
   min-height: 100dvh;
   display: grid;
   place-items: center;
-  gap: 28px;
+  align-content: center;
+  gap: 26px;
   padding: 24px;
-  /* 一层 10% 暖光的"晨光"是品牌叙事（她的房间朝海），不是 AI 默认的
-     紫色 halo——透明度刻意压在 0.1，收敛到氛围而不是舞台灯。 */
-  background: radial-gradient(60% 50% at 50% 8%, var(--accent-soft), transparent 70%), var(--bg);
+  background: var(--bg);
 }
 
 .login-art {
-  width: clamp(180px, 44vw, 260px);
-  height: clamp(180px, 44vw, 260px);
+  width: clamp(160px, 40vw, 232px);
+  height: clamp(160px, 40vw, 232px);
   border-radius: 50%;
   object-fit: cover;
-  border: 3px solid var(--accent-soft);
-  box-shadow: var(--shadow);
+  /* 像一枚贴在纸上的圆章：墨圈 + 纸色内衬，不加发光。 */
+  border: 1px solid var(--text);
+  outline: 1px solid var(--border);
+  outline-offset: 4px;
+  box-shadow: 4px 4px 0 rgba(34, 31, 26, 0.12);
+  filter: saturate(0.92) contrast(1.02);
 }
 
 .login-card {
   width: min(360px, 100%);
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 20px;
-  padding: 32px 28px;
+  border-radius: var(--radius);
+  padding: 30px 28px 26px;
   display: grid;
-  gap: 18px;
+  gap: 16px;
   box-shadow: var(--shadow);
+  position: relative;
+}
+
+/* 卡片顶部的装订线：两条细线，像笔记本的页眉。 */
+.login-card::before {
+  content: '';
+  position: absolute;
+  left: 22px;
+  right: 22px;
+  top: 10px;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-soft);
+  height: 3px;
 }
 
 .login-card h1 {
-  margin: 0;
+  margin: 4px 0 0;
+  font-family: var(--serif);
+  font-weight: 600;
   font-size: 30px;
-  letter-spacing: 6px;
+  letter-spacing: 8px;
   text-align: center;
-  /* 渐变字是 AI 生成感的头号 tell（impeccable.style/slop 点名）：品牌橙
-     实色 + 品牌字距同样成立，且更稳。 */
-  color: var(--accent-ink);
+  color: var(--text);
 }
 
 .login-sub {
-  margin: -8px 0 4px;
+  margin: -10px 0 4px;
   text-align: center;
   color: var(--text-dim);
   font-size: 13px;
+  letter-spacing: 0.04em;
 }
 
-/* ---------- 布局骨架 ---------- */
+/* ── 布局骨架 ─────────────────────────────────────────── */
 
 .app {
   height: 100dvh;
@@ -165,8 +190,8 @@ svg {
   grid-template-areas:
     'topbar topbar'
     'nav main';
-  grid-template-columns: 84px 1fr;
-  grid-template-rows: 56px 1fr;
+  grid-template-columns: 88px 1fr;
+  grid-template-rows: 58px 1fr;
 }
 
 .topbar {
@@ -174,8 +199,8 @@ svg {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 14px;
-  border-bottom: 1px solid var(--border-soft);
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
   background: var(--bg-soft);
 }
 
@@ -183,23 +208,25 @@ svg {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-weight: 700;
-  letter-spacing: 3px;
-  font-size: 16px;
+  font-family: var(--serif);
+  font-weight: 600;
+  letter-spacing: 4px;
+  font-size: 17px;
 }
 
 .brand img {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   object-fit: cover;
+  border: 1px solid var(--text);
 }
 
 .topbar-actions {
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 
 .pill {
@@ -209,8 +236,9 @@ svg {
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-dim);
-  border-radius: 999px;
-  padding: 5px 14px;
+  border-radius: var(--radius-sm);
+  padding: 5px 12px;
+  font: inherit;
   font-size: 13px;
   cursor: pointer;
   transition:
@@ -219,30 +247,28 @@ svg {
 }
 
 .pill:hover {
-  border-color: var(--accent);
+  border-color: var(--text);
   color: var(--text);
 }
 
 .pill-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--text-faint);
 }
 
-/* 她在线 = 品牌橙（灰点是"从来没有过连接态"的错觉，绿点则像别人的
-   应用）；异常红走 .warn。 */
 .pill-dot.warn {
   background: var(--danger);
 }
 
 .pill.online {
   color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
 }
 
 .pill.online .pill-dot {
   background: var(--accent);
-  box-shadow: 0 0 8px var(--accent);
 }
 
 .icon-btn {
@@ -251,15 +277,19 @@ svg {
   place-items: center;
   width: 38px;
   height: 38px;
-  border: none;
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-dim);
   cursor: pointer;
+  transition:
+    background 0.15s,
+    color 0.15s;
 }
 
 .icon-btn:hover {
-  background: var(--surface-2);
+  background: var(--surface);
+  border-color: var(--border-soft);
   color: var(--text);
 }
 
@@ -276,15 +306,16 @@ svg {
   font-size: 11px;
   line-height: 17px;
   text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .nav {
   grid-area: nav;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 12px 8px;
-  border-right: 1px solid var(--border-soft);
+  gap: 2px;
+  padding: 14px 9px;
+  border-right: 1px solid var(--border);
   background: var(--bg-soft);
 }
 
@@ -294,35 +325,42 @@ svg {
   align-items: center;
   gap: 4px;
   padding: 10px 4px;
-  border: none;
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-faint);
+  font: inherit;
   font-size: 12px;
   cursor: pointer;
+  transition:
+    color 0.15s,
+    background 0.15s;
 }
 
-/* 墙的入口是外链（新标签打开），a 的默认下划线/颜色由这里压掉。 */
 a.nav-item {
   text-decoration: none;
 }
 
 .nav-item svg {
-  width: 22px;
-  height: 22px;
+  width: 21px;
+  height: 21px;
 }
 
 .nav-item:hover {
-  color: var(--text-dim);
-  background: var(--surface);
+  color: var(--text);
+  background: var(--surface-2);
 }
 
+/* 当前页签 = 纸片上的一枚书签：左边砖红细条 + 纸底 + 墨色字。 */
 .nav-item.selected {
+  color: var(--text);
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.nav-item.selected svg {
   color: var(--accent-ink);
-  background: var(--accent-soft);
-  /* The soft tint is only 1.10:1 against the sidebar, so colour alone was the
-     sole marker of "current tab". The inset edge is a second, measurable cue. */
-  box-shadow: inset 0 0 0 1.5px var(--accent-ink);
 }
 
 .main {
@@ -334,13 +372,9 @@ a.nav-item {
 .view {
   height: 100%;
   overflow-y: auto;
-  padding: 20px 22px 32px;
+  padding: 22px 24px 36px;
 }
 
-/* Non-chat views read as a centered column instead of hugging the nav side.
-   The chat view manages its own two-pane layout and is excluded below.
-   width:fit-content keeps inline-flex elements (subtabs) centerable — auto
-   margins alone do nothing on inline-level boxes. */
 .view[data-panel='journal'] > *,
 .view[data-panel='persona'] > *,
 .view[data-panel='stickers'] > *,
@@ -351,8 +385,6 @@ a.nav-item {
   margin-right: auto;
 }
 
-/* fit-content would shrink full-width forms/cards to their content; these
-   must span the whole centered column. */
 .view[data-panel='journal'] > .stack,
 .view[data-panel='stickers'] > .card,
 .view[data-panel='stickers'] > .sticker-grid,
@@ -361,14 +393,12 @@ a.nav-item {
   width: auto;
 }
 
-/* 日记列不随内容伸缩（单条时 735px、写多了又变宽——阅读宽度不稳定）：
-   固定 860px 居中，长文与单行都在同一条阅读线上。 */
 .view[data-panel='journal'] > .journal-list {
   width: 100%;
   max-width: 860px;
 }
 
-/* ---------- 通用组件 ---------- */
+/* ── 通用组件 ─────────────────────────────────────────── */
 
 .btn {
   display: inline-flex;
@@ -378,51 +408,52 @@ a.nav-item {
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
   padding: 8px 16px;
+  font: inherit;
   font-size: 14px;
+  line-height: inherit;
   cursor: pointer;
   transition:
-    filter 0.15s,
     background 0.15s,
-    border-color 0.15s;
+    border-color 0.15s,
+    color 0.15s,
+    box-shadow 0.15s;
 }
 
 .btn:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: default;
 }
 
 .btn.primary {
-  /* White on the bright accent (#e8703c) measured 3.08:1: every primary
-     action failed AA. One solid shade clears it — the previous two-stop
-     gradient differed by ~3% luminance, i.e. invisible weight for real cost. */
   background: var(--accent-btn-2);
   color: var(--on-accent);
   font-weight: 600;
+  box-shadow: 2px 2px 0 rgba(34, 31, 26, 0.16);
 }
 
 .btn.primary:hover {
-  filter: brightness(0.95);
+  background: var(--accent-ink);
+}
+
+.btn.primary:active {
+  box-shadow: none;
+  transform: translate(1px, 1px);
 }
 
 .btn.ghost {
-  background: var(--surface-2);
+  background: var(--surface);
   border-color: var(--border);
   color: var(--text-dim);
 }
 
 .btn.ghost:hover {
   color: var(--text);
-  border-color: var(--accent);
+  border-color: var(--text);
 }
 
 .btn.danger {
-  /* Same specificity as .btn.ghost but declared later, so this used to erase the
-     ghost background and border: "清空沙箱目录" rendered as borderless grey text
-     next to a normal-looking "刷新状态", i.e. the destructive button looked *less*
-     clickable than the safe one. Give it a surface and a visible edge, and let
-     only the colour carry the warning. */
-  background: var(--surface-2);
-  border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
+  background: var(--surface);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
   color: var(--danger-ink);
 }
 
@@ -442,17 +473,25 @@ a.nav-item {
   width: 100%;
 }
 
+/* 卡片 = 一页纸：细边、纸底、顶部小双线页眉。 */
 .card {
   background: var(--surface);
-  border: 1px solid var(--border-soft);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 20px 24px;
+  padding: 22px 24px;
   margin: 0 0 16px;
+  box-shadow: var(--shadow-xs);
 }
 
 .card h2 {
-  margin: 0 0 16px;
-  font-size: 17px;
+  margin: 0 0 18px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-soft);
+  font-family: var(--serif);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
 }
 
 .stack-tight {
@@ -478,9 +517,6 @@ a.nav-item {
   gap: 8px;
 }
 
-/* WeChat IDs are opaque 40+ char strings; as a row title they must wrap or
-   truncate inside the card, never stretch it. The min-width:0 chain lets
-   the flex item actually shrink. */
 .row-title > span:first-child {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -504,52 +540,47 @@ a.nav-item {
   justify-content: space-between;
 }
 
-/* 列表行里的徽章（日记情绪、到点的心事、联系人的"已绑定"）：app.js
-   统一挂 .tag——此前 CSS 只定义过没人用的 .badge，徽章一直裸奔成纯文本。 */
 .tag {
   display: inline-flex;
   align-items: center;
-  padding: 2px 10px;
-  border-radius: 999px;
+  padding: 1px 8px;
+  border-radius: 2px;
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.7;
   background: var(--surface-2);
   color: var(--text-dim);
   border: 1px solid var(--border-soft);
+  letter-spacing: 0.03em;
 }
 
 .hint {
   margin: 0;
-  /* --text-faint measured ~2.5:1 on the cream background — under half the
-     WCAG AA minimum for this size. --text-dim passes. */
   color: var(--text-dim);
   font-size: 12.5px;
   overflow-wrap: anywhere;
 }
 
-/* 纵向堆叠容器（她此刻的 chip 组）：此前 .stack 挂在 HTML 上却从未有过
-   全局定义，子项全部贴在一起。 */
 .stack {
   display: grid;
   gap: 8px;
 }
 
-/* 她此刻：胶囊改竖排卡片。长文本（心情原因、三条队列）挤在 999px 圆角的
-   胶囊里左右撞墙；label 小字在上、值正文在下、原因弱色第三行，读得动。 */
 .status-chip {
   display: grid;
   gap: 3px;
   margin: 0;
-  padding: 10px 14px;
+  padding: 10px 12px;
   border: 1px solid var(--border-soft);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
+  border-left: 2px solid var(--border);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--surface);
   max-width: 100%;
 }
 
 .status-chip-label {
   color: var(--text-faint);
-  font-size: 11.5px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
   flex: none;
 }
 
@@ -569,11 +600,10 @@ a.nav-item {
   overflow-wrap: break-word;
 }
 
-/* Degraded isolation is a security fact, not a preference: it must read as a
-   warning rather than blend into the neutral chips beside it. */
 .status-chip.status-chip-warn {
   border-color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 10%, var(--surface-2));
+  border-left-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
 }
 
 .status-chip.status-chip-warn .status-chip-value {
@@ -583,38 +613,30 @@ a.nav-item {
 
 .empty {
   margin: 0;
-  padding: 26px 12px;
+  padding: 30px 12px;
   text-align: center;
   color: var(--text-faint);
   font-size: 13.5px;
+  font-family: var(--serif);
 }
 
 .field {
   display: grid;
-  gap: 8px;
+  gap: 7px;
   font-size: 13px;
   color: var(--text-dim);
 }
 
-/* 卡片内统一的字段节奏：同组内 label↔input 8px，字段之间 16px——
-   文字与框之间、组与组之间，两种间歇要拉开才有层级。 */
 .card .field,
 .card .grid-2,
 .card .grid-4 {
   margin-bottom: 16px;
 }
 
-/* 字段内的说明是注释不是第二标签：弱一档色，避免与下一组字段的标签
-   混读（hint 紧贴下一个字段时尤其明显）。 */
 .field .hint {
   color: var(--text-faint);
 }
 
-/* 字段带动作：输入框吃剩余宽度，按钮贴右且与输入框等高。等高四件套：
-   padding 9px、line-height 继承 body 1.6、border-box 同边框、**去掉
-   .card .field 的 16px 下外边距**——flex-end 按 margin 盒对齐，那个
-   外边距会把输入框底边抬高、按钮整体坠下去 16px（前两轮"矮一截"的
-   真凶，此前只量高度不量位置，两次都没抓到它）。 */
 .field-with-action {
   display: flex;
   align-items: flex-end;
@@ -635,10 +657,6 @@ a.nav-item {
   line-height: inherit;
 }
 
-/* 联系人关系卡：不是列表，是一张"名分"卡。已绑定走品牌色轻底 + 呼吸
-   绿点；敲门中是中性的灰点加一句解释。卡样式自带全套（不搭 stack-tight
-   的便车——contact-list 套在 peer-list 里，之前的边框规则只认直接子
-   元素，卡裸奔成了一段白底文字）。 */
 .peer-list .contact-card {
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-sm);
@@ -647,8 +665,8 @@ a.nav-item {
 }
 
 .contact-dot {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   flex: none;
   background: var(--text-faint);
@@ -657,12 +675,11 @@ a.nav-item {
 
 .contact-dot.ok {
   background: var(--ok);
-  box-shadow: 0 0 6px var(--ok);
 }
 
 .contact-bound {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-soft));
-  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
 }
 
 .contact-note {
@@ -672,6 +689,7 @@ a.nav-item {
   line-height: 1.55;
 }
 
+/* 输入框：纸白底、细墨边、方角——像填一张表，而不是一颗泡泡。 */
 .field input,
 .field textarea,
 .dropdown-host .dropdown-toggle {
@@ -683,17 +701,25 @@ a.nav-item {
   padding: 9px 12px;
   font: inherit;
   font-size: 14px;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+
+.field input:hover,
+.field textarea:hover,
+.dropdown-host .dropdown-toggle:hover {
+  border-color: color-mix(in srgb, var(--text) 40%, var(--border));
 }
 
 .field input:focus,
 .field textarea:focus,
 .dropdown-host .dropdown-toggle:focus {
   outline: none;
+  background: var(--surface);
   border-color: var(--accent);
 }
 
-/* Mouse clicks keep the quiet border treatment; keyboard focus still gets the
-   global visible outline, matching the rest of the console. */
 .field input:focus:not(:focus-visible),
 .field textarea:focus:not(:focus-visible),
 .dropdown-host .dropdown-toggle:focus:not(:focus-visible) {
@@ -703,19 +729,16 @@ a.nav-item {
 .field input:focus-visible,
 .field textarea:focus-visible,
 .dropdown-host .dropdown-toggle:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--accent-ink);
   outline-offset: 1px;
 }
 
 .field textarea {
   resize: vertical;
   min-height: 80px;
+  line-height: 1.75;
 }
 
-/* 复选框字段：勾选目标紧贴标签——此前复用的 field-with-action 把 checkbox
-   推到行最右端，孤零零悬着；而密钥行套它后被 flex 收缩成半宽，与全宽的
-   地址框错出半列。两种字段各自归位：文本/密码框永远全宽（field），勾选
-   紧贴（field-check）。 */
 .field-check {
   display: flex;
   align-items: center;
@@ -726,11 +749,9 @@ a.nav-item {
   cursor: pointer;
 }
 
-/* 断线横幅：顶部悬浮——它是 .app 网格外来客，塞进网格会被自动布局挤成
-   角落竖条；固定顶条不打断布局，任何页签下都看得见。 */
 .offline-banner {
   position: fixed;
-  top: 8px;
+  top: 10px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 90;
@@ -739,24 +760,20 @@ a.nav-item {
   border: 1px solid var(--border);
   border-left: 3px solid var(--accent);
   border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  color: var(--text-dim);
+  background: var(--surface);
+  color: var(--text);
   font-size: 13px;
-  box-shadow: var(--shadow-xs);
+  box-shadow: var(--shadow);
 }
 
-/* checkbox 不吃 .field input 的 width:100%——否则复选框被拉满一行，
-   与标签中间隔出大片空白（走查截图实锤）。.check 历史上误挂过整行样式
-   （flex/gap/margin 全作用在勾选框自身），4px/12px 外边距在 flex 行里把
-   勾选框推得与文字一高一低——现在只管勾选框本身，外边距归零。 */
 input.check,
 .field input[type='checkbox'] {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   margin: 0;
   flex: none;
-  border-radius: 3px;
-  accent-color: var(--accent);
+  border-radius: 2px;
+  accent-color: var(--accent-ink);
 }
 
 .grid-2 {
@@ -771,10 +788,6 @@ input.check,
   gap: 12px;
 }
 
-/* 横排字段格：格内字段下外边距归零——此前 .card .field 的 16px margin
-   在部分格子上（带 field-with-action 的格子被包了一层）缺失，grid stretch
-   下同一行错位 16px。放在 .card .field 之后以特异性 (0,3,0) 压过它，
-   对齐交给 grid stretch，行间距由 .card .grid-* 的整体外边距与 row-gap 管。 */
 .card .grid-2 .field,
 .card .grid-4 .field {
   margin-bottom: 0;
@@ -785,7 +798,7 @@ input.check,
   row-gap: 16px;
 }
 
-/* ---------- 自定义下拉框 ---------- */
+/* ── 自定义下拉框 ─────────────────────────────────────── */
 
 .dropdown-host {
   min-width: 0;
@@ -806,7 +819,6 @@ input.check,
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   color: var(--text);
-  /* 箭头不贴尾：右侧留足呼吸，和选项文字之间也有距离。 */
   padding: 9px 20px 9px 12px;
   font: inherit;
   font-size: 14px;
@@ -822,11 +834,11 @@ input.check,
 
 .dropdown-caret {
   flex: none;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-style: solid;
-  border-width: 0 2px 2px 0;
-  border-color: var(--text-faint);
+  border-width: 0 1.5px 1.5px 0;
+  border-color: var(--text-dim);
   transform: rotate(45deg) translateY(-2px);
   transition: transform 0.15s;
 }
@@ -856,7 +868,7 @@ input.check,
   border: none;
   background: transparent;
   color: var(--text-dim);
-  border-radius: 7px;
+  border-radius: 2px;
   padding: 7px 10px;
   font: inherit;
   font-size: 13.5px;
@@ -869,28 +881,25 @@ input.check,
 .dropdown-option:focus-visible {
   background: var(--surface-2);
   color: var(--text);
-  outline: none;
 }
 
 .dropdown-option.selected {
   background: var(--accent-soft);
   color: var(--accent-ink);
+  font-weight: 600;
 }
 
-/* ---------- 对话 ---------- */
+/* ── 对话 ─────────────────────────────────────────────── */
 
-/* 消息流是主体（占宽列），"她此刻"是辅助面板（右侧窄栏）——
-   DOM 顺序 chat-main 在前，列宽必须与之对齐；此前 236px 给了第一列，
-   把对话挤进窄条、让状态 chips 反占主区。 */
 .chat-view {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 236px;
+  grid-template-columns: minmax(0, 1fr) 242px;
   padding: 0;
   overflow: hidden;
 }
 
 .chat-side {
-  border-left: 1px solid var(--border-soft);
+  border-left: 1px solid var(--border);
   background: var(--bg-soft);
   padding: 14px 10px;
   overflow-y: auto;
@@ -900,23 +909,22 @@ input.check,
 }
 
 .side-title {
-  font-size: 12px;
+  margin: 0;
+  font-size: 11.5px;
   color: var(--text-faint);
   padding: 0 8px;
+  letter-spacing: 0.1em;
 }
 
-/* 可点的工作目录标题：默认折叠她的房间，手势与 hover 说明可展开。 */
 .file-toggle {
   cursor: pointer;
   user-select: none;
 }
+
 .file-toggle:hover {
   color: var(--text);
 }
 
-/* 抽屉里的行卡：状态行与联系人行吃卡片底。此前容器挂的 .stack 类没有任何
-   全局定义，行在抽屉里裸奔成一竖条文字（截图中"已连接"和微信 ID 全无
-   着落）。行内长 ID 走 row-title 的 break-all 规则。 */
 .drawer-body-inner .row {
   background: var(--surface);
 }
@@ -935,15 +943,13 @@ input.check,
 
 .chat-head {
   display: flex;
-  /* 窄屏（手机）装不下"长 ID 标题 + 心情徽章"同一行：徽章整行换到标题
-     下方，而不是让标题文字溢出盒子压到徽章底下。 */
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--border-soft);
-  background: var(--bg-soft);
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
 }
 
 .chat-head-name {
@@ -951,7 +957,9 @@ input.check,
   line-height: 1.35;
   min-width: 0;
   flex: 1 1 auto;
-  /* 微信 ID 是 40+ 字符的无空格长串：min-width:0 压缩后必须在盒内断行。 */
+  font-family: var(--serif);
+  font-size: 16px;
+  letter-spacing: 0.04em;
   overflow-wrap: anywhere;
   word-break: break-all;
 }
@@ -959,11 +967,19 @@ input.check,
 .messages {
   flex: 1;
   overflow-y: auto;
-  padding: 18px 18px 10px;
+  padding: 20px 20px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 11px;
   scroll-behavior: smooth;
+  background-color: var(--surface);
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 31px,
+    rgba(34, 31, 26, 0.035) 31px,
+    rgba(34, 31, 26, 0.035) 32px
+  );
 }
 
 .msg {
@@ -984,66 +1000,72 @@ input.check,
 
 .bubble {
   position: relative;
-  border-radius: 16px;
+  border-radius: 3px 12px 12px 12px;
   padding: 9px 13px;
   font-size: 14.5px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+  box-shadow: 0 1px 0 rgba(34, 31, 26, 0.06);
 }
 
 .msg.her .bubble {
   background: var(--her-bubble);
   border: 1px solid var(--her-border);
-  border-top-left-radius: 6px;
 }
 
 .msg.mine .bubble {
   background: var(--mine-bubble);
   border: 1px solid var(--mine-border);
-  border-top-right-radius: 6px;
+  border-radius: 12px 3px 12px 12px;
 }
 
 .bubble-meta {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-faint);
-  padding: 0 6px 2px;
+  padding: 2px 4px 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .sticker-img {
   display: block;
   max-width: 120px;
   max-height: 120px;
-  border-radius: 8px;
+  border-radius: 3px;
 }
 
 .date-sep {
   align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   font-size: 11.5px;
   color: var(--text-faint);
-  background: var(--surface-2);
-  border-radius: 999px;
-  padding: 2px 12px;
-  margin: 8px 0;
+  letter-spacing: 0.08em;
+  margin: 10px 0 4px;
 }
 
-/* ---------- 日记 · 记忆 · 惦记 ---------- */
+.date-sep::before,
+.date-sep::after {
+  content: '';
+  width: 32px;
+  border-top: 1px solid var(--border);
+}
+
+/* ── 日记 · 记忆 · 惦记 ───────────────────────────────── */
 
 .subtabs {
   display: inline-flex;
-  gap: 4px;
-  background: var(--surface-2);
-  border: 1px solid var(--border-soft);
-  border-radius: 12px;
-  padding: 4px;
-  margin-bottom: 16px;
+  gap: 2px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 3px;
+  margin-bottom: 18px;
 }
 
-/* Inside the centered journal column the tab strip must become block-level
-   before auto margins can center it: an inline-flex box resolves auto
-   margins to zero per CSS2.1, which is why it stayed glued to the left. */
 .view[data-panel='journal'] > .subtabs {
   display: flex;
   width: fit-content;
@@ -1052,25 +1074,23 @@ input.check,
 .subtab {
   border: none;
   background: transparent;
-  color: var(--text-faint);
-  border-radius: 9px;
+  color: var(--text-dim);
+  border-radius: 2px;
   padding: 6px 16px;
+  font: inherit;
   font-size: 13.5px;
+  letter-spacing: 0.06em;
   cursor: pointer;
 }
 
 .subtab:hover {
-  color: var(--text-dim);
+  color: var(--text);
+  background: var(--surface-2);
 }
 
 .subtab.selected {
-  background: var(--surface);
-  color: var(--accent-ink);
-  /* The raised surface was 1.13:1 against the trough plus a hardcoded shadow
-     that bypassed the tokens; the inset edge makes the selection legible. */
-  box-shadow:
-    inset 0 0 0 1.5px var(--accent-ink),
-    var(--shadow-xs);
+  background: var(--text);
+  color: var(--surface);
 }
 
 .journal-list {
@@ -1079,15 +1099,16 @@ input.check,
 }
 
 .entry-date {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-faint);
   margin-bottom: -4px;
+  letter-spacing: 0.06em;
 }
 
 .entry {
   font-family: var(--serif);
   font-size: 15px;
-  line-height: 1.9;
+  line-height: 1.95;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1095,13 +1116,19 @@ input.check,
 .journal-list .row {
   background: var(--surface);
   border: 1px solid var(--border-soft);
-  border-radius: var(--radius);
-  padding: 14px 16px;
+  border-left: 3px solid var(--border);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  padding: 16px 18px;
 }
 
-/* ---------- 人设 ---------- */
+.entry-time {
+  font-family: var(--sans);
+  font-size: 11.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
 
-/* ---------- 表情 ---------- */
+/* ── 表情 ─────────────────────────────────────────────── */
 
 .sticker-grid {
   display: grid;
@@ -1112,12 +1139,21 @@ input.check,
 .sticker-card {
   background: var(--surface);
   border: 1px solid var(--border-soft);
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   padding: 12px;
   display: grid;
   gap: 8px;
   justify-items: center;
   text-align: center;
+  transition: border-color 0.15s;
+}
+
+.sticker-card:hover {
+  border-color: var(--border);
+}
+
+.sticker-card.disabled {
+  opacity: 0.55;
 }
 
 .sticker-card img {
@@ -1125,7 +1161,8 @@ input.check,
   height: 96px;
   object-fit: contain;
   background: var(--surface-2);
-  border-radius: 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 2px;
 }
 
 .sticker-card p {
@@ -1135,20 +1172,17 @@ input.check,
   overflow-wrap: anywhere;
 }
 
-/* ---------- 设置 ---------- */
+/* ── 设置 / 人设 ──────────────────────────────────────── */
 
 .settings-columns {
   max-width: 1080px;
 }
 
-/* Desktop only: split settings into two columns so the right side is not dead
-   space. Below the breakpoint this falls back to a single stacked column, so
-   mobile keeps its original layout. */
 @media (min-width: 961px) {
   .settings-columns {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
-    gap: 16px;
+    gap: 18px;
     align-items: stretch;
   }
 
@@ -1159,16 +1193,16 @@ input.check,
     min-width: 0;
   }
 
-  /* 人设页左列拉两倍宽：她是谁是全页最大的编辑面，窄栏写长人格太憋屈；
-     高度不动（min-height 460px 照旧），只横向舒展。 */
+  .settings-col > .card:last-child {
+    margin-bottom: 0;
+  }
+
   .view[data-panel='persona'] .settings-columns {
     max-width: 1800px;
     grid-template-columns: minmax(0, 2fr) minmax(320px, 400px);
   }
 }
 
-/* 人设卡撑满列高：人格框是全页最大的编辑面，右列节律卡有多高它就有多
-   高——底边对齐，框不再比邻居矮一截；手机上退化为固定的大框。 */
 .persona-col .card {
   flex: 1;
   display: flex;
@@ -1184,14 +1218,24 @@ input.check,
 #persona-text {
   flex: 1;
   min-height: 460px;
+  font-family: var(--serif);
+  font-size: 15px;
+  line-height: 1.9;
+  background: var(--surface);
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 30px,
+    var(--border-soft) 30px,
+    var(--border-soft) 31px
+  );
+  background-attachment: local;
 }
 
-/* 用量按天一行：她每天的思考量按日可见，尾部合计——此前按渠道聚合成
-   一条，一天的波动全部被抹平。 */
 .usage-grid {
   display: grid;
-  gap: 8px;
-  margin-bottom: 18px;
+  gap: 6px;
+  margin-bottom: 8px;
 }
 
 .usage-day {
@@ -1202,7 +1246,7 @@ input.check,
   gap: 4px 12px;
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-sm);
-  padding: 9px 14px;
+  padding: 8px 12px;
   background: var(--surface-2);
   font-size: 12.5px;
   color: var(--text-dim);
@@ -1223,7 +1267,7 @@ input.check,
 
 .usage-total {
   background: var(--accent-soft);
-  border-color: transparent;
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
 .usage-total .usage-day-label {
@@ -1253,7 +1297,7 @@ input.check,
   flex: 1;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--text);
   padding: 6px 10px;
   font: inherit;
@@ -1272,8 +1316,9 @@ input.check,
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-dim);
-  border-radius: 8px;
+  border-radius: 2px;
   padding: 4px 10px;
+  font: inherit;
   font-size: 12.5px;
   cursor: pointer;
   max-width: 100%;
@@ -1283,13 +1328,14 @@ input.check,
 }
 
 .model-suggestion-item:hover {
-  border-color: var(--accent);
+  border-color: var(--text);
   color: var(--text);
 }
 
 .model-suggestion-item.current {
   border-color: var(--accent);
   color: var(--accent-ink);
+  background: var(--accent-soft);
 }
 
 .model-suggestion-empty {
@@ -1297,10 +1343,8 @@ input.check,
   font-size: 12.5px;
 }
 
-/* ---------- 抽屉 ---------- */
+/* ── 抽屉 ─────────────────────────────────────────────── */
 
-/* 抽屉外层：fixed 右侧全高的非阻塞侧板。没有全页遮罩——它蒙住整个
-   页面，把"瞟一眼状态"变成"必须先关掉对话框"；面板外点击即收起。 */
 .drawer {
   position: fixed;
   inset: 0 0 0 auto;
@@ -1331,12 +1375,15 @@ input.check,
   align-items: center;
   justify-content: space-between;
   padding: 14px 18px;
-  border-bottom: 1px solid var(--border-soft);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
 }
 
 .drawer-head h2 {
   margin: 0;
-  font-size: 16px;
+  font-family: var(--serif);
+  font-size: 17px;
+  font-weight: 600;
 }
 
 .drawer-body {
@@ -1345,8 +1392,6 @@ input.check,
   padding: 18px 18px 24px;
 }
 
-/* Cards inside the narrow drawer: slightly tighter than the main page but
-   with real separation, so three stacked sections don't read as one slab. */
 .drawer-body .card {
   padding: 16px 18px;
   margin-bottom: 14px;
@@ -1356,18 +1401,17 @@ input.check,
   display: block;
   width: 200px;
   margin: 10px auto;
-  border-radius: 10px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
   background: #fff;
   padding: 8px;
 }
 
-/* .qr 的 display:block 会压过 hidden 属性的 UA 样式——没有二维码时
-   必须显式藏起，否则留一个白底空壳悬在状态行下面。 */
 .qr[hidden] {
   display: none;
 }
 
-/* ---------- 提示 ---------- */
+/* ── 提示 ─────────────────────────────────────────────── */
 
 .toast {
   position: fixed;
@@ -1376,10 +1420,10 @@ input.check,
   transform: translateX(-50%);
   z-index: 100;
   max-width: min(480px, calc(100vw - 32px));
-  background: var(--surface-3);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  background: var(--text);
+  color: var(--surface);
+  border: 1px solid var(--text);
+  border-radius: var(--radius-sm);
   padding: 10px 18px;
   font-size: 13.5px;
   box-shadow: var(--shadow);
@@ -1387,12 +1431,12 @@ input.check,
 }
 
 .toast.error {
-  background: var(--danger-soft);
-  border-color: var(--danger);
-  color: var(--danger-ink);
+  background: var(--danger-ink);
+  border-color: var(--danger-ink);
+  color: #fff;
 }
 
-/* ---------- 响应式 ---------- */
+/* ── 响应式 ───────────────────────────────────────────── */
 
 @media (max-width: 960px) {
   .app {
@@ -1400,7 +1444,7 @@ input.check,
       'topbar'
       'main';
     grid-template-columns: 1fr;
-    grid-template-rows: 56px 1fr;
+    grid-template-rows: 58px 1fr;
   }
 
   .nav {
@@ -1413,7 +1457,8 @@ input.check,
     justify-content: space-around;
     padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
     border-right: none;
-    border-top: 1px solid var(--border-soft);
+    border-top: 1px solid var(--border);
+    background: var(--surface);
   }
 
   .nav-item {
@@ -1421,6 +1466,12 @@ input.check,
     padding: 6px 2px;
     gap: 2px;
     font-size: 11px;
+  }
+
+  .nav-item.selected {
+    box-shadow: inset 0 -3px 0 var(--accent);
+    border-color: transparent;
+    background: var(--surface-2);
   }
 
   .nav-item svg {
@@ -1432,16 +1483,10 @@ input.check,
     padding-bottom: calc(64px + env(safe-area-inset-bottom));
   }
 
-  /* The toast sat at bottom:26px with z-index 100, directly on top of the fixed
-     bottom nav (z-index 50, ~64px tall). Errors stay up for 12 seconds, and for
-     those 12 seconds every nav tab was covered and untappable. Lift it clear of
-     the bar instead. */
   .toast {
     bottom: calc(76px + env(safe-area-inset-bottom));
   }
 
-  /* Touch targets: icon buttons were 38x38 and the journal sub-tabs 33.6px,
-     both below the 44px minimum and both present on phones. */
   .icon-btn {
     width: 44px;
     height: 44px;
@@ -1457,10 +1502,7 @@ input.check,
 
   .chat-view {
     grid-template-columns: 1fr;
-    /* 消息占主体（1fr），"她此刻"收成底部状态条（auto）——行高跟随 DOM 顺序。 */
     grid-template-rows: minmax(0, 1fr) auto;
-    /* .view's mobile padding would inset the two-pane chat layout and make the
-       sidebar/composer look like floating cards. Chat manages its own spacing. */
     padding: 0;
   }
 
@@ -1472,15 +1514,13 @@ input.check,
     padding: 8px 10px;
     gap: 6px;
     border-left: none;
-    border-top: 1px solid var(--border-soft);
+    border-top: 1px solid var(--border);
   }
 
   .side-title {
     display: none;
   }
 
-  /* "她此刻"的状态条移动端单行横滑：六个 chip 折行会吃掉 200px+ 的
-     消息高度——横滑保住聊天区，细节左滑即得。 */
   .chat-side .stack {
     display: flex;
     flex-direction: row;
@@ -1509,9 +1549,6 @@ input.check,
     grid-template-columns: 1fr;
   }
 
-  /* iOS zooms any input under 16px on focus, blowing out the whole layout.
-     16px is the documented threshold. 字段带动作行里的按钮一并放大：
-     输入框 16px 按钮仍 14px 的话，等高在窄屏又被打破。 */
   .field input,
   .field textarea,
   .field-with-action > .btn,
@@ -1520,8 +1557,6 @@ input.check,
     font-size: 16px;
   }
 
-  /* Row-level small buttons were ~30px tall — under half the recommended
-     touch target. */
   .btn.small {
     padding: 9px 14px;
     font-size: 13px;
@@ -1538,7 +1573,7 @@ input.check,
     height: auto;
     border-left: none;
     border-top: 1px solid var(--border);
-    border-radius: 18px 18px 0 0;
+    border-radius: 12px 12px 0 0;
     animation: rise-in 0.18s ease-out;
   }
 

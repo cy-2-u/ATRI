@@ -409,4 +409,37 @@ test('管理页/路由配对：备用渠道按钮在 HTML 与 app.js 两端成�
     assert.ok(html.includes(`id="${id}"`), `index.html 缺 #${id}（画笔字段丢失）`);
     assert.ok(js.includes(`'${id}'`) || js.includes(`"${id}"`), `app.js 未绑定 #${id}`);
   }
+  // 通知设置：方式下拉 + 字段组在 HTML/JS 两端成对。
+  for (const id of [
+    'notify-channel',
+    'notify-fields',
+    'notify-key',
+    'notify-key-state',
+    'notify-url',
+    'notify-title',
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `index.html 缺 #${id}（通知字段丢失）`);
+    assert.ok(js.includes(`'${id}'`) || js.includes(`"${id}"`), `app.js 未绑定 #${id}`);
+  }
+});
+
+test('通知配置经管理 API 保存：不回显明文，朋友圈页带时区', async () => {
+  const env = await fixture();
+  const headers = { cookie: env.cookie };
+  try {
+    const saved = await env.app.inject({
+      method: 'PUT',
+      url: '/api/config',
+      headers,
+      payload: { notify: { channel: 'timelynotify', deviceKey: 'notify-secret-xyz' } },
+    });
+    assert.equal(saved.statusCode, 200);
+    assert.ok(!saved.body.includes('notify-secret-xyz'), '通知密钥不得回显');
+    assert.equal(saved.json().notify.hasDeviceKey, true);
+    assert.equal(saved.json().notify.configured, true);
+    const page = await env.app.inject({ url: '/wall', headers });
+    assert.ok(page.body.includes('data-tz="Asia/Shanghai"'), '朋友圈页时间按配置时区渲染');
+  } finally {
+    await env.close();
+  }
 });

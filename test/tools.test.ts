@@ -220,14 +220,16 @@ test('send_sms：未配置报错、超长打回、深夜不发；想连着发就
     journal.receive('peer', 'one', '早');
     const turn = journal.begin('peer', 'beat');
     const pushed: string[] = [];
+    const signals: (AbortSignal | undefined)[] = [];
     const tools = new Map(
       lifeTools(
         journal,
         {
           notify: {
             configured: () => true,
-            push: async (text: string) => {
+            push: async (text: string, signal?: AbortSignal) => {
               pushed.push(text);
+              signals.push(signal);
             },
           },
         },
@@ -257,14 +259,16 @@ test('send_sms：未配置报错、超长打回、深夜不发；想连着发就
       );
     }
     assert.deepEqual(pushed, []);
-    // 成功：推送出口收到原文，返回回执。
+    // 成功：推送出口收到原文与取消信号，返回回执。
     now = Date.parse('2026-12-06T08:00:00+08:00');
-    const result = (await sms.execute({ content: '该吃饭了' }, options(), turn)) as {
+    const signal = new AbortController().signal;
+    const result = (await sms.execute({ content: '该吃饭了' }, { ...options(), signal }, turn)) as {
       ok: boolean;
       text: string;
     };
     assert.deepEqual(result, { ok: true, text: '该吃饭了' });
     assert.deepEqual(pushed, ['该吃饭了']);
+    assert.equal(signals[0], signal, '整轮取消信号必须透传到通知推送');
     // 这条路没有风控也不要钱：刚发过一条，紧接着再发照样发得出。
     journal.receipt(turn, 'send_sms', result, true);
     assert.deepEqual(await sms.execute({ content: '又想了下你' }, options(), turn), {

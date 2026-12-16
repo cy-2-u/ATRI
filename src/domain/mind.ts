@@ -274,18 +274,16 @@ export function parseThought(
       data.recurring === 'year')
       ? data.recurring
       : undefined;
+  const activity = trimField(data.activity, 500);
+  const pursuit = trimField(data.pursuit, 500);
   return {
     action: data.action as Thought['action'],
     parts,
     ...(typeof data.thought === 'string' ? { thought: data.thought.trim() } : {}),
     ...(dueAt ? { dueAt } : {}),
     ...(recurring ? { recurring } : {}),
-    ...(trimField(data.activity, 500) !== undefined
-      ? { activity: trimField(data.activity, 500) }
-      : {}),
-    ...(trimField(data.pursuit, 500) !== undefined
-      ? { pursuit: trimField(data.pursuit, 500) }
-      : {}),
+    ...(activity !== undefined ? { activity } : {}),
+    ...(pursuit !== undefined ? { pursuit } : {}),
     ...(feel ? { feel } : {}),
     ...(data.calm === true ? { calm: true } : {}),
     ...(settled ? { settled } : {}),

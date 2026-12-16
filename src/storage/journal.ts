@@ -597,14 +597,18 @@ export class Journal {
 
   embeddingsOf(ids: string[], model: string): Map<string, Float32Array> {
     const out = new Map<string, Float32Array>();
-    for (const id of ids) {
-      const row = this.statement('SELECT vector FROM kernel_embeddings WHERE id=? AND model=?').get(
-        id,
-        model,
-      ) as { vector: Buffer } | undefined;
-      if (row)
+    // 一次 IN 查询替代逐 id 查（记忆几十上百条时 N+1 直接打满一轮主线程）；
+    // SQLite 参数上限 999，按 500 分批。
+    for (let offset = 0; offset < ids.length; offset += 500) {
+      const chunk = ids.slice(offset, offset + 500);
+      if (!chunk.length) continue;
+      const placeholders = chunk.map(() => '?').join(',');
+      const rows = this.statement(
+        `SELECT id,vector FROM kernel_embeddings WHERE model=? AND id IN (${placeholders})`,
+      ).all(model, ...chunk) as unknown as { id: string; vector: Buffer }[];
+      for (const row of rows)
         out.set(
-          id,
+          row.id,
           new Float32Array(row.vector.buffer, row.vector.byteOffset, row.vector.byteLength / 4),
         );
     }
@@ -1071,15 +1075,26 @@ export class Journal {
   }
 
   saveMemory(peer: string, memory: Memory, supersedes: string[] = []): void {
+    this.saveMemories(peer, [memory], supersedes);
+  }
+
+  /** 批量写记忆（演练一次更新多条）：共用一个事务，不再每条各起一次
+   *  BEGIN/COMMIT。校验语义与单条完全一致。 */
+  saveMemories(peer: string, memories: Memory[], supersedes: string[] = []): void {
+    if (!memories.length && !supersedes.length) return;
     this.transaction(() => {
       // 校验退役后的下游防崩：模型可能用不存在的联系人/来源记账（照单全收），
       // 这里补建 peer 行防外键炸；supersedes 引用不存在的记忆是 no-op 不抛错。
       this.statement('INSERT OR IGNORE INTO kernel_peers(id) VALUES(?)').run(peer);
-      const owner = this.statement('SELECT peer FROM kernel_memories WHERE id=?').get(memory.id);
-      if (owner && owner.peer !== peer) throw new Error('不能修改其他联系人的记忆');
-      this.statement(
+      const ownerStmt = this.statement('SELECT peer FROM kernel_memories WHERE id=?');
+      const upsert = this.statement(
         'INSERT INTO kernel_memories(id,peer,status,value) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,value=excluded.value',
-      ).run(memory.id, peer, memory.status, JSON.stringify(memory));
+      );
+      for (const memory of memories) {
+        const owner = ownerStmt.get(memory.id);
+        if (owner && owner.peer !== peer) throw new Error('不能修改其他联系人的记忆');
+        upsert.run(memory.id, peer, memory.status, JSON.stringify(memory));
+      }
       for (const id of supersedes)
         this.statement(
           "UPDATE kernel_memories SET status='superseded' WHERE id=? AND peer=? AND status='active'",
@@ -1218,6 +1233,7 @@ export class Journal {
         'kernel_jobs',
         'kernel_turns',
         'kernel_outbox',
+        'kernel_tool_runs',
       ]) {
         this.statement(
           `UPDATE OR REPLACE ${table} SET peer = ?1 || substr(peer, ?2) WHERE substr(peer, 1, ?3) = ?4`,

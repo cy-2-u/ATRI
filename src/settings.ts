@@ -44,6 +44,18 @@ export interface TiebaConfig {
   replyEnabled: boolean;
 }
 
+/** 她敲他的方式：通知方式 + timelynotify device_key（短信通道）。设备密钥
+ *  不回显前端；留空保持已存。 */
+export interface NotifyConfig {
+  channel: 'none' | 'timelynotify';
+  deviceKey: string;
+  url: string;
+  title: string;
+}
+
+const NOTIFY_URL = 'https://timelynotify.oicode.cn/push';
+const NOTIFY_TITLE = '来自亚托莉的短信';
+
 export interface Config {
   primary: Endpoint;
   fallback?: Endpoint;
@@ -51,6 +63,7 @@ export interface Config {
   image?: ImageConfig;
   webdav?: WebDavConfig;
   tieba: TiebaConfig;
+  notify: NotifyConfig;
   heartbeat: boolean;
   /** 黏人度种子：只在第一次启动时种进她的自我，此后由相处演化（relation.ts）。 */
   closeness: number;
@@ -322,6 +335,45 @@ function tiebaConfig(value: unknown, previous: TiebaConfig): TiebaConfig {
   return { bduss, enabled, replyEnabled };
 }
 
+function notifyConfig(value: unknown, previous: NotifyConfig): NotifyConfig {
+  const patch = record(value);
+  const allowed = new Set(['channel', 'deviceKey', 'url', 'title']);
+  for (const key of Object.keys(patch))
+    if (!allowed.has(key)) throw new TypeError(`未知通知配置项：${key}`);
+  const channel = patch.channel ?? previous.channel;
+  if (channel !== 'none' && channel !== 'timelynotify')
+    throw new TypeError("notify.channel 必须是 'none' 或 'timelynotify'");
+  if (patch.deviceKey !== undefined && typeof patch.deviceKey !== 'string')
+    throw new TypeError('deviceKey 必须是字符串');
+  // device_key 留空保持旧值（与模型密钥同一语义）；真实密钥不回显前端。
+  const deviceKey =
+    typeof patch.deviceKey === 'string' && patch.deviceKey.trim()
+      ? patch.deviceKey.trim()
+      : previous.deviceKey;
+  if (patch.url !== undefined && typeof patch.url !== 'string')
+    throw new TypeError('通知地址必须是字符串');
+  const rawUrl = (patch.url ?? previous.url).trim();
+  const url = new URL(rawUrl);
+  if (
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  )
+    throw new TypeError('通知地址必须是无凭据的 HTTP 地址');
+  if (patch.title !== undefined && typeof patch.title !== 'string')
+    throw new TypeError('通知标题必须是字符串');
+  const title = (patch.title ?? previous.title).trim();
+  if (!title || title.length > 100) throw new TypeError('通知标题无效');
+  return {
+    channel,
+    deviceKey,
+    url: url.toString().replace(/\/+$/, ''),
+    title,
+  };
+}
+
 export class Settings {
   private value: Config;
 
@@ -407,10 +459,48 @@ export class Settings {
         enabled: false,
         replyEnabled: false,
       },
+      notify: {
+        channel: env.ATRI_SMS_KEY ? 'timelynotify' : 'none',
+        deviceKey: env.ATRI_SMS_KEY || '',
+        url: NOTIFY_URL,
+        title: NOTIFY_TITLE,
+      },
     };
     this.value = base;
     const saved = journal.setting<Record<string, unknown> | undefined>('config', undefined);
-    this.value = deepFreeze(this.validate({ ...base, ...defaults, ...(saved ?? {}) }));
+    const savedRecord =
+      saved && typeof saved === 'object' && !Array.isArray(saved)
+        ? (saved as Record<string, unknown>)
+        : undefined;
+    const savedNotify =
+      savedRecord?.notify &&
+      typeof savedRecord.notify === 'object' &&
+      !Array.isArray(savedRecord.notify)
+        ? (savedRecord.notify as Record<string, unknown>)
+        : undefined;
+    // 旧部署的通知密钥只在环境变量里：首次启动迁进设置（之后设置说话，
+    // 管理页关闭/更换通知方式不会被重启时的 env 覆写）。只在设置里还没
+    // 有密钥时种一次。
+    const migrateEnvKey =
+      Boolean(env.ATRI_SMS_KEY) &&
+      (typeof savedNotify?.deviceKey !== 'string' || !savedNotify.deviceKey.trim());
+    this.value = deepFreeze(
+      this.validate({
+        ...base,
+        ...defaults,
+        ...(savedRecord ?? {}),
+        ...(migrateEnvKey
+          ? {
+              notify: {
+                ...(savedNotify ?? {}),
+                channel: savedNotify?.channel ?? 'timelynotify',
+                deviceKey: env.ATRI_SMS_KEY,
+              },
+            }
+          : {}),
+      }),
+    );
+    if (migrateEnvKey) journal.setSetting('config', this.value);
   }
 
   private validate(value: unknown): Config {
@@ -434,6 +524,7 @@ export class Settings {
       'webSearchKey',
       'sandbox',
       'tieba',
+      'notify',
     ]);
     for (const key of Object.keys(patch))
       if (!allowed.has(key)) throw new TypeError(`未知配置项：${key}`);
@@ -463,6 +554,8 @@ export class Settings {
         : sandboxConfig(patch.sandbox, previous.sandbox);
     const tieba =
       patch.tieba === undefined ? previous.tieba : tiebaConfig(patch.tieba, previous.tieba);
+    const notify =
+      patch.notify === undefined ? previous.notify : notifyConfig(patch.notify, previous.notify);
     const timezone = typeof patch.timezone === 'string' ? patch.timezone : previous.timezone;
     try {
       new Intl.DateTimeFormat('en', { timeZone: timezone }).format();
@@ -500,6 +593,7 @@ export class Settings {
       webSearchKey,
       sandbox,
       tieba,
+      notify,
     };
   }
 
@@ -518,7 +612,7 @@ export class Settings {
       const { apiKey, ...safe } = value;
       return { ...safe, hasApiKey: Boolean(apiKey) };
     };
-    const { webSearchKey, embedding, image, webdav, tieba, ...rest } = this.get();
+    const { webSearchKey, embedding, image, webdav, tieba, notify, ...rest } = this.get();
     return {
       ...rest,
       hasWebSearchKey: Boolean(webSearchKey),
@@ -526,6 +620,13 @@ export class Settings {
         enabled: tieba.enabled,
         replyEnabled: tieba.replyEnabled,
         hasBduss: Boolean(tieba.bduss),
+      },
+      notify: {
+        channel: notify.channel,
+        url: notify.url,
+        title: notify.title,
+        hasDeviceKey: Boolean(notify.deviceKey),
+        configured: notify.channel === 'timelynotify' && Boolean(notify.deviceKey),
       },
       embedding: embedding
         ? {

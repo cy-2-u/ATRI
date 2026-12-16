@@ -9,15 +9,15 @@ import { Sandbox } from '../src/sandbox.js';
 import { Stickers } from '../src/stickers.js';
 import { lifeTools } from '../src/domain/tools.js';
 
-function wallFixture(imageQuota?: number) {
+function wallFixture(imageQuota?: number, now: () => number = Date.now) {
   const dir = mkdtempSync(join(tmpdir(), 'atri-wall-'));
-  const journal = new Journal(':memory:');
+  const journal = new Journal(':memory:', now);
   const sandbox = new Sandbox(join(dir, 'sandbox'), {
     enabled: () => true,
     network: () => false,
     sizeLimitBytes: () => 64 * 1024 * 1024,
   });
-  const wall = new Wall(journal.db, dir, Date.now, imageQuota);
+  const wall = new Wall(journal.db, dir, now, imageQuota);
   return {
     dir,
     journal,
@@ -207,6 +207,30 @@ test('墙：他看过的回执（his-seen 指针与 latestMine 对表）', async
     assert.ok(env.wall.latestMine()!.at > env.wall.hisSeenAt());
     env.wall.markHisView();
     assert.ok(env.wall.hisSeenAt() >= env.wall.latestMine()!.at, '看墙时刻覆盖她的贴出时刻');
+  } finally {
+    env.close();
+    rmSync(env.dir, { recursive: true, force: true });
+  }
+});
+
+test('他看墙的指针限频：一分钟内无新便签不反复写库，新便签/超时立刻推进', async () => {
+  let now = 1_000_000;
+  const env = wallFixture(undefined, () => now);
+  try {
+    env.wall.markHisView();
+    assert.equal(env.wall.hisSeenAt(), now);
+    now += 5_000;
+    env.wall.markHisView();
+    assert.equal(env.wall.hisSeenAt(), 1_000_000, '一分钟内空闲轮询沿用旧指针');
+    // 她贴了新便签：下一次看墙立刻推进，不能等满一分钟。
+    await env.wall.post('her', '新画');
+    now += 1_000;
+    env.wall.markHisView();
+    assert.equal(env.wall.hisSeenAt(), 1_006_000);
+    // 满一分钟即使没新便签也推进一次。
+    now += 60_000;
+    env.wall.markHisView();
+    assert.equal(env.wall.hisSeenAt(), 1_066_000);
   } finally {
     env.close();
     rmSync(env.dir, { recursive: true, force: true });

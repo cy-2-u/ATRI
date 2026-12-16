@@ -113,7 +113,7 @@ export function lifeTools(
     /** 短信（timelynotify 推送）：她换一扇门敲他。未配置时工具报人话。 */
     notify?: {
       configured(): boolean;
-      push(text: string): Promise<void>;
+      push(text: string, signal?: AbortSignal): Promise<void>;
     };
     /** 她身边的人（室友、同学、家人）：say 的对象与回话。 */
     people?: {
@@ -382,6 +382,16 @@ export function lifeTools(
   ];
   if (deps.tiebaReply) {
     const tieba = deps.tiebaReply;
+    // 五个贴吧工具共用「拉通知 + 主请求并发」：拉不到不挡她逛吧。
+    const withNotices = async <T extends Record<string, unknown>>(
+      primary: Promise<T>,
+    ): Promise<T & { notices?: TiebaNotice[] }> => {
+      const [notices, result] = await Promise.all([
+        tieba.notices?.().catch(() => undefined),
+        primary,
+      ]);
+      return { ...result, ...(notices?.length ? { notices } : {}) };
+    };
     tools.push(
       {
         definition: {
@@ -399,11 +409,7 @@ export function lifeTools(
         async execute(args) {
           const forum = text(args.forum, 'forum');
           // 打开贴吧即拉通知（攒下的赞与回复）：与主请求并发，不拖慢这一下。
-          const [notices, { threads }] = await Promise.all([
-            tieba.notices?.().catch(() => undefined),
-            tieba.browse(forum),
-          ]);
-          return { forum, threads, ...(notices?.length ? { notices } : {}) };
+          return withNotices(tieba.browse(forum).then(({ threads }) => ({ forum, threads })));
         },
         mutates: false,
       },
@@ -425,11 +431,7 @@ export function lifeTools(
         },
         async execute(args) {
           const tid = text(args.tid, 'tid');
-          const [notices, floors] = await Promise.all([
-            tieba.notices?.().catch(() => undefined),
-            tieba.read(tid),
-          ]);
-          return { tid, floors, ...(notices?.length ? { notices } : {}) };
+          return withNotices(tieba.read(tid).then((floors) => ({ tid, floors })));
         },
         mutates: false,
       },
@@ -469,19 +471,19 @@ export function lifeTools(
           if (posted.length >= REPLY_PER_DAY)
             throw new TypeError('今天贴吧的发言额度用完了——平台的防沉迷，一天两条，过了今晚就刷新');
           // 回执带上吧名与原话：当拍的她和以后翻经历的她都知道自己回的是哪、回了什么。
-          const [notices, result] = await Promise.all([
-            tieba.notices?.().catch(() => undefined),
-            tieba.reply(forum, tid, content, pid),
-          ]);
+          const result = await withNotices(
+            tieba.reply(forum, tid, content, pid).then((reply) => ({ reply })),
+          );
           journal.setSetting('tieba:replied-at', [...posted, now()]);
           // 降级（楼太深回成了主楼）要如实进回执：她得知道自己回应的实际落点
+          const { reply, ...rest } = result;
           return {
             replied: true,
             forum,
             content,
             left: REPLY_PER_DAY - 1 - posted.length,
-            ...(result.fallback ? { note: result.fallback } : {}),
-            ...(notices?.length ? { notices } : {}),
+            ...(reply.fallback ? { note: reply.fallback } : {}),
+            ...rest,
           };
         },
         mutates: true,
@@ -501,11 +503,9 @@ export function lifeTools(
         },
         async execute(args) {
           const forum = text(args.forum, 'forum');
-          const [notices, { count }] = await Promise.all([
-            tieba.notices?.().catch(() => undefined),
-            tieba.sign(forum),
-          ]);
-          return { signed: true, forum, count, ...(notices?.length ? { notices } : {}) };
+          return withNotices(
+            tieba.sign(forum).then(({ count }) => ({ signed: true, forum, count })),
+          );
         },
         mutates: true,
       },
@@ -529,11 +529,7 @@ export function lifeTools(
         async execute(args) {
           const tid = text(args.tid, 'tid');
           const pid = args.pid ? text(args.pid, 'pid') : undefined;
-          const [notices] = await Promise.all([
-            tieba.notices?.().catch(() => undefined),
-            tieba.like(tid, pid),
-          ]);
-          return { liked: true, ...(notices?.length ? { notices } : {}) };
+          return withNotices(tieba.like(tid, pid).then(() => ({ liked: true })));
         },
         mutates: true,
       },
@@ -554,13 +550,13 @@ export function lifeTools(
         additionalProperties: false,
       },
     },
-    async execute(args, _options, _turn) {
+    async execute(args, options, _turn) {
       const content = text(args.content, 'content');
       if (content.length > 100) throw new TypeError('短信太长了：一句话，几十个字以内');
       if (!deps.notify?.configured()) throw new TypeError('你发不出短信：这条路没通');
       const hour = hourOf(now(), herZone());
       if (hour >= 23 || hour < 8) throw new TypeError('这么晚发短信会把他吵醒：想说的留到早上');
-      await deps.notify.push(content);
+      await deps.notify.push(content, options.signal);
       return { ok: true, text: content };
     },
     mutates: true,

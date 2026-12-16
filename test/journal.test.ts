@@ -253,6 +253,7 @@ test('账号换绑：记忆与对话整体搬到新账号 peer，旧 peer 退场
     // 换绑前新账号已长出自己的情绪瞬态：保留现值，旧账号的不搬过来。
     env.journal.setSetting(`feel:${newPeer}`, [{ kind: 'happy', intensity: 0.8 }]);
     env.journal.setSetting(`settled:${newPeer}`, ['muse-9']);
+    env.journal.toolStart('run-1', oldPeer, 'turn-1', 'sig');
 
     env.journal.remapPeers('old-bot', 'new-bot');
 
@@ -270,6 +271,11 @@ test('账号换绑：记忆与对话整体搬到新账号 peer，旧 peer 退场
     assert.deepEqual(env.journal.setting(`settled:${newPeer}`, []), ['muse-1']);
     assert.deepEqual(env.journal.setting(`feel:${oldPeer}`, []), []);
     assert.ok(env.journal.jobs().some((job) => job.peer === newPeer && job.kind === 'beat'));
+    // 工具运行记录也随 peer 搬家（幂等缓存不能留旧账号下）。
+    const toolRun = env.journal.db
+      .prepare('SELECT peer FROM kernel_tool_runs WHERE id=?')
+      .get('run-1') as { peer: string } | undefined;
+    assert.equal(toolRun?.peer, newPeer);
     assert.equal(
       env.journal.peers().some((peer) => peer === oldPeer),
       false,

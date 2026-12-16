@@ -250,9 +250,15 @@ export class Wall {
     return this.latestMineStmt.get() as { at: number } | undefined;
   }
 
-  /** 他上次看墙（登录后任意一次浏览即算）的时刻：作品的"被看过"回执。 */
+  /** 他上次看墙（登录后任意一次浏览即算）的时刻：作品的"被看过"回执。
+   *  管理页每 4 秒轮询一次，空闲时没有新便签就不必每 4 秒写一次库：
+   *  一分钟内且她没贴新东西时沿用上一次指针；有新便签或间隔够了立刻更新。 */
   markHisView(): void {
-    this.setSeen.run(Wall.HIS_SEEN_KEY, JSON.stringify(this.now()));
+    const now = this.now();
+    const last = this.hisSeenAt();
+    const latest = this.latestMine()?.at ?? 0;
+    if (last && now >= last && now - last < 60_000 && latest <= last) return;
+    this.setSeen.run(Wall.HIS_SEEN_KEY, JSON.stringify(now));
   }
   hisSeenAt(): number {
     return this.seenValue(Wall.HIS_SEEN_KEY);

@@ -191,7 +191,7 @@ export function createServer(options: ServerOptions) {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>我们的朋友圈</title>
 <link rel="stylesheet" href="/wall.css"></head>
-<body><main id="app">
+<body data-tz="${options.settings.get().timezone}"><main id="app">
 <header class="head"><h1>我们的朋友圈</h1><p class="sub">这里只有你们俩：随手发一条，有画就晒出来。</p></header>
 ${
   signedIn
@@ -313,7 +313,10 @@ ${
   app.post('/api/logout', async (request, reply) => {
     const token = sessionToken(request);
     if (token) sessions.delete(token);
-    reply.header('set-cookie', 'atri_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
+    reply.header(
+      'set-cookie',
+      `atri_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${options.secureCookie ? '; Secure' : ''}`,
+    );
     return { ok: true };
   });
 
@@ -493,12 +496,18 @@ ${
     return { ok: true };
   });
 
-  // 沙箱（她的手）与用量
+  // 沙箱（她的手）与用量：目录用量走查有 I/O 成本，管理页每 4 秒轮询
+  // 不必每次都扫全树——15 秒内的结果复用；配置变更/有文件操作后最多
+  // 晚 15 秒反映，管理页本身也已是轮询视图。
+  let sandboxUsage: { at: number; value: { files: number; bytes: number } } | undefined;
   app.get('/api/sandbox', async () => {
     if (!options.sandbox) return { enabled: false };
+    const now = Date.now();
+    if (!sandboxUsage || now - sandboxUsage.at > 15_000)
+      sandboxUsage = { at: now, value: options.sandbox.usage() };
     return {
       enabled: options.sandbox.enabled,
-      usage: options.sandbox.usage(),
+      usage: sandboxUsage.value,
       sizeLimit: options.sandbox.sizeLimit,
       ...options.sandbox.isolationInfo(),
     };

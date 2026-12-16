@@ -674,6 +674,14 @@ function createDropdown(id, options) {
   const label = host.querySelector('.dropdown-label');
   const menu = host.querySelector('.dropdown-menu');
   let value = options[0].value;
+  const api = {
+    get value() {
+      return value;
+    },
+    set value(v) {
+      set(v);
+    },
+  };
   const set = (v) => {
     value = v;
     const opt = options.find((o) => o.value === v);
@@ -686,9 +694,11 @@ function createDropdown(id, options) {
     btn.type = 'button';
     btn.dataset.value = opt.value;
     btn.onclick = () => {
+      const changed = value !== opt.value;
       set(opt.value);
       menu.hidden = true;
       dropdown.classList.remove('open');
+      if (changed && typeof api.onchange === 'function') api.onchange();
     };
     menu.append(btn);
   }
@@ -703,14 +713,7 @@ function createDropdown(id, options) {
     }
   });
   set(value);
-  return {
-    get value() {
-      return value;
-    },
-    set value(v) {
-      set(v);
-    },
-  };
+  return api;
 }
 const FORMAT_OPTIONS = [
   { value: 'openai', label: 'OpenAI 兼容' },
@@ -723,6 +726,11 @@ const IMAGE_ENGINE_OPTIONS = [
   { value: 'nai', label: 'NAI（danbooru tag）' },
 ];
 const imageEngine = createDropdown('image-engine', IMAGE_ENGINE_OPTIONS);
+const NOTIFY_CHANNEL_OPTIONS = [
+  { value: 'none', label: '不启用（她发不出短信）' },
+  { value: 'timelynotify', label: 'timelynotify 设备推送（手机通知）' },
+];
+const notifyChannel = createDropdown('notify-channel', NOTIFY_CHANNEL_OPTIONS);
 
 function fillSystemForm(config) {
   // 轮询每 4 秒到系统页就会走到这里：无守卫的重填会把正在输入的密钥
@@ -806,6 +814,14 @@ function fillSystemForm(config) {
   $('tieba-bduss').value = '';
   $('tieba-bduss-state').textContent = tieba.hasBduss ? '（已保存）' : '（未设置）';
   $('tieba-bduss').placeholder = tieba.hasBduss ? '留空保持已存' : '';
+  const notify = config.notify ?? {};
+  notifyChannel.value = notify.channel === 'timelynotify' ? 'timelynotify' : 'none';
+  $('notify-fields').hidden = notifyChannel.value === 'none';
+  $('notify-key').value = '';
+  $('notify-key-state').textContent = notify.hasDeviceKey ? '（已保存）' : '（未设置）';
+  $('notify-key').placeholder = notify.hasDeviceKey ? '••••••••' : '';
+  $('notify-url').value = notify.url ?? '';
+  $('notify-title').value = notify.title ?? '';
 }
 $('fallback-on').onchange = () => {
   $('fallback-fields').hidden = !$('fallback-on').checked;
@@ -824,6 +840,9 @@ const syncImageFields = () => {
 imageEngine.onchange = syncImageFields;
 $('webdav-on').onchange = () => {
   $('webdav-fields').hidden = !$('webdav-on').checked;
+};
+notifyChannel.onchange = () => {
+  $('notify-fields').hidden = notifyChannel.value === 'none';
 };
 
 $('save-system').onclick = () =>
@@ -929,6 +948,12 @@ $('save-system').onclick = () =>
       enabled: $('tieba-on').checked,
       replyEnabled: $('tieba-reply').checked,
       ...($('tieba-bduss').value.trim() ? { bduss: $('tieba-bduss').value.trim() } : {}),
+    };
+    body.notify = {
+      channel: notifyChannel.value,
+      ...($('notify-key').value.trim() ? { deviceKey: $('notify-key').value.trim() } : {}),
+      url: $('notify-url').value.trim() || configCache?.notify?.url || '',
+      title: $('notify-title').value.trim() || configCache?.notify?.title || '',
     };
     await api('/api/config', { method: 'PUT', body });
     configCache = null;

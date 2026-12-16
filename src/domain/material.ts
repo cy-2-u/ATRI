@@ -16,6 +16,7 @@ import {
 import {
   dayKeyOf,
   eveningArousalMinutes,
+  fromLocal,
   hourOf,
   inSleepMinutes,
   localMidnightOf,
@@ -47,6 +48,27 @@ interface Pulse {
 const BURST_WINDOW_MS = 5 * 60000;
 const SILENCE_NOTIFY_MINUTES = 30;
 const SILENCE_HOURS_THRESHOLD = 4;
+
+/** 本地日历日 `YYYY-MM-DD`（或 `YYYYMMDD`）的零点；日期不合法返回 undefined。 */
+const localDayStart = (key: string, timeZone: string): number | undefined => {
+  const m = /^(\d{4})-?(\d{2})-?(\d{2})$/.exec(key);
+  if (!m) return undefined;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  )
+    return undefined;
+  try {
+    return fromLocal({ year, month, day, hour: 0, minute: 0, second: 0 }, timeZone);
+  } catch {
+    return undefined;
+  }
+};
 
 const vagueDays = (days: number): string => {
   if (days < 3) return `${days} 天`;
@@ -545,11 +567,8 @@ export class LifeMaterial {
     const labels = ['去年的今天', '前年的今天', '三年前的今天'];
     const out: { when: string; text: string }[] = [];
     for (let back = 1; back <= 3 && out.length < 2; back++) {
-      const guess = Date.parse(`${year - back}${monthDay}T00:00:00Z`);
-      if (!Number.isFinite(guess)) continue;
-      // 目标日的本地零点：从该日中午反推（UTC 零点在负偏移时区属于
-      // 前一日，直接反推会把窗口挪早一天）。
-      const start = localMidnightOf(guess + 12 * 3_600_000, timeZone);
+      const start = localDayStart(`${year - back}${monthDay}`, timeZone);
+      if (start === undefined) continue;
       const rows = this.deps.journal.eventsBetween(
         peer,
         ['received', 'said', 'diary'],
@@ -632,9 +651,8 @@ export class LifeMaterial {
       const night = sleepDayKeyOf(event.created_at, timeZone, start, end);
       let arousal = arousalCache.get(night);
       if (arousal === undefined) {
-        const midnightGuess = Date.parse(`${night}T00:00:00Z`);
-        // 该晚日历日的本地零点：从中午反推，负偏移时区里 UTC 零点属于前一日。
-        const midnight = localMidnightOf(midnightGuess + 12 * 3_600_000, timeZone);
+        const midnight = localDayStart(night, timeZone);
+        if (midnight === undefined) continue;
         arousal = eveningArousalMinutes(
           this.deps.journal.eventsBetween(
             peer,
@@ -786,6 +804,7 @@ export class LifeMaterial {
   private async recall(
     peer: string,
     turn: Turn,
+    query = this.recallQuery(peer, turn),
   ): Promise<{
     list: {
       id: string;
@@ -796,8 +815,8 @@ export class LifeMaterial {
       feeling?: string;
     }[];
     ids: string[];
+    query: string;
   }> {
-    const query = this.recallQuery(peer, turn);
     // 语义通道：查询够长且向量服务配置了才用；任何失败静默降级为纯词面。
     let semantic: { model: string; vector: Float32Array } | undefined;
     const client = this.deps.embeddings;
@@ -835,6 +854,7 @@ export class LifeMaterial {
         };
       }),
       ids: hits.map((hit) => hit.memory.id),
+      query,
     };
   }
 
@@ -864,7 +884,7 @@ export class LifeMaterial {
             2,
           )
         : recall.list.length < 2
-          ? this.diaryEchoes(peer, this.recallQuery(peer, turn), 1)
+          ? this.diaryEchoes(peer, recall.query, 1)
           : [];
     const story = this.selfStory(peer);
     const him = this.himModel(peer, now, timeZone);

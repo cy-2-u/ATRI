@@ -486,10 +486,11 @@ export class Sandbox {
         await this.capture('docker', ['rm', '-f', NEST]);
         await this.runNest(image);
       } else if (!existing.running) await this.capture('docker', ['start', NEST]);
+      this.nestReady = true;
     } catch (error) {
+      // 建/拉起失败：不假装窝已就绪，下一次 run 会再试（并再次上报错误）。
       this.options.onError?.(error);
     }
-    this.nestReady = true;
   }
 
   private runNest(image: string): Promise<string> {
@@ -539,6 +540,7 @@ export class Sandbox {
         windowsHide: true,
       });
       const finish = (code: number | null) => {
+        deadline.removeEventListener('abort', onAbort);
         // 125 是引擎自己的保留码（窝没了、没在跑）：标记作废，下次调用重建。
         if (code === 125) this.nestReady = false;
         if (deadline.aborted && !timedOut) timedOut = true;
@@ -552,15 +554,12 @@ export class Sandbox {
           timedOut,
         });
       };
-      deadline.addEventListener(
-        'abort',
-        () => {
-          timedOut = true;
-          stderr = cap(Buffer.from('\n命令超时，已被终止。'), stderr);
-          this.kill(child.pid);
-        },
-        { once: true },
-      );
+      const onAbort = () => {
+        timedOut = true;
+        stderr = cap(Buffer.from('\n命令超时，已被终止。'), stderr);
+        this.kill(child.pid);
+      };
+      deadline.addEventListener('abort', onAbort, { once: true });
       child.stdout.on('data', (b: Buffer) => (stdout = cap(b, stdout)));
       child.stderr.on('data', (b: Buffer) => (stderr = cap(b, stderr)));
       child.on('error', (error) => {

@@ -105,14 +105,15 @@ export class Recollection {
   ): { memory: Memory; text: string; score: number }[] {
     const terms = grams(query);
     const now = this.now();
+    // 记忆只查一次：此前语义分支为取 id 再查一遍全量再查一遍。
+    const memories = this.journal.memories(peer);
     const vectors = semantic
       ? this.journal.embeddingsOf(
-          this.journal.memories(peer).map((m) => m.id),
+          memories.map((m) => m.id),
           semantic.model,
         )
       : undefined;
-    return this.journal
-      .memories(peer)
+    return memories
       .filter((memory) => memory.status === 'active' && memory.kind !== 'identity')
       .map((memory) => {
         const projected = { ...memory, ...projectMemory(memory, now) };
@@ -142,14 +143,19 @@ export class Recollection {
 
   rehearse(peer: string, ids: string[]): void {
     const allowed = new Set(ids);
-    for (const memory of this.journal.memories(peer))
-      if (
-        allowed.has(memory.id) &&
-        memory.status === 'active' &&
-        // identity 不衰减也就不巩固：它是被修订的，不是被复述的。
-        memory.kind !== 'identity'
+    const now = this.now();
+    const remembered = this.journal
+      .memories(peer)
+      .filter(
+        (memory) =>
+          allowed.has(memory.id) &&
+          memory.status === 'active' &&
+          // identity 不衰减也就不巩固：它是被修订的，不是被复述的。
+          memory.kind !== 'identity',
       )
-        this.journal.saveMemory(peer, { ...memory, ...rehearseMemory(memory, this.now()) });
+      .map((memory) => ({ ...memory, ...rehearseMemory(memory, now) }));
+    // 一次事务写完一轮演练命中的全部记忆。
+    this.journal.saveMemories(peer, remembered);
   }
 
   /** 翻日记：日记是她写下的情绪档案，理应能被想起。日记没有演练跟踪

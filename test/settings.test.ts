@@ -92,6 +92,72 @@ test('NAI 子配置：密钥留空保持已存（保存不带 apiKey 不静默�
   }
 });
 
+test('通知配置：env 迁移入库一次，设置里的密钥/通道优先且公开配置脱敏', () => {
+  const journal = new Journal(':memory:');
+  const notifyOf = (settings: Settings) =>
+    settings.public().notify as {
+      channel: string;
+      url: string;
+      title: string;
+      hasDeviceKey: boolean;
+      configured: boolean;
+    };
+  try {
+    // 旧部署只在 env 里填了 ATRI_SMS_KEY：首次启动迁进设置并落库。
+    const seeded = new Settings(journal, { ATRI_SMS_KEY: 'sms-secret-1' });
+    assert.equal(seeded.get().notify.channel, 'timelynotify');
+    assert.equal(seeded.get().notify.deviceKey, 'sms-secret-1');
+    assert.equal(seeded.get().notify.url, 'https://timelynotify.oicode.cn/push');
+    assert.equal(notifyOf(seeded).hasDeviceKey, true);
+    assert.equal(notifyOf(seeded).configured, true);
+    assert.ok(!JSON.stringify(seeded.public()).includes('sms-secret-1'));
+
+    // 已落库后由设置说话：重启时 env 仍带旧 key 也不能覆盖用户保存的新值。
+    seeded.update({ notify: { deviceKey: 'sms-secret-2' } });
+    const restarted = new Settings(journal, { ATRI_SMS_KEY: 'sms-secret-old' });
+    assert.equal(restarted.get().notify.deviceKey, 'sms-secret-2');
+    // 留空保持已存；通道可关，密钥还在但不视为已配置。
+    restarted.update({ notify: { channel: 'none', deviceKey: '' } });
+    assert.equal(restarted.get().notify.deviceKey, 'sms-secret-2');
+    assert.equal(restarted.get().notify.channel, 'none');
+    assert.equal(notifyOf(restarted).configured, false);
+    // 同语义：清掉密钥字段但保留已存密钥。
+    restarted.update({ notify: { channel: 'timelynotify' } });
+    assert.equal(restarted.get().notify.deviceKey, 'sms-secret-2');
+    assert.equal(notifyOf(restarted).configured, true);
+
+    // 校验：未知键、非法通道、带凭据/查询/片段的地址、空标题都拒绝。
+    for (const patch of [
+      { notify: { nonsense: 1 } },
+      { notify: { channel: 'email' } },
+      { notify: { url: 'ftp://example.org/push' } },
+      { notify: { url: 'https://user:pass@example.org/push' } },
+      { notify: { url: 'https://example.org/push?key=1' } },
+      { notify: { url: 'https://example.org/push#frag' } },
+      { notify: { title: '   ' } },
+      { notify: { title: 'x'.repeat(101) } },
+      { notify: { deviceKey: 123 } },
+    ])
+      assert.throws(() => restarted.update(patch));
+    // 地址规范化：去尾斜杠，合法自定义地址可保存。
+    restarted.update({ notify: { url: 'https://push.example.org/hook/', title: '新标题' } });
+    assert.equal(restarted.get().notify.url, 'https://push.example.org/hook');
+    assert.equal(restarted.get().notify.title, '新标题');
+  } finally {
+    journal.close();
+  }
+  // 没有 env 也没有设置：通知默认关闭。
+  const clean = new Journal(':memory:');
+  try {
+    const fresh = new Settings(clean, {});
+    assert.equal(fresh.get().notify.channel, 'none');
+    assert.equal(fresh.get().notify.deviceKey, '');
+    assert.equal(notifyOf(fresh).configured, false);
+  } finally {
+    clean.close();
+  }
+});
+
 test('无效更新不改变内存或持久配置', () => {
   const { journal, settings } = fixture();
   try {

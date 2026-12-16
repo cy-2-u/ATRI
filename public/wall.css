@@ -1,5 +1,7 @@
-/* 朋友圈 · 便利贴形态：便签卡错落贴在奶油色墙上，图片是拍立得。
- * 朋友圈是场所不是信道——便签彼此独立，没有左右、没有时序列。 */
+/* 朋友圈 · 贴在墙上的纸条（editorial print craft）
+ * 便签是手写的纸片，不是发光卡片：三色纸、轻微歪斜、顶部一段半透明胶带，
+ * 照片按拍立得的样子留白边。颜色与质感跟控制台共用一套暖纸 + 墨色 +
+ * 单一砖红强调色，所有要读的字都过 WCAG AA。 */
 
 * {
   box-sizing: border-box;
@@ -7,86 +9,127 @@
 
 :root {
   color-scheme: light;
-  --bg: #f5f3ef;
-  --border: #e2dcd2;
-  --text: #2b2823;
-  --text-dim: #6e6960;
-  --accent: #e8703c;
-  --accent-ink: #b04d1b;
+  --bg: #f1ede2;
+  --bg-soft: #eae5d7;
+  --surface: #fbf8f0;
+  --border: #d5ccb8;
+  --border-soft: #e3dccb;
+  --text: #221f1a;
+  --text-dim: #5f584c;
+  --text-faint: #6b6357;
+  --accent: #c24e2a;
+  --accent-2: #d9693f;
+  --accent-ink: #983a1a;
+  --accent-btn: #a8411f;
+  --on-accent: #ffffff;
+  --accent-soft: rgba(194, 78, 42, 0.1);
   /* 便签三色：按 id 哈希轮换（wall.js 里算好写入 data-tone） */
-  --tone-a: #fdf6d8;
-  --tone-b: #e3f2e7;
-  --tone-c: #fdeae0;
+  --tone-a: #fbf4dc;
+  --tone-b: #e4eee0;
+  --tone-c: #f7e6da;
+  --serif:
+    'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', SimSun, Georgia, 'Times New Roman', serif;
+  --sans:
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans SC',
+    'Segoe UI', sans-serif;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
 }
 
 body {
-  margin: 0;
-  background:
-    radial-gradient(circle at 8% 12%, rgb(232 112 60 / 0.04) 0 2px, transparent 3px),
-    radial-gradient(circle at 92% 30%, rgb(43 40 35 / 0.05) 0 2px, transparent 3px),
-    radial-gradient(circle at 30% 70%, rgb(232 112 60 / 0.05) 0 2px, transparent 3px),
-    radial-gradient(circle at 75% 85%, rgb(43 40 35 / 0.04) 0 2px, transparent 3px), var(--bg);
+  background-color: var(--bg);
+  /* 细横纹纸：每 4px 一条 1.8% 墨线，像稿纸，不抢便签。 */
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(34, 31, 26, 0.018) 0,
+    rgba(34, 31, 26, 0.018) 1px,
+    transparent 1px,
+    transparent 4px
+  );
   color: var(--text);
-  font:
-    15px/1.6 'PingFang SC',
-    'Microsoft YaHei',
-    system-ui,
-    sans-serif;
+  font: 15px/1.65 var(--sans);
+  -webkit-font-smoothing: antialiased;
 }
 
 main {
   max-width: 960px;
   margin: 0 auto;
   /* 底部避让按输入条真实高度算（真机实锤：135px 遮末张）。 */
-  padding: 20px 16px calc(150px + env(safe-area-inset-bottom));
+  padding: 26px 16px calc(150px + env(safe-area-inset-bottom));
 }
 
-/* ---------- 头部 ---------- */
+/* ── 页头 ─────────────────────────────────────────────── */
 
 .head {
   text-align: center;
-  margin-bottom: 20px;
+  margin-bottom: 26px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--border);
+  position: relative;
+}
+
+.head::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 2px;
+  border-top: 1px solid var(--border-soft);
 }
 
 h1 {
-  font-size: 22px;
-  margin: 8px 0 4px;
-  color: var(--accent-ink);
-  letter-spacing: 1px;
+  font-family: var(--serif);
+  font-size: 26px;
+  font-weight: 600;
+  margin: 6px 0 4px;
+  color: var(--text);
+  letter-spacing: 0.16em;
 }
 
 .sub {
   margin: 0;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text-dim);
+  letter-spacing: 0.04em;
 }
 
-/* ---------- 便签墙：多列瀑布流，新帖先进第一列 ---------- */
+/* ── 便签墙：多列瀑布流，新帖先进第一列 ────────────────── */
 
 #notes {
   list-style: none;
-  margin: 0;
+  margin: 10px 0 0;
   padding: 0;
-  columns: 3 200px;
-  column-gap: 14px;
+  columns: 3 210px;
+  column-gap: 18px;
 }
 
 #notes li {
-  /* 便签卡：按 data-tone 取底色，按 data-tilt 轻微歪斜（确定性，刷新不变）。 */
+  /* 便签卡：按 data-tone 取底色，按 --tilt 轻微歪斜（确定性，刷新不变）。 */
   break-inside: avoid;
   display: inline-block;
   width: 100%;
-  margin: 0 0 14px;
-  padding: 18px 14px 10px;
+  margin: 0 0 20px;
+  padding: 16px 15px 12px;
+  border: 1px solid rgba(34, 31, 26, 0.14);
   border-radius: 2px;
   background: var(--tone-a);
+  /* 纸片浮起的硬偏移阴影 + 极轻的边阴影，不是大范围柔光。 */
   box-shadow:
-    0 1px 2px rgb(43 40 35 / 0.12),
-    0 4px 10px rgb(43 40 35 / 0.08);
+    2px 3px 0 rgba(34, 31, 26, 0.08),
+    0 8px 14px -10px rgba(34, 31, 26, 0.35);
   word-break: break-word;
   white-space: pre-wrap;
   position: relative;
   transform: rotate(var(--tilt, 0deg));
+  transition: transform 0.18s ease;
+}
+
+#notes li:hover {
+  transform: rotate(var(--tilt, 0deg)) translateY(-2px);
 }
 
 #notes li[data-tone='b'] {
@@ -101,14 +144,14 @@ h1 {
 #notes li::before {
   content: '';
   position: absolute;
-  top: -8px;
+  top: -9px;
   left: 50%;
-  width: 72px;
+  width: 68px;
   height: 18px;
   transform: translateX(-50%) rotate(var(--tilt, 0deg));
-  background: rgb(232 112 60 / 0.18);
-  border-left: 1px dashed rgb(232 112 60 / 0.25);
-  border-right: 1px dashed rgb(232 112 60 / 0.25);
+  background: rgba(194, 78, 42, 0.16);
+  border-left: 1px dashed rgba(194, 78, 42, 0.3);
+  border-right: 1px dashed rgba(194, 78, 42, 0.3);
 }
 
 /* 图片 = 拍立得：白框 + 相纸底边，稍比便签歪一点。 */
@@ -117,8 +160,9 @@ h1 {
   width: 100%;
   margin: 8px auto 4px;
   padding: 6px 6px 20px;
-  background: #fff;
-  box-shadow: 0 2px 6px rgb(43 40 35 / 0.15);
+  background: #fffdf8;
+  border: 1px solid rgba(34, 31, 26, 0.12);
+  box-shadow: 0 2px 5px rgba(34, 31, 26, 0.14);
   transform: rotate(calc(var(--tilt, 0deg) * -1.6));
   cursor: zoom-in;
 }
@@ -137,8 +181,9 @@ h1 {
   padding: 28px 0;
   margin: 8px 0 4px;
   border: 1.5px dashed var(--border);
-  border-radius: 6px;
+  border-radius: 2px;
   font-size: 12px;
+  color: var(--text-dim);
   transform: rotate(calc(var(--tilt, 0deg) * -1.6));
 }
 
@@ -148,43 +193,73 @@ h1 {
   color: var(--text-dim);
   text-align: right;
   margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
 }
 
 .empty {
   text-align: center;
   color: var(--text-dim);
   padding: 48px 0;
+  font-family: var(--serif);
 }
 
 /* 未登录：只有一把登录框（朋友圈只有他们俩看得到）。 */
 .signin {
-  max-width: 320px;
-  margin: 36px auto 0;
-  padding: 22px 18px 18px;
+  max-width: 340px;
+  margin: 40px auto 0;
+  padding: 26px 22px 22px;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  background: var(--tone-a);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
   box-shadow:
-    0 1px 2px rgb(43 40 35 / 0.12),
-    0 4px 10px rgb(43 40 35 / 0.08);
+    2px 3px 0 rgba(34, 31, 26, 0.08),
+    0 10px 22px -14px rgba(34, 31, 26, 0.35);
   text-align: center;
+  position: relative;
+}
+
+.signin::before {
+  content: '';
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  top: 9px;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-soft);
+  height: 3px;
 }
 
 .signin-title {
-  margin: 0;
-  font-size: 14px;
-  color: var(--text-dim);
+  margin: 4px 0 0;
+  font-family: var(--serif);
+  font-size: 16px;
+  letter-spacing: 0.08em;
+  color: var(--text);
 }
 
 .signin input {
   width: 100%;
-  padding: 9px 12px;
+  padding: 10px 12px;
   border: 1px solid var(--border);
-  border-radius: 2px;
-  background: #fff;
+  border-radius: 4px;
+  background: var(--bg-soft);
   color: var(--text);
   font: inherit;
+}
+
+.signin input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.signin input:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 1px;
 }
 
 .signin-error {
@@ -193,18 +268,20 @@ h1 {
   color: var(--accent-ink);
 }
 
-/* ---------- 便签底下：谁赞过、说了什么、能不能回 ---------- */
+/* ── 便签底下：谁赞过、说了什么、能不能回 ─────────────── */
 
 #notes .reactions {
   margin-top: 8px;
   padding-top: 6px;
-  border-top: 1px dashed rgb(43 40 35 / 0.14);
+  border-top: 1px dashed rgba(34, 31, 26, 0.18);
   font-size: 12px;
 }
 
 #notes .likes {
   display: block;
   color: var(--accent-ink);
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
 #notes .comment {
@@ -221,35 +298,57 @@ h1 {
 
 #notes .actions button {
   align-self: center;
-  padding: 3px 10px;
+  padding: 4px 10px;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
+  border-radius: 3px;
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--accent-ink);
+  cursor: pointer;
+  line-height: 1.5;
 }
 
 #notes .actions button.like {
-  background: #fff;
+  background: rgba(251, 248, 240, 0.85);
   color: var(--accent-ink);
-  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 #notes .actions button.like.on {
-  background: var(--accent);
-  color: #fff;
+  background: var(--accent-btn);
+  border-color: var(--accent-btn);
+  color: var(--on-accent);
+}
+
+#notes .actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 #notes .actions input {
   flex: 1;
   min-width: 0;
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: #fff;
+  padding: 5px 9px;
+  border: 1px solid rgba(34, 31, 26, 0.18);
+  border-radius: 3px;
+  background: rgba(253, 251, 244, 0.9);
   color: var(--text);
   font: inherit;
   font-size: 12px;
 }
 
-/* ---------- 底部输入条：一张待写的新便签 ---------- */
+#notes .actions input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: #fffdf8;
+}
+
+#notes .actions input:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 1px;
+}
+
+/* ── 底部输入条：一张待写的新便签 ─────────────────────── */
 
 #post {
   position: fixed;
@@ -262,34 +361,49 @@ h1 {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  background: color-mix(in srgb, var(--bg) 82%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border-top: 1px dashed var(--border);
+  background: var(--bg-soft);
+  border-top: 1px solid var(--border);
 }
 
 #text {
   width: 100%;
   padding: 10px 12px;
   border: 1px solid var(--border);
-  border-radius: 2px;
-  background: var(--tone-a);
-  box-shadow: 0 1px 3px rgb(43 40 35 / 0.08);
+  border-radius: 4px;
+  background: var(--surface);
+  box-shadow: inset 0 1px 2px rgba(34, 31, 26, 0.06);
   color: var(--text);
   font: inherit;
   resize: none;
 }
 
+#text:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+#text:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 1px;
+}
+
 button {
   align-self: flex-end;
-  padding: 8px 22px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--accent);
-  color: #fff;
+  padding: 8px 24px;
+  border: 1px solid var(--accent-btn);
+  border-radius: 3px;
+  background: var(--accent-btn);
+  color: var(--on-accent);
   font: inherit;
   font-weight: 600;
+  letter-spacing: 0.04em;
   cursor: pointer;
+  box-shadow: 2px 2px 0 rgba(34, 31, 26, 0.16);
+}
+
+button:hover {
+  background: var(--accent-ink);
+  border-color: var(--accent-ink);
 }
 
 button:disabled {
@@ -297,13 +411,18 @@ button:disabled {
   cursor: wait;
 }
 
-/* ---------- 灯箱：点便签上的照片页内放大，长按即存 ---------- */
+:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
+}
+
+/* ── 灯箱：点便签上的照片页内放大，长按即存 ───────────── */
 
 #lightbox {
   position: fixed;
   inset: 0;
   z-index: 100;
-  background: rgb(20 18 16 / 0.88);
+  background: rgba(22, 20, 17, 0.9);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -323,10 +442,45 @@ button:disabled {
   max-width: 94vw;
   max-height: 82vh;
   object-fit: contain;
-  border-radius: 10px;
+  border-radius: 2px;
+  border: 6px solid #fbf8f0;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
 }
 
 #lightbox .tip {
   font-size: 12px;
-  color: rgb(255 255 255 / 0.75);
+  color: rgba(251, 248, 240, 0.82);
+  letter-spacing: 0.04em;
+}
+
+@media (max-width: 640px) {
+  main {
+    padding-top: 18px;
+  }
+
+  h1 {
+    font-size: 22px;
+  }
+
+  /* 触摸目标：按钮至少 44px 高，输入框回到 16px 防止 iOS 聚焦放大。 */
+  #notes .actions button,
+  #notes .actions input,
+  #text,
+  .signin input {
+    font-size: 16px;
+  }
+
+  #notes .actions button {
+    padding: 9px 12px;
+  }
+
+  #notes .actions input {
+    padding: 9px 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition-duration: 0.01ms !important;
+  }
 }

@@ -1,7 +1,7 @@
 import type { Message, Model } from '../model/types.js';
 import type { Journal } from '../storage/journal.js';
 import { PLACE_LABEL, type WorldFriend, type WorldSim } from './world.js';
-import { hourOf, zoneFormat } from './rhythm.js';
+import { hourOf, localMidnightOf, zoneFormat } from './rhythm.js';
 
 /** 她身边的人：室友在宿舍、同学在课上、爸妈在家里。她们会跟她说话，她
  *  也会找她们——在身边就是当面说（同一拍里一来一回），不在身边才是发
@@ -40,7 +40,7 @@ export function chatLine(event: { content: string; created_at: number }): ChatLi
 
 /** 一天最多几条：朋友各过各的，不是轮番问候。 */
 const DAILY_LIMIT = 8;
-/** 统计「今天」的窗口。 */
+/** 聊天线的回溯窗口；「今天」的额度另按本地日历日算。 */
 const DAY_MS = 20 * 3_600_000;
 /** 她发出去的微信，至少隔这么久对方才可能回——秒回的人没有自己的生活。 */
 const REPLY_DELAY_MS = 4 * 60_000;
@@ -143,9 +143,10 @@ export class People {
   }
 
   /** 近一段日子里每个人跟她说过的线。 */
-  private threads(peer: string, now: number): Map<string, ChatLine[]> {
+  private threads(peer: string, now: number, since?: number): Map<string, ChatLine[]> {
     const threads = new Map<string, ChatLine[]>();
-    for (const event of this.journal.eventsBetween(peer, ['social'], now - DAY_MS, now + 1, 100)) {
+    const from = since === undefined ? now - DAY_MS : Math.min(now - DAY_MS, since);
+    for (const event of this.journal.eventsBetween(peer, ['social'], from, now + 1, 100)) {
       const line = chatLine(event);
       if (!line) continue;
       const thread = threads.get(line.who) ?? [];
@@ -162,10 +163,11 @@ export class People {
     const { place, people } = this.world.presence(now, this.options.timeZone());
     const chatty = this.world.chatty();
     if (!chatty.length) return;
-    const threads = this.threads(peer, now);
+    const dayStart = localMidnightOf(now, this.options.timeZone());
+    const threads = this.threads(peer, now, dayStart);
     let today = 0;
     for (const thread of threads.values())
-      for (const line of thread) if (line.dir === 'in') today++;
+      for (const line of thread) if (line.dir === 'in' && line.at >= dayStart) today++;
     if (today >= DAILY_LIMIT) return;
     const hour = hourOf(now, this.options.timeZone());
     for (const person of shuffled(chatty, this.options.random)) {
