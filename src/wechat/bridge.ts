@@ -270,13 +270,21 @@ export class WechatBridge {
     if (contacts.some((contact) => contact.approved && contact.address !== message.from_user_id))
       return;
     let contact = contacts.find((contact) => contact.address === message.from_user_id);
+    let changed = false;
     if (!contact) {
       contact = { address: message.from_user_id, context: '', approved: false };
       contacts.push(contact);
+      changed = true;
     }
-    if (typeof message.context_token === 'string' && message.context_token)
+    if (
+      typeof message.context_token === 'string' &&
+      message.context_token &&
+      contact.context !== message.context_token
+    ) {
       contact.context = message.context_token;
-    this.saveContacts(contacts);
+      changed = true;
+    }
+    if (changed) this.saveContacts(contacts);
     if (!contact.approved) return;
     // 他开口了：门重新开——新的回复额度是跟着他的消息来的。
     this.setDoor(false);

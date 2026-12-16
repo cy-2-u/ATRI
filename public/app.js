@@ -17,7 +17,9 @@ let authenticated = false,
   usageSnapshot = '',
   issuesSnapshot = '',
   sandboxFilesOpen = false,
-  pollTimer = 0;
+  pollTimer = 0,
+  pollTick = null,
+  pollVisibleBound = false;
 /** 最近一次 /api/deliveries 结果：打开抽屉时据此写已读指纹。 */
 let lastIssues = [];
 
@@ -168,6 +170,7 @@ $('login-form').onsubmit = async (event) => {
   await perform(async () => {
     await api('/api/login', { method: 'POST', body: { password: $('password').value } });
     authenticated = true;
+    configCache = null;
     fillPersonaForm.done = false;
     fillSystemForm.done = false;
     $('login').hidden = true;
@@ -181,6 +184,8 @@ $('logout').onclick = async () => {
   await perform(async () => {
     await api('/api/logout', { method: 'POST' });
     authenticated = false;
+    configCache = null;
+    clearInterval(pollTimer);
     $('dashboard').hidden = true;
     $('login').hidden = false;
   });
@@ -253,7 +258,8 @@ document.addEventListener('keydown', (event) => {
 
 function startPolling() {
   clearInterval(pollTimer);
-  const tick = async () => {
+  pollTick = async () => {
+    if (document.hidden) return;
     const results = await refreshCurrent();
     // 断线可见：网络层失败（非登录过期）显示横幅，恢复即撤——
     // 空白页不解释自己是失职。
@@ -265,8 +271,14 @@ function startPolling() {
     const banner = $('offline-banner');
     if (banner) banner.hidden = !offline;
   };
-  tick();
-  pollTimer = setInterval(tick, 4000);
+  if (!pollVisibleBound) {
+    pollVisibleBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && authenticated && pollTick) pollTick();
+    });
+  }
+  pollTick();
+  pollTimer = setInterval(pollTick, 4000);
 }
 function refreshCurrent() {
   return Promise.allSettled([
@@ -313,7 +325,7 @@ async function refreshStatus() {
     renderIssues(issues);
   }
   const seen = new Set(issuesSeen());
-  const unseen = issues.filter((env) => !seen.has(`${env.id}:${env.status}`));
+  const unseen = issues.filter((env) => !seen.has(issueKey(env)));
   const count = $('issues-count');
   count.hidden = !unseen.length;
   count.textContent = String(unseen.length);
@@ -324,6 +336,9 @@ async function refreshStatus() {
 /** 已读指纹读取：损坏/不支持（隐身模式配额）时退化为全未读，红点多亮
  *  一次无害，轮询不能因此挂掉。localStorage 跨会话：上次看过的告警
  *  重开页面不再报警，新告警才亮。 */
+function issueKey(env) {
+  return `${env.id}:${env.status}:${env.lastError ?? ''}`;
+}
 function issuesSeen() {
   try {
     const raw = JSON.parse(localStorage.getItem('issuesSeen') ?? '[]');
@@ -340,10 +355,7 @@ function drawerIssuesOpen() {
 function markIssuesSeen() {
   if (!lastIssues.length) return;
   try {
-    localStorage.setItem(
-      'issuesSeen',
-      JSON.stringify(lastIssues.map((env) => `${env.id}:${env.status}`)),
-    );
+    localStorage.setItem('issuesSeen', JSON.stringify(lastIssues.map(issueKey)));
   } catch {
     /* 写不进去就让红点常亮：告警比安静安全 */
   }
@@ -521,7 +533,8 @@ async function refreshJournal() {
     }
   };
   const items = await load();
-  const sig2 = journalSub + ':' + JSON.stringify(items.map((i) => [i.id, i.body]));
+  const sig2 =
+    journalSub + ':' + JSON.stringify(items.map((i) => [i.id, i.title, i.body, i.badge]));
   if (sig2 === journalSnapshot) return;
   journalSnapshot = sig2;
   const list = $('journal-list');
@@ -1102,7 +1115,7 @@ async function refreshSystem() {
             'persistent-workshop': '她的窝（常驻容器）',
             none: '没配她的窝——她跑不了命令',
           }[sandbox.level] ?? sandbox.level
-        } · ${sandbox.network} · 已用 ${(sandbox.usage.bytes / 1024 / 1024).toFixed(1)} MB / ${sandbox.sizeLimit ? (sandbox.sizeLimit / 1024 / 1024).toFixed(0) + ' MB' : '不限'}`
+        } · ${sandbox.network} · ${sandbox.usage.files} 个文件 · 已用 ${(sandbox.usage.bytes / 1024 / 1024).toFixed(1)} MB / ${sandbox.sizeLimit ? (sandbox.sizeLimit / 1024 / 1024).toFixed(0) + ' MB' : '不限'}`
       : '未启用——她没有手，做不了需要动手的事。';
     const sig = state + JSON.stringify(config.sandbox);
     if (sig !== sandboxSnapshot) {

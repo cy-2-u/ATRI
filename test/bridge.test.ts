@@ -165,6 +165,44 @@ test('CDN 上传 5xx 重试一次能吃掉瞬时抖动；4xx 是确定性失败�
   }
 });
 
+test('CDN 上传 5xx 重试使用新的单次超时窗口：不会等完重试间隔就被旧信号掐死', async () => {
+  const journal = new Journal(':memory:');
+  journal.setSetting('wechat:session', session);
+  let cdnCalls = 0;
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes('getuploadurl'))
+      return new Response(
+        JSON.stringify({
+          ret: 0,
+          upload_full_url: 'https://novac2c.cdn.weixin.qq.com/c2c/upload?x=1',
+        }),
+        { status: 200 },
+      );
+    if (url.includes('/upload')) {
+      cdnCalls++;
+      const signal = init?.signal;
+      if (signal?.aborted) throw signal.reason ?? new Error('aborted');
+      return cdnCalls === 1
+        ? new Response('upstream hiccup', { status: 500 })
+        : new Response(null, { status: 200, headers: { 'x-encrypted-param': 'dl' } });
+    }
+    return new Response(JSON.stringify({ ret: 0 }), { status: 200 });
+  };
+  try {
+    // 单次超时 5ms、重试间隔 10ms：旧实现复用同一个 5ms 信号，重试必然已被
+    // 超时掐死；修复后第二次请求拿新的 5ms 窗口。
+    await new WechatClient(session, fetcher, undefined, 10, 5).sendImage(
+      'him',
+      'ctx',
+      Buffer.from('fake-png-bytes'),
+    );
+    assert.equal(cdnCalls, 2);
+  } finally {
+    journal.close();
+  }
+});
+
 test('沙箱图片当表情发：sticker 带 path 读沙箱字节，坏图与未开沙箱确定性失败', async () => {
   const root = mkdtempSync(join(tmpdir(), 'atri-bridge-'));
   const journal = new Journal(':memory:');

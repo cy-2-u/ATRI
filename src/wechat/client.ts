@@ -118,6 +118,8 @@ export class WechatClient {
     private readonly cdnBaseUrl: string = DEFAULT_CDN,
     /** CDN 5xx 重试间隔（测试注入用，生产走常量）。 */
     private readonly uploadRetryMs: number = CDN_UPLOAD_RETRY_MS,
+    /** 单次 CDN 上传超时（重试必须是新的一次超时，否则等完重试间隔信号早过期）。 */
+    private readonly uploadTimeoutMs: number = 30_000,
   ) {}
 
   private async request(
@@ -350,9 +352,9 @@ export class WechatClient {
     // 同日其余几十件全通），CDN_UPLOAD_RETRY_MS 后重试一次能吃掉大半；
     // 4xx、坐标缺失、连接层错误都是确定性失败——重试换不来不同结果，
     // 照旧直抛。
-    const timeout = AbortSignal.timeout(30_000);
-    const combined = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
     for (let attempt = 0; ; attempt++) {
+      const timeout = AbortSignal.timeout(this.uploadTimeoutMs);
+      const combined = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
       try {
         const res = await this.fetcher(url, {
           method: 'POST',

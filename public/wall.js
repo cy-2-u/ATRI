@@ -244,6 +244,7 @@ function render(notes) {
 }
 
 async function refresh() {
+  if (document.hidden) return;
   try {
     const res = await fetch('/api/wall');
     if (res.status === 401) return location.reload(); // 会话过期：回登录框
@@ -295,4 +296,7 @@ if (signin)
 if (signedIn) {
   refresh();
   setInterval(refresh, 4000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refresh();
+  });
 }
