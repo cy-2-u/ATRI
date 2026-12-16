@@ -301,6 +301,29 @@ test('日历轴在走：考试周说考试周、寒假换场景、clamp 沿用�
   }
 });
 
+test('日历轴时区与边界：负偏移时区不少算一天，早于首段落到首段', () => {
+  const { journal, root, path } = fixture();
+  try {
+    const world = new WorldSim(path, journal, () => 0.01);
+    // 纽约（UTC-4）本地 2026-09-10 10:00，距首段 start 09-07 是第 4 天。
+    // 旧实现按 UTC 解析 start 零点，在负偏移时区落到前一天 → 算成第 5 天。
+    const ny = Date.parse('2026-09-10T10:00:00-04:00');
+    const nyBlock = world.block(ny, 'America/New_York');
+    assert.match(nyBlock.note, /大一上学期第1周/);
+    // 教学周按 elapsed 算周数：第 4 天仍是第 1 周（错一天会在边界跳周）。
+    const nyFirst = world.block(Date.parse('2026-09-14T10:00:00-04:00'), 'America/New_York');
+    assert.match(nyFirst.note, /大一上学期第2周/, '纽约 09-14 是开学第 8 天 = 第 2 周');
+    // 早于首段的日期落到首段，而不是最后一个学期（此前 find 落空直接取末段）。
+    // 开学前是假期，课表为空、不冒充周三的数据结构。
+    const before = world.block(Date.parse('2026-09-02T10:30:00+08:00'), TZ);
+    assert.match(before.note, /大一上学期/);
+    assert.doesNotMatch(before.schedule, /数据结构/, '不能沿用末段的周三课表');
+  } finally {
+    journal.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('假期场景：campus 弧冻结不显示，home 弧照常推进', () => {
   const { journal, root, path } = fixture();
   try {

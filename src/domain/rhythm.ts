@@ -134,6 +134,29 @@ export function localMidnightOf(at: number, timeZone: string): number {
   return at - minutesOfDay(at, timeZone) * 60000;
 }
 
+/** 本地日历日 `YYYY-MM-DD`（或 `YYYYMMDD`）的零点时刻；日期不合法返回
+ *  undefined。按本地墙钟解析而不是 `Date.parse(`${key}T00:00:00Z`)`——
+ *  后者在负偏移时区会落到前一天，日期差整体少一天。 */
+export function dayStart(key: string, timeZone: string): number | undefined {
+  const m = /^(\d{4})-?(\d{2})-?(\d{2})$/.exec(key);
+  if (!m) return undefined;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  )
+    return undefined;
+  try {
+    return fromLocal({ year, month, day, hour: 0, minute: 0, second: 0 }, timeZone);
+  } catch {
+    return undefined;
+  }
+}
+
 /** 当天睡眠窗口的生理抖动：按本地日期哈希把入睡时刻平移 ±45 分钟，
  *  醒来时刻随长度守恒平移。同一天内稳定，跨天缓慢变化——她不会每天
  *  在同一分钟睡着。只抖入睡点、窗口长度不变：两端独立抖会把短窗

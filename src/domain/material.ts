@@ -15,8 +15,8 @@ import {
 } from './heart.js';
 import {
   dayKeyOf,
+  dayStart,
   eveningArousalMinutes,
-  fromLocal,
   hourOf,
   inSleepMinutes,
   localMidnightOf,
@@ -48,27 +48,6 @@ interface Pulse {
 const BURST_WINDOW_MS = 5 * 60000;
 const SILENCE_NOTIFY_MINUTES = 30;
 const SILENCE_HOURS_THRESHOLD = 4;
-
-/** 本地日历日 `YYYY-MM-DD`（或 `YYYYMMDD`）的零点；日期不合法返回 undefined。 */
-const localDayStart = (key: string, timeZone: string): number | undefined => {
-  const m = /^(\d{4})-?(\d{2})-?(\d{2})$/.exec(key);
-  if (!m) return undefined;
-  const year = Number(m[1]);
-  const month = Number(m[2]);
-  const day = Number(m[3]);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  )
-    return undefined;
-  try {
-    return fromLocal({ year, month, day, hour: 0, minute: 0, second: 0 }, timeZone);
-  } catch {
-    return undefined;
-  }
-};
 
 const vagueDays = (days: number): string => {
   if (days < 3) return `${days} 天`;
@@ -567,7 +546,7 @@ export class LifeMaterial {
     const labels = ['去年的今天', '前年的今天', '三年前的今天'];
     const out: { when: string; text: string }[] = [];
     for (let back = 1; back <= 3 && out.length < 2; back++) {
-      const start = localDayStart(`${year - back}${monthDay}`, timeZone);
+      const start = dayStart(`${year - back}${monthDay}`, timeZone);
       if (start === undefined) continue;
       const rows = this.deps.journal.eventsBetween(
         peer,
@@ -651,7 +630,7 @@ export class LifeMaterial {
       const night = sleepDayKeyOf(event.created_at, timeZone, start, end);
       let arousal = arousalCache.get(night);
       if (arousal === undefined) {
-        const midnight = localDayStart(night, timeZone);
+        const midnight = dayStart(night, timeZone);
         if (midnight === undefined) continue;
         arousal = eveningArousalMinutes(
           this.deps.journal.eventsBetween(
@@ -1168,7 +1147,7 @@ export class LifeMaterial {
     if (start === undefined || end === undefined || start === end) return false;
     const timeZone = this.deps.timeZone();
     const now = this.deps.now();
-    const window = sleepWindow(dayKeyOf(now, timeZone), start, end);
+    const window = sleepWindow(dayKeyOf(now, timeZone), start, end, this.deps.sleepDelay?.() ?? 0);
     return inSleepMinutes(minutesOfDay(now, timeZone), window.startMin, window.endMin);
   }
 
@@ -1217,7 +1196,7 @@ export class LifeMaterial {
       recentMemories: recentMemories.map((m) => ({ id: m.id, content: m.content, kind: m.kind })),
       instructions:
         opening +
-        '用 write_journal 工具提交：{"sections":[{"content":"一段日记正文","sources":["实际支持这一段的消息或事件 ID"],"emotion":-1到1}]}，sections 最多六段，每段必须带真实来源 ID；没有值得写的就一段都不写。主观感受属于"我当时的理解"，不把对方没说过的事写成事实；只记录给出的消息，不为离线时间虚构。也可以用 remember 工具把"后来形成的认识"（kind 用 interpretation，至少两处真实来源支撑）存进记忆；如果这段时间沉淀出了定义"你是谁"的长期认识（少而精，比如一个月也不出现几次），用 kind:"identity" 写下来——它会成为你不随时间淡去的自我，同样至少两处来源。只整理已发生的事，不发明新计划。写完用 action=nothing、parts 空数组收尾。',
+        '用 write_journal 工具提交：{"sections":[{"content":"一段日记正文","sources":["实际支持这一段的消息或事件 ID"],"emotion":-1到1}]}，sections 最多六段，每段写明支持它的真实来源 ID；没有值得写的就一段都不写。主观感受属于"我当时的理解"，不把对方没说过的事写成事实；只记录给出的消息，不为离线时间虚构。也可以用 remember 工具把"后来形成的认识"（kind 用 interpretation，写下来源）存进记忆；如果这段时间沉淀出了定义"你是谁"的长期认识（少而精，比如一个月也不出现几次），用 kind:"identity" 写下来——它会成为你不随时间淡去的自我，同样写下来源。只整理已发生的事，不发明新计划。写完用 action=nothing、parts 空数组收尾。',
     };
   }
 
@@ -1280,7 +1259,7 @@ export class LifeMaterial {
         (dreaming
           ? '用 remember 工具整理（梦里的归拢：醒来时记忆比睡前整齐，是这段工作做成了）'
           : '用 remember 工具整理') +
-        '：同一件事记了两遍就合并成一条更完整的（supersedes 写被合并的旧条 id，可以写两条）；互相矛盾时以有真实来源、较新的那条为准，supersedes 掉被推翻的旧条；情况真的变了就 supersede 旧条，"他变了"的感想不属于整理拍；只是措辞相近其实是两件事就跳过；拿不准就跳过。每条 update 的 supersedes 必须写上面出现过的记忆 id——不替代任何旧条目的更新是凭空新增，会被整体丢弃：只理旧事，不写新事。整理是核对与归拢，不是重新评价对方。如果记忆里沉淀出了关于"你是谁"的长期认识（最近这段经历反复指向的、打算一直带着的自我），可以用 remember 的 kind:"identity" 晋升它（至少两处来源，supersedes 掉被它吸收的旧条）。也可以用 update_peer_model 重写你对他此刻状态的认识：最多八条、每条一句话、每条 basis 都写上面出现过的真实 ID（消息、事件或记忆）；没有新的认识就不调用它。' +
+        '：同一件事记了两遍就合并成一条更完整的（supersedes 写被合并的旧条 id，可以写两条）；互相矛盾时以有真实来源、较新的那条为准，supersedes 掉被推翻的旧条；情况真的变了就 supersede 旧条，"他变了"的感想不属于整理拍；只是措辞相近其实是两件事就跳过；拿不准就跳过。整理只用 remember 合并或修订上面出现过的旧条（supersedes 写被合并/推翻的旧条 id）——不替代任何旧条目的更新是凭空新增，不要写：只理旧事，不写新事。整理是核对与归拢，不是重新评价对方。如果记忆里沉淀出了关于"你是谁"的长期认识（最近这段经历反复指向的、打算一直带着的自我），可以用 remember 的 kind:"identity" 晋升它（写下来源，supersedes 掉被它吸收的旧条）。也可以用 update_peer_model 重写你对他此刻状态的认识：最多八条、每条一句话、每条 basis 都写上面出现过的真实 ID（消息、事件或记忆）；没有新的认识就不调用它。' +
         '资料里有 notesTask 时用 update_topic_notes 重写话题笔记：笔记是"你们最近在聊什么"的滚动摘要（正在聊的话题、刚立的梗、彼此的状态与未完的话头），六百字以内，站在她的视角、口语一点——这是她自己的备忘，不是档案；在 previous 的基础上融入 newChats 里还新鲜的内容，已经了结或过时的顺手划掉；没有值得更新的就不调用。' +
         '没有任何要做的就什么都不调用，action 用 nothing、parts 空数组。',
       ...(notesTask ? { notesTask } : {}),

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import type { Journal } from '../storage/journal.js';
-import { dayKeyOf, localMidnightOf, minutesOfDay, zoneFormat } from './rhythm.js';
+import { dayKeyOf, dayStart, localMidnightOf, minutesOfDay, zoneFormat } from './rhythm.js';
 
 /** 她的世界（游戏式低成本模拟）：她周围的人与校园生活。三条原则——
  *  玩家视线外的世界不渲染（她的拍就是世界的钟，step 只在 beat 拍推进，
@@ -295,22 +295,21 @@ export class WorldSim {
   }
 
   /** 日历轴此刻落在哪一段：闭区间字符串比较（YYYY-MM-DD 字典序=时间序）。
-   *  超出所填范围 clamp 到最后一段——世界继续走，别让她失踪。 */
+   *  早于首段 clamp 到首段；超出所填范围（含落空档）clamp 到最后一段——
+   *  世界继续走，别让她失踪。 */
   private termOf(now: number, timeZone: string): WorldTerm {
     const day = dayKeyOf(now, timeZone);
-    const hit = this.data.terms.find((term) => day >= term.start && day <= term.end);
-    return hit ?? this.data.terms[this.data.terms.length - 1]!;
+    const terms = this.data.terms;
+    const hit = terms.find((term) => day >= term.start && day <= term.end);
+    if (hit) return hit;
+    return day < terms[0]!.start ? terms[0]! : terms[terms.length - 1]!;
   }
 
   /** 进入这段日历的第几天（她的本地日期，start 当天 = 第 1 天）。 */
   private elapsedDays(term: WorldTerm, now: number, timeZone: string): number {
-    return (
-      Math.round(
-        (localMidnightOf(now, timeZone) -
-          localMidnightOf(Date.parse(`${term.start}T00:00:00Z`), timeZone)) /
-          DAY_MS,
-      ) + 1
-    );
+    const start = dayStart(term.start, timeZone);
+    if (start === undefined) return 1;
+    return Math.max(0, Math.round((localMidnightOf(now, timeZone) - start) / DAY_MS)) + 1;
   }
 
   /** 世界的钟：只在 beat 拍推进（她的拍就是世界的钟）。剧情线开线/推进/

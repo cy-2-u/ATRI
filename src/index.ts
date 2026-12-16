@@ -16,8 +16,8 @@ import { EmbeddingClient, dripBackfill } from './domain/embeddings.js';
 import { beatDelay } from './domain/state.js';
 import {
   dayKeyOf,
+  dayStart,
   eveningArousalMinutes,
-  fromLocal,
   localMidnightOf,
   nextWakeAfter,
   sleepDayKeyOf,
@@ -333,17 +333,7 @@ const tonightArousal = (): number => {
   const midnight =
     day === dayKeyOf(now, c.timezone)
       ? localMidnightOf(now, c.timezone)
-      : fromLocal(
-          {
-            year: Number(day.slice(0, 4)),
-            month: Number(day.slice(5, 7)),
-            day: Number(day.slice(8, 10)),
-            hour: 0,
-            minute: 0,
-            second: 0,
-          },
-          c.timezone,
-        );
+      : (dayStart(day, c.timezone) ?? localMidnightOf(now, c.timezone));
   const evening = journal
     .peers()
     .flatMap((peer) =>

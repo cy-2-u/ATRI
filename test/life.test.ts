@@ -379,6 +379,19 @@ test('材料：日记与整理的梦框架按睡眠窗切换（审查 G4 回归�
   const nightTidy = (await night.build('peer', tidyTurn)).material as { time: string };
   assert.ok(nightTidy.time.includes('梦的另一份工作'), '整理同享梦框架');
 
+  // 同一时刻（01:30）叠加当晚唤醒度推迟：抖动窗 01:30–07:30 再推 60 分钟到
+  // 02:30 才入睡——此刻还没睡着，梦框架不能与身体状态矛盾。
+  const postponed = new LifeMaterial({
+    ...base,
+    now: () => Date.UTC(2026, 11, 1, 17, 30),
+    sleepStart: () => 60,
+    sleepEnd: () => 420,
+    sleepDelay: () => 60,
+  });
+  const postponedDiary = (await postponed.build('peer', diaryTurn)).material as { time: string };
+  assert.ok(postponedDiary.time.includes('整理自己的一天'), '推迟入睡的夜里 01:30 还没睡着');
+  assert.ok(!postponedDiary.time.includes('睡着了'));
+
   // 北京 15:00（窗外）：白天框架，不宣称睡着。
   const day = new LifeMaterial({
     ...base,

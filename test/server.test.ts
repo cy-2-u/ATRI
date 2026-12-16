@@ -11,7 +11,10 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-async function fixture() {
+async function fixture(stickersOverride?: {
+  list: () => unknown[];
+  add?: (input: unknown) => void;
+}) {
   const journal = new Journal(':memory:');
   const wallDir = mkdtempSync(join(tmpdir(), 'atri-server-wall-'));
   const settings = new Settings(journal, { LLM_API_KEY: 'primary-secret' });
@@ -36,7 +39,7 @@ async function fixture() {
     readFile: () => Promise.resolve(undefined),
   });
   const bridge = { status: () => ({ status: '未登录' }), contacts: () => [] } as never;
-  const stickers = { list: () => [] } as never;
+  const stickers = (stickersOverride ?? { list: () => [] }) as never;
   const app = createServer({
     password: 'test-password-123',
     settings,
@@ -420,6 +423,43 @@ test('管理页/路由配对：备用渠道按钮在 HTML 与 app.js 两端成�
   ]) {
     assert.ok(html.includes(`id="${id}"`), `index.html 缺 #${id}（通知字段丢失）`);
     assert.ok(js.includes(`'${id}'`) || js.includes(`"${id}"`), `app.js 未绑定 #${id}`);
+  }
+});
+
+test('表情上传：单路由放宽 body 上限，3MB 图 base64 不再被全局 256KB 拦成 413', async () => {
+  const added: unknown[] = [];
+  const env = await fixture({
+    list: () => [],
+    add: (input: unknown) => added.push(input),
+  } as never);
+  try {
+    const payload = {
+      slug: 'bigface',
+      description: '测试大图',
+      tags: ['测试'],
+      // 400KB 原图 → base64 约 533KB，已超过旧的全局 256KB 上限。
+      base64: 'A'.repeat(400 * 1024),
+    };
+    const response = await env.app.inject({
+      method: 'POST',
+      url: '/api/stickers',
+      headers: { cookie: env.cookie },
+      payload,
+    });
+    assert.equal(response.statusCode, 200);
+    assert.equal(added.length, 1);
+  } finally {
+    await env.close();
+  }
+});
+
+test('静态表情路径：畸形百分号编码返回 400 而不是 500', async () => {
+  const env = await fixture();
+  try {
+    const response = await env.app.inject({ url: '/assets/stickers/%E0%A4%A' });
+    assert.equal(response.statusCode, 400);
+  } finally {
+    await env.close();
   }
 });
 

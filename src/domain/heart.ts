@@ -181,7 +181,7 @@ export function stickerHints(
  *  （熬夜的夜）：还醒着与"人很困"不打架，身体自己说了算。
  *  talking=false 是独处的拍：没有「回复」可收尾，同样的小时只说身体本身。 */
 export function renderSelfHour(hour: number, bedtimeDelayMinutes = 0, talking = true): string {
-  if (hour >= 1 && hour < 7) {
+  if (hour === 0 || (hour >= 1 && hour < 7)) {
     if (bedtimeDelayMinutes > 0 && hour < 2 + bedtimeDelayMinutes / 60)
       return talking
         ? '今晚你的身体把入睡往后推了（兴奋的夜）：这个点还醒着是正常的，按此刻真实的困意说话，困了就自然收尾。'

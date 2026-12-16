@@ -228,7 +228,7 @@ export function lifeTools(
       definition: {
         name: 'remember',
         description:
-          '从真实来源记住事实或自己的理解。相近不等于重复；更正旧事实必须显式给 supersedes。identity（我是谁的长期认识）只在夜里可用，且至少两处来源。',
+          '从真实来源记住事实或自己的理解。相近不等于重复；更正旧事实必须显式给 supersedes。identity（我是谁的长期认识）只在夜里可用。',
         parameters: {
           type: 'object',
           properties: {

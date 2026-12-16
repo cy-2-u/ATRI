@@ -148,7 +148,12 @@ export function createServer(options: ServerOptions) {
       // 前端把 file 编码为 memes%2F002.jpg：resolve 前先解码（解码后的
       // 路径仍要过下面的越界检查，%2e%2e 同样被拦）。自定义表情的
       // custom/ 前缀落在数据目录（stickers.add 只写 dataDir/custom）。
-      const rel = decodeURIComponent(raw.slice('/assets/stickers/'.length));
+      let rel: string;
+      try {
+        rel = decodeURIComponent(raw.slice('/assets/stickers/'.length));
+      } catch {
+        return reply.code(400).send({ error: '路径无效' });
+      }
       const base = rel.startsWith('custom/')
         ? { root: options.customStickersRoot, rel: rel.slice('custom/'.length) }
         : { root: options.assetsRoot, rel };
@@ -472,7 +477,9 @@ ${
 
   // 表情
   app.get('/api/stickers', async () => options.stickers.list(true));
-  app.post('/api/stickers', async (request) => {
+  // 表情上传走 base64：3MB 原图编码后约 4MB，必须单独放宽 body 上限，
+  // 否则全局 256KB 门禁把合法图片直接 413 掉。
+  app.post('/api/stickers', { bodyLimit: 5 * 1024 * 1024 }, async (request) => {
     const body = request.body as
       { slug?: unknown; description?: unknown; tags?: unknown; base64?: unknown } | undefined;
     options.stickers.add({

@@ -359,4 +359,7 @@ test('熬夜的深夜：身体推迟入睡时，材料不再硬说"人很困"', 
   assert.match(renderSelfHour(1, 60), /推迟|兴奋/);
   assert.match(renderSelfHour(23, 60), /晚点睡/);
   assert.match(renderSelfHour(3, 0), /人很困/);
+  // 午夜 0 点也是深夜：此前条件从 hour>=1 起，0:00–0:59 说身体完全空白。
+  assert.match(renderSelfHour(0, 0), /人很困/);
+  assert.match(renderSelfHour(0, 60), /推迟|兴奋/);
 });

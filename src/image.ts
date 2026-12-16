@@ -43,8 +43,7 @@ export class ImagePainter {
     const baseUrl = nai ? c.nai?.baseUrl : c.baseUrl;
     const apiKey = nai ? c.nai?.apiKey : c.apiKey;
     const model = nai ? c.nai?.model : c.model;
-    if (!model || !apiKey || !baseUrl)
-      throw new Error(nai ? '你的画笔现在用不了' : '你的画笔现在用不了');
+    if (!model || !apiKey || !baseUrl) throw new Error('你的画笔现在用不了');
     const trimmed = prompt.trim();
     if (!trimmed || trimmed.length > 4000)
       throw new TypeError('画图描述必须是一段不超过 4000 字的文本');
