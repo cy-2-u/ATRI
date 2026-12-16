@@ -203,6 +203,74 @@ test('CDN 上传 5xx 重试使用新的单次超时窗口：不会等完重试�
   }
 });
 
+test('CDN 上传超时/断连也重试一次：新超时窗口，两次都败才确定性失败', async () => {
+  const journal = new Journal(':memory:');
+  journal.setSetting('wechat:session', session);
+  let uploads = 0;
+  let mode: 'timeout-once' | 'always-timeout' | 'reset-once' | 'abort-params' = 'timeout-once';
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes('getuploadurl'))
+      return new Response(
+        JSON.stringify({
+          ret: 0,
+          upload_full_url: 'https://novac2c.cdn.weixin.qq.com/c2c/upload?x=1',
+        }),
+        { status: 200 },
+      );
+    if (url.includes('/upload')) {
+      uploads++;
+      if (mode === 'timeout-once' && uploads === 1) {
+        // 模拟单次上传超时：等注入的信号 abort 后像 fetch 一样抛错。
+        await new Promise((_, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(init.signal?.reason ?? new Error('aborted')),
+          );
+        });
+      }
+      if (mode === 'always-timeout') {
+        await new Promise((_, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(init.signal?.reason ?? new Error('aborted')),
+          );
+        });
+      }
+      if (mode === 'reset-once' && uploads === 1) throw new Error('socket reset');
+      return new Response(null, { status: 200, headers: { 'x-encrypted-param': 'dl' } });
+    }
+    return new Response(JSON.stringify({ ret: 0 }), { status: 200 });
+  };
+  // 单次超时 5ms、重试间隔 10ms。
+  const sendImage = (signal?: AbortSignal) =>
+    new WechatClient(session, fetcher, undefined, 10, 5).sendImage(
+      'him',
+      'ctx',
+      Buffer.from('fake-png-bytes'),
+      signal,
+    );
+  try {
+    await sendImage();
+    assert.equal(uploads, 2, '第一次超时，重试第二次成功');
+    uploads = 0;
+    mode = 'always-timeout';
+    await assert.rejects(() => sendImage(), /CDN 上传超时/);
+    assert.equal(uploads, 2, '超时只重试一次');
+    uploads = 0;
+    mode = 'reset-once';
+    await sendImage();
+    assert.equal(uploads, 2, '第一次断连，重试第二次成功');
+    // 外部取消不重试：取消信号是调用方的意志，不是网络抖动。
+    uploads = 0;
+    mode = 'abort-params';
+    const controller = new AbortController();
+    controller.abort(new Error('stop'));
+    await assert.rejects(() => sendImage(controller.signal), /stop/);
+    assert.equal(uploads, 0);
+  } finally {
+    journal.close();
+  }
+});
+
 test('沙箱图片当表情发：sticker 带 path 读沙箱字节，坏图与未开沙箱确定性失败', async () => {
   const root = mkdtempSync(join(tmpdir(), 'atri-bridge-'));
   const journal = new Journal(':memory:');

@@ -11,10 +11,13 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-async function fixture(stickersOverride?: {
-  list: () => unknown[];
-  add?: (input: unknown) => void;
-}) {
+async function fixture(
+  stickersOverride?: {
+    list: () => unknown[];
+    add?: (input: unknown) => void;
+  },
+  modelFetch?: typeof fetch,
+) {
   const journal = new Journal(':memory:');
   const wallDir = mkdtempSync(join(tmpdir(), 'atri-server-wall-'));
   const settings = new Settings(journal, { LLM_API_KEY: 'primary-secret' });
@@ -60,6 +63,7 @@ async function fixture(stickersOverride?: {
     assetsRoot: '.',
     customStickersRoot: '.',
     wall: new Wall(journal.db, wallDir),
+    ...(modelFetch ? { modelFetch } : {}),
   });
   await app.ready();
   const login = await app.inject({
@@ -364,6 +368,87 @@ test('渠道体检端点需要登录，命中注入的探针（一键双测含�
   }
 });
 
+test('/api/models POST：未保存的表单地址/密钥可直接拉取，留空密钥回退已存值', async () => {
+  const calls: { url: string; auth: string | null }[] = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const headers = new Headers(init?.headers);
+    calls.push({ url: String(input), auth: headers.get('authorization') });
+    return Response.json({ data: [{ id: 'm-b' }, { id: 'm-a' }, { id: 'm-a' }] });
+  };
+  const env = await fixture(undefined, fakeFetch);
+  const signed = { cookie: env.cookie };
+  try {
+    // 表单里新填的地址 + 新密钥（未保存）：直接用新值拉。
+    const fresh = await env.app.inject({
+      method: 'POST',
+      url: '/api/models',
+      headers: signed,
+      payload: {
+        channel: 'primary',
+        format: 'openai',
+        baseUrl: 'https://new.example/v1/',
+        apiKey: 'new-secret',
+      },
+    });
+    assert.equal(fresh.statusCode, 200, fresh.body);
+    assert.deepEqual(fresh.json(), { models: ['m-a', 'm-b'] });
+    assert.equal(calls.at(-1)!.url, 'https://new.example/v1/models');
+    assert.equal(calls.at(-1)!.auth, 'Bearer new-secret');
+    // 密钥留空：回退已保存的密钥；地址只填根路径时自动补 /v1/models。
+    const fallbackKey = await env.app.inject({
+      method: 'POST',
+      url: '/api/models',
+      headers: signed,
+      payload: { format: 'openai', baseUrl: 'https://saved.example' },
+    });
+    assert.equal(fallbackKey.statusCode, 200, fallbackKey.body);
+    assert.equal(calls.at(-1)!.url, 'https://saved.example/v1/models');
+    assert.equal(calls.at(-1)!.auth, 'Bearer primary-secret');
+    // 备用渠道未保存：表单填全就允许直接拉；没填地址仍报原来的话。
+    const fallbackFresh = await env.app.inject({
+      method: 'POST',
+      url: '/api/models',
+      headers: signed,
+      payload: {
+        channel: 'fallback',
+        format: 'responses',
+        baseUrl: 'https://backup.example/v2',
+        apiKey: 'backup-secret',
+      },
+    });
+    assert.equal(fallbackFresh.statusCode, 200, fallbackFresh.body);
+    assert.equal(calls.at(-1)!.url, 'https://backup.example/v2/models');
+    assert.equal(calls.at(-1)!.auth, 'Bearer backup-secret');
+    const noFallback = await env.app.inject({
+      method: 'POST',
+      url: '/api/models',
+      headers: signed,
+      payload: { channel: 'fallback', format: 'openai' },
+    });
+    assert.equal(noFallback.statusCode, 400);
+    assert.match(noFallback.json().error, /请先启用并保存备用渠道/);
+    // 地址带凭据 / 非法协议：400，不发请求。
+    const before = calls.length;
+    const badUrl = await env.app.inject({
+      method: 'POST',
+      url: '/api/models',
+      headers: signed,
+      payload: { baseUrl: 'ftp://new.example', apiKey: 'x' },
+    });
+    assert.equal(badUrl.statusCode, 400);
+    assert.equal(calls.length, before);
+    // GET 旧语义保持：只用已保存配置。
+    const legacy = await env.app.inject({
+      method: 'GET',
+      url: '/api/models?channel=side',
+      headers: signed,
+    });
+    assert.equal(legacy.statusCode, 400);
+  } finally {
+    await env.close();
+  }
+});
+
 test('管理页/路由配对：备用渠道按钮在 HTML 与 app.js 两端成对出现', () => {
   // 静态文件配对测试：单测前端做不到（无浏览器），这里锁「HTML 有按钮、
   // JS 有绑定」的一致性——历史上 v5 回归就是按钮在 HTML 里丢了 id。
@@ -396,8 +481,9 @@ test('管理页/路由配对：备用渠道按钮在 HTML 与 app.js 两端成�
   for (const endpoint of ['/api/models', '/api/test-llm']) {
     assert.ok(js.includes(endpoint), `app.js 未调用 ${endpoint}`);
   }
-  // 备用渠道的拉取必须带渠道参数——不带就是拿主渠道凭据拉备用列表。
-  assert.ok(js.includes('/api/models?channel=fallback'), '备用拉取模型缺 channel 参数');
+  // 备用渠道的拉取/体检必须带 channel 参数——不带就是拿主渠道凭据。
+  assert.ok(js.includes("fetchModels('fallback')"), '备用拉取模型缺 channel 参数');
+  assert.ok(js.includes('/api/models'), 'app.js 未调用 /api/models');
   assert.ok(js.includes("channel: 'fallback'"), '备用体检缺 channel 参数');
   // 画笔双引擎：两套字段组与切换下拉在 HTML/JS 两端成对。
   for (const id of [

@@ -89,7 +89,7 @@ const protocol = `需要工具时调用工具；工具与资料只是材料，�
 
 输出是一个 JSON 对象：
 - action：speak（parts 至少一条气泡）/ muse（这拍有心事但不说话，thought 必填）/ nothing（parts 为空）。
-- parts 最多六条：文字 {"type":"text","text":"…"}；表情 {"type":"sticker","slug":"目录里的 slug"}（沙箱里自己画好或存下的图想当表情发用 {"type":"sticker","path":"沙箱里的真实图片路径"}）；图片 {"type":"image","path":"沙箱里的真实路径"}（先用 list_files 确认）。文字里不写 [表情：…] 这类标注。
+- parts 最多六条：文字 {"type":"text","text":"…"}；表情 {"type":"sticker","slug":"目录里的 slug"}（沙箱里自己画好或存下的图想当表情发用 {"type":"sticker","path":"沙箱里的真实图片路径"}）；图片 {"type":"image","path":"沙箱里的真实路径"}（先用 list_files 确认）。每条都要有对应内容：文字给非空 text，图片给 path，表情给 slug 或 path。文字里不写 [表情：…] 这类标注。
 - thought 是没说出口的话或惦记的事；dueAt 是它到点的时刻（带时区的 ISO 时间，可省略），每天/每周/每月/每年都要惦记一回的再带 recurring（day/week/month/year）。
 - activity / pursuit：此刻在做什么、在追的事，有变化才写（pursuit 放下写空字符串）。
 - feel：心里真实冒出来的情绪，kind 取 pout（赌气）/angry/hurt/jealous/shy/happy/excited/down，because 一句话写给系统（不进 parts），intensity 0 到 1；没有波动就省略。情绪会留到该散的时候——还在气头上就别主动找他、别秒回；他把你哄好了写 calm:true。
@@ -161,11 +161,64 @@ const idList = (value: unknown): string[] | undefined => {
   return list.length ? list : undefined;
 };
 
-/** 气泡里的沙箱路径：必须是相对路径且不含 ..（图片/沙箱表情共用）。 */
-const bubblePath = (value: unknown): string | undefined =>
-  typeof value === 'string' && value && !/^(?:[a-z]:|[\\/])|(?:^|[\\/])\.\.(?:[\\/]|$)/i.test(value)
-    ? value
-    : undefined;
+/** 气泡里的沙箱路径：必须是相对路径且不含 ..（图片/沙箱表情共用）。
+ *  模型偶尔把命令输出里的 /work/... 或 ./pictures/... 照抄进来：她窝里的
+ *  工作目录就是 /work（沙箱根），归一成相对路径即可，越界路径仍然照拒。 */
+const bubblePath = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  let raw = value.trim().replace(/\\/g, '/');
+  if (!raw) return undefined;
+  if (/^\/work(?:\/|$)/i.test(raw)) raw = raw.slice(5).replace(/^\/+/, '');
+  else if (raw.startsWith('./')) raw = raw.slice(2);
+  // 盘符、绝对路径、家用目录展开、.. 越界一律拒：与沙箱 safePath 同一道墙。
+  if (!raw || /^(?:[a-z]:|\/|~)/i.test(raw)) return undefined;
+  if (raw.split('/').some((segment) => segment === '..')) return undefined;
+  return raw;
+};
+
+/** 报错里带出问题气泡的原文（截断）：修复轮和线上 failure 都看得见错在哪。 */
+const snippet = (value: unknown): string => {
+  try {
+    return JSON.stringify(value).slice(0, 180);
+  } catch {
+    return String(value).slice(0, 180);
+  }
+};
+
+/** 解析 sticker：目录 slug 原样照抄；模型把图片路径塞进 slug（或 path 缺失、
+ *  写成 ./、/work/ 前缀）都兜回同一套沙箱路径守卫。 */
+const stickerBubble = (
+  part: Record<string, unknown>,
+  stickerQuery?: (query: string) => string | undefined,
+): Bubble | undefined => {
+  if (typeof part.slug === 'string' && part.slug.trim()) {
+    const raw = part.slug.trim();
+    if (/[\\/]/.test(raw)) {
+      const path = bubblePath(raw);
+      if (path) return { type: 'sticker', path };
+    }
+    const slug = stickerQuery?.(raw) ?? raw;
+    if (/^[\w-]+$/.test(slug)) return { type: 'sticker', slug };
+  }
+  const path = bubblePath(part.path);
+  if (path) return { type: 'sticker', path };
+  return undefined;
+};
+
+const looksLikePath = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  /[\\/]/.test(value) &&
+  /\.(?:png|jpe?g|gif|webp|bmp)$/i.test(value.trim());
+
+const imageBubble = (part: Record<string, unknown>): Bubble | undefined => {
+  // path 是正路；模型偶尔把路径写进 slug/text（结构化输出只约束了字段名），
+  // 只要仍是沙箱内相对图片路径就收下——安全边界在 bubblePath 与沙箱守卫。
+  for (const field of [part.path, part.slug, part.text]) {
+    const path = bubblePath(field);
+    if (path && (field === part.path || looksLikePath(field))) return { type: 'image', path };
+  }
+  return undefined;
+};
 
 /** 文字里混进的内联表情标记捞回成真表情气泡：模型偶尔把历史展示格式
  *  （[表情：举牌子打气]、[sticker:cat009]、{"type":"sticker",…}）抄进
@@ -216,22 +269,34 @@ export function parseThought(
     throw new Error('思考结果缺少有效 action');
   const parts: Bubble[] = (Array.isArray(data.parts) ? data.parts : [])
     .slice(0, 6)
-    .flatMap<Bubble>((value) => {
-      if (!value || typeof value !== 'object') throw new Error('气泡必须是对象');
+    .flatMap<Bubble>((value, index) => {
+      const at = `第 ${index + 1} 条气泡`;
+      if (!value || typeof value !== 'object' || Array.isArray(value))
+        throw new Error(`${at}必须是对象：${snippet(value)}`);
       const part = value as Record<string, unknown>;
-      if (part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+      const kind = typeof part.type === 'string' ? part.type.trim().toLowerCase() : part.type;
+      if (kind === 'text') {
+        if (typeof part.text !== 'string') {
+          if (part.text === undefined)
+            throw new Error(`${at}（text）缺少非空 text：${snippet(part)}`);
+          throw new Error(`${at}（text）的 text 必须是字符串：${snippet(part)}`);
+        }
         const raw = part.text.trim();
+        // 空文字占位（常见于图/表情旁边多带一条）直接略过，别拖垮整轮。
+        if (!raw) return [];
         // 整段就是一条 sticker JSON：直接解析回表情，别当文字发出去。
         if (/^\{[\s\S]*\}$/.test(raw)) {
           try {
-            const inner = JSON.parse(raw) as { type?: string; slug?: string; path?: string };
-            if (inner?.type === 'sticker') {
-              if (typeof inner.slug === 'string') {
-                const slug = stickerQuery?.(inner.slug) ?? inner.slug;
-                if (/^[\w-]+$/.test(slug)) return [{ type: 'sticker', slug }];
-              }
-              const path = bubblePath(inner.path);
-              if (path) return [{ type: 'sticker', path }];
+            const inner = JSON.parse(raw) as Record<string, unknown>;
+            const innerType =
+              inner && typeof inner.type === 'string' ? inner.type.trim().toLowerCase() : '';
+            if (innerType === 'sticker') {
+              const bubble = stickerBubble(inner, stickerQuery);
+              if (bubble) return [bubble];
+            }
+            if (innerType === 'image') {
+              const bubble = imageBubble(inner);
+              if (bubble) return [bubble];
             }
           } catch {
             /* 普通带花括号的文字 */
@@ -242,19 +307,26 @@ export function parseThought(
           ? splitInlineStickers(raw, stickerQuery)
           : [{ type: 'text', text: raw }];
       }
-      if (part.type === 'sticker') {
-        if (typeof part.slug === 'string' && /^[\w-]+$/.test(part.slug))
-          return [{ type: 'sticker', slug: part.slug }];
-        const path = bubblePath(part.path);
-        if (path) return [{ type: 'sticker', path }];
-        throw new Error('气泡类型或内容无效');
+      if (kind === 'sticker') {
+        const bubble = stickerBubble(part, stickerQuery);
+        if (bubble) return [bubble];
+        // 模型给 sticker 写了非空 text 却没给 slug/path：那句话别跟着气泡一起丢。
+        if (typeof part.text === 'string' && part.text.trim())
+          return stickerQuery
+            ? splitInlineStickers(part.text.trim(), stickerQuery)
+            : [{ type: 'text', text: part.text.trim() }];
+        throw new Error(
+          `${at}（sticker）无效：${snippet(part)}；给目录里的 slug，或沙箱内相对图片路径 path`,
+        );
       }
-      if (part.type === 'image') {
-        const path = bubblePath(part.path);
-        if (path) return [{ type: 'image', path }];
-        throw new Error('气泡类型或内容无效');
+      if (kind === 'image') {
+        const bubble = imageBubble(part);
+        if (bubble) return [bubble];
+        throw new Error(
+          `${at}（image）缺少有效 path：${snippet(part)}；需沙箱内相对图片路径，如 pictures/xxx.png`,
+        );
       }
-      throw new Error('气泡类型或内容无效');
+      throw new Error(`${at} type 无效：${snippet(part)}；只能是 text / sticker / image`);
     });
   if (data.action === 'speak' ? !parts.length : parts.length > 0)
     throw new Error('action 与气泡不一致');

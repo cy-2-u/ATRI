@@ -12,6 +12,7 @@ import { WechatBridge } from './wechat/bridge.js';
 import { Stickers } from './stickers.js';
 import { Sandbox } from './sandbox.js';
 import { renderFeelings } from './domain/heart.js';
+import { causeCode } from './net.js';
 import type { Wall } from './wall.js';
 import type { WebDavBackup } from './backup.js';
 
@@ -53,6 +54,8 @@ export interface ServerOptions {
   wall?: Wall;
   /** WebDAV 每日备份：管理页透出状态与"立即备份"。 */
   backup?: WebDavBackup;
+  /** 拉取模型列表用的 fetch（测试注入，生产走全局 fetch）。 */
+  modelFetch?: typeof fetch;
   secureCookie?: boolean;
 }
 
@@ -361,25 +364,71 @@ ${
     }
   });
 
-  // 拉取模型列表（v5 回归）：OpenAI 兼容接口才有 /models。query.channel
-  // 可选——备用渠道面板拉自己的列表，凭据各走各的。
-  app.get('/api/models', async (request) => {
-    const channel = (request.query as { channel?: string } | undefined)?.channel;
-    if (channel !== undefined && channel !== 'primary' && channel !== 'fallback')
-      throw new TypeError('channel 必须是 primary 或 fallback');
-    const endpoint = options.settings.get();
-    const target = channel === 'fallback' ? endpoint.fallback : endpoint.primary;
-    if (!target) throw new TypeError('请先启用并保存备用渠道');
+  // 拉取模型列表（v5 回归）：OpenAI 兼容接口才有 /models。POST 允许把
+  // 管理页表单里尚未保存的协议/地址/密钥带过来直接拉——密钥留空则回退
+  // 已保存的值；GET 保留旧语义（只用已保存配置），备用渠道面板各拉各的。
+  const modelChannel = (value: unknown): 'primary' | 'fallback' => {
+    if (value === undefined || value === null || value === '') return 'primary';
+    if (value === 'primary' || value === 'fallback') return value;
+    throw new TypeError('channel 必须是 primary 或 fallback');
+  };
+  const modelSource = (channel: 'primary' | 'fallback', input: unknown) => {
+    const body =
+      input && typeof input === 'object' && !Array.isArray(input)
+        ? (input as Record<string, unknown>)
+        : {};
+    const text = (value: unknown): string | undefined =>
+      typeof value === 'string' && value.trim() ? value.trim() : undefined;
+    const saved = options.settings.get();
+    const target = channel === 'fallback' ? saved.fallback : saved.primary;
+    const format = text(body.format) ?? target?.format;
+    if (!format) throw new TypeError('请先启用并保存备用渠道');
     // /v1/models 是 OpenAI 系通用端点，openai 与 responses 同源。
-    if (target.format !== 'openai' && target.format !== 'responses')
+    if (format !== 'openai' && format !== 'responses')
       throw new TypeError('模型列表拉取仅支持 OpenAI 兼容接口');
-    if (!target.apiKey) throw new TypeError('请先保存模型密钥');
-    const base = target.baseUrl.replace(/\/+$/, '');
+    const rawUrl = text(body.baseUrl) ?? target?.baseUrl;
+    if (!rawUrl)
+      throw new TypeError(
+        channel === 'fallback' && !target ? '请先启用并保存备用渠道' : '请填写渠道地址',
+      );
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new TypeError('渠道地址无效');
+    }
+    if (
+      !['http:', 'https:'].includes(parsed.protocol) ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    )
+      throw new TypeError('渠道地址必须是无凭据、查询参数和片段的 HTTP 地址');
+    const apiKey = text(body.apiKey) ?? target?.apiKey;
+    if (!apiKey) throw new TypeError('请先填写或保存模型密钥');
+    return {
+      format,
+      baseUrl: parsed.toString().replace(/\/+$/, ''),
+      apiKey,
+    };
+  };
+  const listModels = async (channelRaw: unknown, input?: unknown) => {
+    const channel = modelChannel(channelRaw);
+    const source = modelSource(channel, input);
+    const base = source.baseUrl.replace(/\/+$/, '');
     const url = /\/v\d+$/.test(base) ? `${base}/models` : `${base}/v1/models`;
-    const response = await fetch(url, {
-      headers: { authorization: `Bearer ${target.apiKey}` },
-      signal: AbortSignal.timeout(15_000),
-    });
+    let response: Response;
+    try {
+      response = await (options.modelFetch ?? fetch)(url, {
+        headers: { authorization: `Bearer ${source.apiKey}` },
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TimeoutError')
+        throw new TypeError('拉取模型列表超时');
+      throw new TypeError(`拉取模型列表连接失败${causeCode(error)}`);
+    }
     // 读一次再用：response.json() 会吃掉 body，错误分支的 text() 只剩空串。
     const raw = await response.text().catch(() => '');
     type ModelListBody = { data?: { id?: unknown }[]; error?: { message?: unknown } };
@@ -397,6 +446,18 @@ ${
       .filter((m): m is { id: string } => typeof m?.id === 'string')
       .map((m) => m.id);
     return { models: [...new Set(ids)].sort((a, b) => a.localeCompare(b)) };
+  };
+  app.get('/api/models', async (request) =>
+    listModels((request.query as { channel?: string } | undefined)?.channel),
+  );
+  app.post('/api/models', async (request) => {
+    const body = request.body;
+    return listModels(
+      body && typeof body === 'object' && !Array.isArray(body)
+        ? (body as { channel?: unknown }).channel
+        : undefined,
+      body,
+    );
   });
 
   // 她的生活（单联系人主用第一个 peer）

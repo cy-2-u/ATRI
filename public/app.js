@@ -529,16 +529,19 @@ async function refreshJournal() {
     }
     if (journalSub === 'thoughts') {
       // 心事 = 没说出口的话、惦记的事（说出来了或放下了的不再浮回来）。
-      // 有日子的到点提醒她，周期性的说出口了自动滚到下一期。
+      // 有日子的到点提醒她，周期性的说出口了自动滚到下一期；带日子的
+      // 那些就是「约定」——旧约定机制已并入心事，这里显性标出来。
       const worries = await api('/api/worries');
       return worries
         .map((w) => ({
           id: w.id,
           at: w.at,
-          title: w.unsaid ? '想说没说出口的话' : '心事',
+          title: w.unsaid ? '想说没说出口的话' : w.dueAt ? '约定' : '心事',
           body:
             w.content +
-            (w.dueAt ? ` · ${w.recurring ? RECURRING[w.recurring] : ''} ${timeText(w.dueAt)}` : ''),
+            (w.dueAt
+              ? ` · ${[w.recurring ? RECURRING[w.recurring] : '', timeText(w.dueAt)].filter(Boolean).join(' ')}`
+              : ''),
           badge: w.unsaid
             ? '等他开口'
             : w.dueAt && w.dueAt <= Date.now()
@@ -563,7 +566,7 @@ async function refreshJournal() {
       {
         diary: '夜深时她会自己写日记。',
         memories: '还没有记下的东西。',
-        thoughts: '她此刻没有挂着的心事。',
+        thoughts: '她此刻没有挂着的心事或约定。',
       }[journalSub],
     );
   for (const item of items) {
@@ -1080,9 +1083,21 @@ $('backup-now').onclick = () =>
 // 各的列表（凭据不同），面板挂在对应输入框下方，点选回填对应框。
 let fetchedModels = null;
 let modelTargetInput = 'primary-model';
+// 拉取用当前表单值（未保存也能拉）：密钥留空 = 后端沿用已保存的那把。
+const fetchModels = (channel) => {
+  const primary = channel === 'primary';
+  const body = {
+    channel,
+    format: (primary ? primaryFormat : fallbackFormat).value,
+    baseUrl: $(primary ? 'primary-url' : 'fallback-url').value.trim(),
+    apiKey: $(primary ? 'primary-key' : 'fallback-key').value.trim(),
+  };
+  if (!body.baseUrl) throw new Error(primary ? '请先填写渠道地址' : '请先填写备用渠道地址');
+  return api('/api/models', { method: 'POST', body });
+};
 $('fetch-models').onclick = () =>
   perform(async () => {
-    const { models } = await api('/api/models');
+    const { models } = await fetchModels('primary');
     if (!models.length) throw new Error('渠道返回了空模型列表');
     fetchedModels = models;
     modelTargetInput = 'primary-model';
@@ -1091,7 +1106,7 @@ $('fetch-models').onclick = () =>
   }, $('fetch-models'));
 $('fetch-models-fallback').onclick = () =>
   perform(async () => {
-    const { models } = await api('/api/models?channel=fallback');
+    const { models } = await fetchModels('fallback');
     if (!models.length) throw new Error('渠道返回了空模型列表');
     fetchedModels = models;
     modelTargetInput = 'fallback-model';

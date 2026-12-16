@@ -111,6 +111,52 @@ test('思考输出解析：情绪/在做/在追/心事与了结的处置，坏�
   );
 });
 
+test('气泡容错：模型把沙箱路径塞进 sticker.slug / 写成 /work 或 ./ 前缀、空 text 占位都能收敛', () => {
+  // 线上实录：draw_image 回执是 pictures/xxx.png，模型发图时把路径写进
+  // slug（或给 image 漏了 path 字段）——此前整轮报「气泡类型或内容无效」失败。
+  assert.deepEqual(
+    parseThought('{"action":"speak","parts":[{"type":"sticker","slug":"pictures/meme.png"}]}')
+      .parts,
+    [{ type: 'sticker', path: 'pictures/meme.png' }],
+  );
+  assert.deepEqual(
+    parseThought('{"action":"speak","parts":[{"type":"image","path":"/work/pictures/a.png"}]}')
+      .parts,
+    [{ type: 'image', path: 'pictures/a.png' }],
+  );
+  assert.deepEqual(
+    parseThought('{"action":"speak","parts":[{"type":"image","path":"./pictures/a.png"}]}').parts,
+    [{ type: 'image', path: 'pictures/a.png' }],
+  );
+  assert.deepEqual(
+    parseThought('{"action":"speak","parts":[{"type":"image","slug":"pictures/a.png"}]}').parts,
+    [{ type: 'image', path: 'pictures/a.png' }],
+  );
+  // 空 text 占位直接略过，旁边的图照发。
+  assert.deepEqual(
+    parseThought(
+      '{"action":"speak","parts":[{"type":"text","text":"  "},{"type":"image","path":"pictures/a.png"}]}',
+    ).parts,
+    [{ type: 'image', path: 'pictures/a.png' }],
+  );
+  // 越界路径仍拒，且报错带出具体第几条气泡与原文，修复轮看得见错在哪。
+  assert.throws(
+    () =>
+      parseThought(
+        '{"action":"speak","parts":[{"type":"text","text":"看"},{"type":"image","path":"/work/../secret.png"}]}',
+      ),
+    /第 2 条气泡（image）.*secret\.png/s,
+  );
+  assert.throws(
+    () => parseThought('{"action":"speak","parts":[{"type":"sticker","slug":"C:\\\\secret.png"}]}'),
+    /第 1 条气泡（sticker）/,
+  );
+  assert.throws(
+    () => parseThought('{"action":"speak","parts":[{"type":"video","path":"a.mp4"}]}'),
+    /第 1 条气泡 type 无效/,
+  );
+});
+
 test('内联表情幻觉捞回：标记壳、整段 JSON、描述匹配与未知剥壳', () => {
   // 解析器：slug 或描述都能命中目录（与 index.ts 接线同逻辑）。
   const catalog: Record<string, string> = { cat009: '猫猫举牌', dog001: '狗狗握爪' };

@@ -31,7 +31,7 @@ const TYPING_TICKET_TTL_MS = 20 * 60 * 60 * 1000;
 /** 取 ticket 失败后的重试间隔。 */
 const TICKET_RETRY_MS = 60 * 60 * 1000;
 const MEDIA_MAX_BYTES = 12 * 1024 * 1024;
-/** CDN 上传 5xx 的重试间隔：只重试一次（瞬时抖动的窗口），再失败照旧。 */
+/** CDN 上传瞬时故障（5xx/超时/断连）的重试间隔：只重试一次，再失败照旧。 */
 export const CDN_UPLOAD_RETRY_MS = 30_000;
 
 interface Reply {
@@ -348,10 +348,10 @@ export class WechatClient {
       url = cdnUploadUrl(this.cdnBaseUrl, params.uploadParam, params.filekey);
     }
     if (!url) throw new WechatError('微信未返回上传坐标', false);
-    // 5xx 是 CDN 边缘的瞬时抖动（2026-12 三例：三天各孤发一次 HTTP 500，
-    // 同日其余几十件全通），CDN_UPLOAD_RETRY_MS 后重试一次能吃掉大半；
-    // 4xx、坐标缺失、连接层错误都是确定性失败——重试换不来不同结果，
-    // 照旧直抛。
+    // 5xx / 超时 / 连接层抖动都是 CDN 边缘的瞬时故障（2026-12 实录：三天
+    // 各孤发一次 HTTP 500，另一次 30s 上传超时，同日其余几十件全通）：
+    // 上传没完成消息必然没发出去，CDN_UPLOAD_RETRY_MS 后重发同一文件重试
+    // 一次能吃掉大半；4xx、坐标缺失是确定性失败，重试换不来不同结果，直抛。
     for (let attempt = 0; ; attempt++) {
       const timeout = AbortSignal.timeout(this.uploadTimeoutMs);
       const combined = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
@@ -365,11 +365,11 @@ export class WechatClient {
         });
         if (!res.ok) {
           const msg = res.headers.get('x-error-message') || `HTTP ${res.status}`;
-          // 5xx（服务端拒收/内部错误）与超时断连都发生在收货前：消息必然
-          // 未上传成功，重发同一文件才有意义，不是"结果未知"。
-          if (res.status >= 500 && attempt === 0 && !combined.aborted) {
+          // 5xx（服务端拒收/内部错误）发生在收货前：消息必然未上传成功，
+          // 重发同一文件才有意义，不是"结果未知"。
+          if (res.status >= 500 && attempt === 0 && !params.signal?.aborted) {
             await res.body?.cancel();
-            await delay(this.uploadRetryMs);
+            await delay(this.uploadRetryMs, params.signal);
             continue;
           }
           throw new WechatError(`CDN 上传失败：${msg}`, false);
@@ -380,6 +380,12 @@ export class WechatClient {
       } catch (error) {
         if (error instanceof WechatError) throw error;
         if (params.signal?.aborted) throw params.signal.reason;
+        // 单次超时/断连同属瞬时故障：同样只重试一次（新请求拿新超时窗口）。
+        if (attempt === 0) {
+          await delay(this.uploadRetryMs, params.signal).catch(() => undefined);
+          if (params.signal?.aborted) throw params.signal.reason;
+          continue;
+        }
         throw new WechatError(
           timeout.aborted ? 'CDN 上传超时' : `CDN 上传连接失败${causeCode(error)}`,
           false,
