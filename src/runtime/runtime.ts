@@ -280,7 +280,11 @@ export class Runtime {
       try {
         const part = JSON.parse(event.content) as Bubble;
         content =
-          part.type === 'text' ? (part.text ?? '') : `[${part.type}:${part.slug ?? part.path}]`;
+          part.type === 'text'
+            ? (part.text ?? '')
+            : part.type === 'sticker' && !part.slug
+              ? '[表情：一张表情]'
+              : `[${part.type}:${part.slug ?? part.path}]`;
       } catch {
         /* 原样 */
       }
@@ -469,7 +473,10 @@ export class Runtime {
       // 平台的额度是硬墙：她说得比剩余额度多，多出去的入队也只会被拒
       // （还会把墙撞死）——截在这里。
       const parts = thought.parts
-        .filter((part) => part.type !== 'sticker' || slugs.has(part.slug ?? ''))
+        .filter(
+          (part) =>
+            part.type !== 'sticker' || (part.slug ? slugs.has(part.slug) : Boolean(part.path)),
+        )
         .slice(0, room);
       if (thought.action === 'speak' && parts.length !== thought.parts.length && !parts.length) {
         this.journal.fail(turn, '表情不在目录中，气泡全部失效');

@@ -77,6 +77,15 @@ test('思考输出解析：情绪/在做/在追/心事与了结的处置，坏�
   assert.equal(thought.dueAt, '2026-12-05T21:00:00+08:00');
   assert.equal(thought.recurring, 'week');
   assert.equal(thought.thought, '周五提醒他交作业');
+  // 沙箱图片当表情：sticker 带合法相对 path 走同一通道；越界路径照拒。
+  assert.deepEqual(
+    parseThought('{"action":"speak","parts":[{"type":"sticker","path":"pictures/meme.png"}]}')
+      .parts,
+    [{ type: 'sticker', path: 'pictures/meme.png' }],
+  );
+  assert.throws(() =>
+    parseThought('{"action":"speak","parts":[{"type":"sticker","path":"../secret.png"}]}'),
+  );
   // 周期只跟日子走：没有日子的周期、认不出的周期都不是周期。
   assert.equal(
     parseThought('{"action":"muse","parts":[],"thought":"x","recurring":"day"}').recurring,
@@ -246,6 +255,50 @@ test('目录外的表情整条丢弃，只剩无效表情的 speak 判失败不�
       journal.events('peer').some((e) => e.kind === 'failure' && e.content.includes('表情')),
     );
     assert.equal(sent.length, 1);
+  } finally {
+    await runtime.stop();
+    journal.close();
+  }
+});
+
+test('沙箱图片当表情：带 path 的 sticker 不受目录过滤，照常投递', async () => {
+  const journal = new Journal(':memory:');
+  const model: Model = {
+    async complete() {
+      return {
+        message: {
+          role: 'assistant',
+          content: '{"action":"speak","parts":[{"type":"sticker","path":"pictures/meme.png"}]}',
+        },
+        usage: { input: 1, output: 1, cached: 0 },
+      };
+    },
+  };
+  const sent: string[] = [];
+  const runtime = new Runtime(journal, new Mind(model, journal), {
+    persona: () => 'p',
+    material: () => ({}),
+    send: (_p, part) => {
+      sent.push(part.path ?? '');
+      return Promise.resolve('sent');
+    },
+    nextBeat: () => undefined,
+    onError: () => {},
+    timeoutMs: 1000,
+    debounceMs: 0,
+    concurrency: 1,
+    pacing: false,
+    stickerSlugs: () => new Set(),
+    vision: () => false,
+    readFile: () => Promise.resolve(undefined),
+  });
+  try {
+    runtime.start();
+    runtime.receive('peer', 'one', 'a');
+    const deadline = Date.now() + 6000;
+    while (Date.now() < deadline && !sent.length) await delay(5);
+    assert.deepEqual(sent, ['pictures/meme.png']);
+    assert.ok(!journal.events('peer').some((e) => e.kind === 'failure'));
   } finally {
     await runtime.stop();
     journal.close();

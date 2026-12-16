@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Journal } from '../src/storage/journal.js';
 import type { Runtime } from '../src/runtime/runtime.js';
 import { WechatBridge } from '../src/wechat/bridge.js';
 import { WechatClient, type WechatSession } from '../src/wechat/client.js';
+import { Sandbox } from '../src/sandbox.js';
 import type { Stickers } from '../src/stickers.js';
 
 const session: WechatSession = {
@@ -158,5 +162,72 @@ test('CDN 上传 5xx 重试一次能吃掉瞬时抖动；4xx 是确定性失败�
     assert.equal(cdnCalls, 1, '4xx 不重试');
   } finally {
     journal.close();
+  }
+});
+
+test('沙箱图片当表情发：sticker 带 path 读沙箱字节，坏图与未开沙箱确定性失败', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'atri-bridge-'));
+  const journal = new Journal(':memory:');
+  journal.setSetting('wechat:session', session);
+  journal.setSetting('wechat:contacts:acc', [{ address: 'him', context: 'ctx', approved: true }]);
+  const PNG = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c626001000000ffff03000006000557bfabd40000000049454e44ae426082',
+    'hex',
+  );
+  let enabled = true;
+  const sandbox = new Sandbox(join(root, 'sandbox'), {
+    enabled: () => enabled,
+    network: () => false,
+    sizeLimitBytes: () => 32 * 1024 * 1024,
+  });
+  let uploads = 0;
+  let sentImages = 0;
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes('getuploadurl'))
+      return Response.json({
+        ret: 0,
+        upload_full_url: 'https://novac2c.cdn.weixin.qq.com/c2c/upload?x=1',
+      });
+    if (url.includes('/upload')) {
+      uploads++;
+      return new Response(null, { status: 200, headers: { 'x-encrypted-param': 'dl' } });
+    }
+    if (
+      url.endsWith('/sendmessage') &&
+      typeof init?.body === 'string' &&
+      init.body.includes('image_item')
+    )
+      sentImages++;
+    return Response.json({ ret: 0 });
+  };
+  const bridge = new WechatBridge(journal, () => {}, {
+    stickers: {} as Stickers,
+    sandbox,
+    dataDir: root,
+    newClient: (s: WechatSession) => new WechatClient(s, fetcher),
+  });
+  const peer = bridge.peer('him');
+  try {
+    await sandbox.writeBytes('pictures/meme.png', PNG);
+    await sandbox.write('pictures/note.txt', 'not an image');
+    assert.equal(await bridge.send(peer, { type: 'sticker', path: 'pictures/meme.png' }), 'sent');
+    assert.equal(uploads, 1);
+    assert.equal(sentImages, 1);
+    // 非图片：确定性失败，不重试。
+    const notImage = await bridge.send(peer, { type: 'sticker', path: 'pictures/note.txt' });
+    assert.ok(Array.isArray(notImage));
+    assert.equal(notImage[0], 'failed');
+    assert.match(notImage[1], /不是图片文件/);
+    // 沙箱关着：发不出去。
+    enabled = false;
+    const disabled = await bridge.send(peer, { type: 'sticker', path: 'pictures/meme.png' });
+    assert.ok(Array.isArray(disabled));
+    assert.equal(disabled[0], 'failed');
+    assert.match(disabled[1], /沙箱未启用/);
+  } finally {
+    await bridge.stop();
+    journal.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

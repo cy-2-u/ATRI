@@ -57,6 +57,19 @@ test('入站幂等，草稿不冒充说过，确认送达才落账', () => {
   }
 });
 
+test('草稿：sticker 带沙箱 path 可入队，空 sticker 仍拒', () => {
+  const env = fixture();
+  try {
+    const turn = env.journal.begin('peer', 'chat');
+    assert.equal(env.journal.draft(turn, [{ type: 'sticker', path: 'pictures/meme.png' }]), true);
+    assert.equal(env.journal.pending('peer').length, 1);
+    const bad = env.journal.begin('peer', 'chat');
+    assert.throws(() => env.journal.draft(bad, [{ type: 'sticker' }]), /气泡内容不完整/);
+  } finally {
+    env.close();
+  }
+});
+
 test('新消息作废旧思考和未发草稿，旧版本不能回写', () => {
   const env = fixture();
   try {

@@ -341,20 +341,23 @@ export class WechatBridge {
     try {
       if (part.type === 'text')
         await client.sendText(contact.address, contact.context, part.text ?? '');
-      else if (part.type === 'sticker')
-        await client.sendImage(
-          contact.address,
-          contact.context,
-          this.deps.stickers.bytes(part.slug ?? ''),
-        );
       else {
-        // 她沙箱里的真实文件：确定性失败（没开沙箱/没有这个文件/不是图片）
-        // 重试无意义，判死；只有 sendmessage 一环的错误保持不确定语义。
-        if (!this.deps.sandbox?.enabled) throw new WechatError('沙箱未启用，图片发不出去', false);
-        const file = await this.deps.sandbox.readFile(part.path ?? '', 5 * 1024 * 1024);
-        const mime = sniffMediaMime(file.bytes);
-        if (!mime?.startsWith('image/')) throw new WechatError(`不是图片文件：${part.path}`, false);
-        await client.sendImage(contact.address, contact.context, file.bytes);
+        let bytes: Buffer;
+        if (part.type === 'sticker' && part.slug) {
+          bytes = this.deps.stickers.bytes(part.slug);
+        } else {
+          // 她沙箱里的真实文件（图片气泡或沙箱图片当表情）：确定性失败
+          // （没开沙箱/没有这个文件/不是图片）重试无意义，判死；只有
+          // sendmessage 一环的错误保持不确定语义。
+          if (!part.path) throw new WechatError('气泡内容无效', false);
+          if (!this.deps.sandbox?.enabled) throw new WechatError('沙箱未启用，图片发不出去', false);
+          const file = await this.deps.sandbox.readFile(part.path, 5 * 1024 * 1024);
+          const mime = sniffMediaMime(file.bytes);
+          if (!mime?.startsWith('image/'))
+            throw new WechatError(`不是图片文件：${part.path}`, false);
+          bytes = file.bytes;
+        }
+        await client.sendImage(contact.address, contact.context, bytes);
       }
       return 'sent';
     } catch (error) {

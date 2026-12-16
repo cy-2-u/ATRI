@@ -89,7 +89,7 @@ const protocol = `需要工具时调用工具；工具与资料只是材料，�
 
 输出是一个 JSON 对象：
 - action：speak（parts 至少一条气泡）/ muse（这拍有心事但不说话，thought 必填）/ nothing（parts 为空）。
-- parts 最多六条：文字 {"type":"text","text":"…"}；表情 {"type":"sticker","slug":"目录里的 slug"}；图片 {"type":"image","path":"沙箱里的真实路径"}（先用 list_files 确认）。文字里不写 [表情：…] 这类标注。
+- parts 最多六条：文字 {"type":"text","text":"…"}；表情 {"type":"sticker","slug":"目录里的 slug"}（沙箱里自己画好或存下的图想当表情发用 {"type":"sticker","path":"沙箱里的真实图片路径"}）；图片 {"type":"image","path":"沙箱里的真实路径"}（先用 list_files 确认）。文字里不写 [表情：…] 这类标注。
 - thought 是没说出口的话或惦记的事；dueAt 是它到点的时刻（带时区的 ISO 时间，可省略），每天/每周/每月/每年都要惦记一回的再带 recurring（day/week/month/year）。
 - activity / pursuit：此刻在做什么、在追的事，有变化才写（pursuit 放下写空字符串）。
 - feel：心里真实冒出来的情绪，kind 取 pout（赌气）/angry/hurt/jealous/shy/happy/excited/down，because 一句话写给系统（不进 parts），intensity 0 到 1；没有波动就省略。情绪会留到该散的时候——还在气头上就别主动找他、别秒回；他把你哄好了写 calm:true。
@@ -161,6 +161,12 @@ const idList = (value: unknown): string[] | undefined => {
   return list.length ? list : undefined;
 };
 
+/** 气泡里的沙箱路径：必须是相对路径且不含 ..（图片/沙箱表情共用）。 */
+const bubblePath = (value: unknown): string | undefined =>
+  typeof value === 'string' && value && !/^(?:[a-z]:|[\\/])|(?:^|[\\/])\.\.(?:[\\/]|$)/i.test(value)
+    ? value
+    : undefined;
+
 /** 文字里混进的内联表情标记捞回成真表情气泡：模型偶尔把历史展示格式
  *  （[表情：举牌子打气]、[sticker:cat009]、{"type":"sticker",…}）抄进
  *  text 字符串——按 slug/描述/标签匹配回目录，匹配不上的剥壳留文字，
@@ -218,10 +224,14 @@ export function parseThought(
         // 整段就是一条 sticker JSON：直接解析回表情，别当文字发出去。
         if (/^\{[\s\S]*\}$/.test(raw)) {
           try {
-            const inner = JSON.parse(raw) as { type?: string; slug?: string };
-            if (inner?.type === 'sticker' && typeof inner.slug === 'string') {
-              const slug = stickerQuery?.(inner.slug) ?? inner.slug;
-              if (/^[\w-]+$/.test(slug)) return [{ type: 'sticker', slug }];
+            const inner = JSON.parse(raw) as { type?: string; slug?: string; path?: string };
+            if (inner?.type === 'sticker') {
+              if (typeof inner.slug === 'string') {
+                const slug = stickerQuery?.(inner.slug) ?? inner.slug;
+                if (/^[\w-]+$/.test(slug)) return [{ type: 'sticker', slug }];
+              }
+              const path = bubblePath(inner.path);
+              if (path) return [{ type: 'sticker', path }];
             }
           } catch {
             /* 普通带花括号的文字 */
@@ -232,15 +242,18 @@ export function parseThought(
           ? splitInlineStickers(raw, stickerQuery)
           : [{ type: 'text', text: raw }];
       }
-      if (part.type === 'sticker' && typeof part.slug === 'string' && /^[\w-]+$/.test(part.slug))
-        return [{ type: 'sticker', slug: part.slug }];
-      if (
-        part.type === 'image' &&
-        typeof part.path === 'string' &&
-        part.path &&
-        !/^(?:[a-z]:|[\\/])|(?:^|[\\/])\.\.(?:[\\/]|$)/i.test(part.path)
-      )
-        return [{ type: 'image', path: part.path }];
+      if (part.type === 'sticker') {
+        if (typeof part.slug === 'string' && /^[\w-]+$/.test(part.slug))
+          return [{ type: 'sticker', slug: part.slug }];
+        const path = bubblePath(part.path);
+        if (path) return [{ type: 'sticker', path }];
+        throw new Error('气泡类型或内容无效');
+      }
+      if (part.type === 'image') {
+        const path = bubblePath(part.path);
+        if (path) return [{ type: 'image', path }];
+        throw new Error('气泡类型或内容无效');
+      }
       throw new Error('气泡类型或内容无效');
     });
   if (data.action === 'speak' ? !parts.length : parts.length > 0)

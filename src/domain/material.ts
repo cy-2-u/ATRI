@@ -1130,7 +1130,7 @@ export class LifeMaterial {
         part.type === 'text'
           ? `文字「${(part.text ?? '').slice(0, 40)}」`
           : part.type === 'sticker'
-            ? `表情 ${part.slug ?? ''}`
+            ? `表情 ${part.slug ?? part.path ?? ''}`
             : `图片 ${part.path ?? ''}`;
       return {
         bubble,

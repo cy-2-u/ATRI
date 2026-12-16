@@ -350,7 +350,7 @@ export class Journal {
         part.type === 'text'
           ? !part.text?.trim()
           : part.type === 'sticker'
-            ? !part.slug
+            ? !part.slug && !part.path
             : part.type === 'image'
               ? !part.path
               : true
