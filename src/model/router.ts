@@ -88,10 +88,11 @@ export class ModelRouter implements Model {
     messages: Message[],
     tools: Tool[],
     options: RequestOptions,
+    retries = endpoint.retries,
   ): Promise<Completion> {
     checkRequest(endpoint, messages, tools);
     let failure: unknown;
-    for (let index = 0; index <= endpoint.retries; index++) {
+    for (let index = 0; index <= retries; index++) {
       abortCheck(options, this.now());
       try {
         const completion = await this.transport(endpoint, messages, tools, options);
@@ -103,8 +104,7 @@ export class ModelRouter implements Model {
         options.signal?.throwIfAborted();
         if (this.now() >= options.deadlineAt) throw error;
         failure = error;
-        if (!(error instanceof RequestError) || !error.retryable || index >= endpoint.retries)
-          break;
+        if (!(error instanceof RequestError) || !error.retryable || index >= retries) break;
         const backoff =
           error.retryAfterMs ??
           Math.round(400 * 2 ** index * (0.75 + (this.options.random ?? Math.random)() * 0.5));
@@ -131,6 +131,12 @@ export class ModelRouter implements Model {
         ? Math.min(routes.fallback.timeoutMs, Math.floor(remaining / 2))
         : 0;
       const primaryOptions = { ...options, deadlineAt: options.deadlineAt - reserve };
+      // 有备用渠道时总尝试次数 = retries + 1，最后一次留给备用：例如重试 2 次
+      // 配成三次尝试，前两次打主渠道，第三次正好切备用——备用不是主渠道
+      // 重试三轮之后的第四发。主渠道不可重试的错误直接进备用，不空耗重试。
+      const primaryRetries = routes.fallback
+        ? Math.max(0, routes.primary.retries - 1)
+        : routes.primary.retries;
       try {
         const result = await this.attempt(
           'primary',
@@ -138,6 +144,7 @@ export class ModelRouter implements Model {
           messages,
           tools,
           primaryOptions,
+          primaryRetries,
         );
         if (generation === state.generation) {
           state.failures = 0;
@@ -169,10 +176,25 @@ export class ModelRouter implements Model {
       throw new RequestError('主渠道冷却中，尚未配置备用渠道', 'capability');
     }
     try {
-      return await this.attempt('fallback', routes.fallback, messages, tools, options);
+      // 主渠道已经试过：备用只打一发（第三次）；主渠道冷却/跳过时它才是主渠道，
+      // 按自己的重试次数来。
+      return await this.attempt(
+        'fallback',
+        routes.fallback,
+        messages,
+        tools,
+        options,
+        primaryError ? 0 : routes.fallback.retries,
+      );
     } catch (error) {
-      if (primaryError)
-        throw new AggregateError([primaryError, error], '主渠道与备用渠道均未完成请求');
+      if (primaryError) {
+        const detail = (cause: unknown): string =>
+          cause instanceof Error ? cause.message : String(cause);
+        throw new AggregateError(
+          [primaryError, error],
+          `主渠道与备用渠道均未完成请求（主渠道：${detail(primaryError)}；备用渠道：${detail(error)}）`,
+        );
+      }
       throw error;
     }
   }

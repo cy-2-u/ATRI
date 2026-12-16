@@ -44,7 +44,7 @@ function setup(transport: Transport) {
   };
 }
 
-test('主渠道重试耗尽后使用备用，连续三轮失败冷却一小时，恢复成功清零', async () => {
+test('三次尝试：主渠道两次失败后第三次正好走备用，连续三轮失败冷却一小时，恢复成功清零', async () => {
   const calls: string[] = [];
   let healthy = false;
   const env = setup(async (config) => {
@@ -52,18 +52,63 @@ test('主渠道重试耗尽后使用备用，连续三轮失败冷却一小时�
     if (config.model === 'primary' && !healthy) throw new RequestError('offline', 'transport');
     return completion();
   });
-  for (let i = 0; i < 3; i++)
+  assert.equal((await env.router.complete(messages, [], env.options())).channel, 'fallback');
+  assert.deepEqual(calls, ['primary', 'primary', 'fallback'], '总三次尝试：主、主、备');
+  for (let i = 0; i < 2; i++)
     assert.equal((await env.router.complete(messages, [], env.options())).channel, 'fallback');
-  assert.equal(calls.filter((value) => value === 'primary').length, 9);
+  assert.equal(calls.filter((value) => value === 'primary').length, 6);
+  assert.equal(calls.filter((value) => value === 'fallback').length, 3);
   assert.equal(env.router.status().failures, 3);
   const cooldown = env.router.status().cooldownUntil;
   await env.router.complete(messages, [], env.options());
-  assert.equal(calls.filter((value) => value === 'primary').length, 9);
+  assert.equal(calls.filter((value) => value === 'primary').length, 6);
   env.advance(3_600_001);
   healthy = true;
   assert.equal((await env.router.complete(messages, [], env.options())).channel, 'primary');
   assert.ok(cooldown > 0);
   assert.deepEqual(env.router.status(), { failures: 0, cooldownUntil: 0, probing: false });
+});
+
+test('备用只打一发：双渠道都失败时总尝试仍是三次，且报错带两边原因', async () => {
+  const calls: string[] = [];
+  const env = setup(async (config) => {
+    calls.push(config.model);
+    throw new RequestError(
+      config.model === 'primary' ? '主渠道连接失败（ECONNRESET）' : '备用渠道请求超时',
+      'transport',
+    );
+  });
+  await assert.rejects(
+    () => env.router.complete(messages, [], env.options()),
+    (error: unknown) =>
+      error instanceof AggregateError &&
+      /主渠道连接失败/.test(error.message) &&
+      /备用渠道请求超时/.test(error.message),
+  );
+  assert.deepEqual(calls, ['primary', 'primary', 'fallback']);
+});
+
+test('主渠道冷却时备用作为唯一渠道按自己的重试次数尝试', async () => {
+  const calls: string[] = [];
+  let primaryUp = false;
+  const env = setup(async (config) => {
+    calls.push(config.model);
+    if (config.model === 'primary' && !primaryUp) throw new RequestError('offline', 'transport');
+    if (config.model === 'fallback') throw new RequestError('fallback down', 'transport');
+    return completion();
+  });
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(() => env.router.complete(messages, [], env.options()));
+  }
+  // 三轮主渠道各两次 + 备用各一次。
+  assert.equal(calls.length, 9);
+  calls.length = 0;
+  await assert.rejects(() => env.router.complete(messages, [], env.options()));
+  assert.deepEqual(
+    calls,
+    ['fallback', 'fallback', 'fallback'],
+    '冷却期间备用按自己的 retries=2 打三发',
+  );
 });
 
 test('成功切断连续失败，配置更改重置渠道状态', async () => {
@@ -171,6 +216,21 @@ test('主渠道接近截止仍给备用保留一次请求时间', async () => {
   const result = await router.complete(messages, [], { deadlineAt: 6000 });
   assert.equal(result.channel, 'fallback');
   assert.deepEqual(deadlines, [5000, 6000]);
+});
+
+test('OpenAI 侧缺 message/空正文等协议脏响应可重试：与 Responses 缺 output 同类', () => {
+  const config = endpoint('test');
+  const retryable = (error: unknown) =>
+    error instanceof RequestError && error.retryable && error.kind === 'protocol';
+  assert.throws(() => decode(config, {}), retryable);
+  assert.throws(() => decode(config, { choices: [{ message: { content: '' } }] }), retryable);
+  assert.throws(
+    () =>
+      decode(config, {
+        choices: [{ message: { tool_calls: [{ id: 'c', function: { name: '' } }] } }],
+      }),
+    retryable,
+  );
 });
 
 test('两种协议统一用量和工具结构，拒绝空内容', () => {

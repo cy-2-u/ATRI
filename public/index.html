@@ -350,7 +350,8 @@
                     ><input id="primary-max-tokens" type="number" min="128" max="32768" step="128"
                   /></label>
                   <label class="field"
-                    ><span>重试</span><input id="primary-retries" type="number" min="0" max="4"
+                    ><span>尝试次数<span class="hint">（含备用）</span></span
+                    ><input id="primary-retries" type="number" min="1" max="5" step="1"
                   /></label>
                 </div>
                 <div class="actions between">
@@ -415,7 +416,8 @@
                         step="128"
                     /></label>
                     <label class="field"
-                      ><span>重试</span><input id="fallback-retries" type="number" min="0" max="4"
+                      ><span>尝试次数</span
+                      ><input id="fallback-retries" type="number" min="1" max="5" step="1"
                     /></label>
                   </div>
                   <div class="actions between">

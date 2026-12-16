@@ -68,6 +68,10 @@ export class RequestError extends Error {
   get retryable(): boolean {
     return (
       this.kind === 'transport' ||
+      // 响应缺字段/空正文/坏 JSON 是上游瞬时抽风（与 Responses 缺 output
+      // 同属一类），换一发就有；此前 OpenAI 侧按 protocol 判成不可重试，
+      // 于是一次脏响应直接跳过主渠道剩余重试。
+      this.kind === 'protocol' ||
       this.status === 408 ||
       this.status === 429 ||
       (this.status !== undefined && this.status >= 500)

@@ -1209,6 +1209,21 @@ export class Journal {
     );
   }
 
+  /** 最近连续失败了几轮 chat（从最新往前数，遇到非 failed 即停）。
+   *  chat 失败重试的闸门按连续失败链算：上一轮失败恢复成功后再失败，
+   *  不该被十几分钟前早已翻篇的旧 failure 挡掉重试。 */
+  failedChatStreak(peer: string): number {
+    const rows = this.statement(
+      "SELECT state FROM kernel_turns WHERE peer=? AND kind='chat' ORDER BY created_at DESC, rowid DESC LIMIT 20",
+    ).all(peer) as unknown as { state: string }[];
+    let streak = 0;
+    for (const row of rows) {
+      if (row.state !== 'failed') break;
+      streak++;
+    }
+    return streak;
+  }
+
   blocked(peer: string): boolean {
     return Boolean(
       this.statement(

@@ -331,6 +331,34 @@ test('聊天不提前心跳，运维没排心跳也不偷偷造一个', async ()
   }
 });
 
+test('上一轮失败早已恢复成功后，新的 chat 失败仍可重试一次', async () => {
+  let calls = 0;
+  const flaky: Model = {
+    async complete(messages, tools, options) {
+      calls++;
+      if (calls === 1 || calls === 3) throw new Error('渠道抖动');
+      return reply.complete(messages, tools, options);
+    },
+  };
+  const env = setup(flaky, async () => 'sent');
+  try {
+    env.runtime.start();
+    env.runtime.receive('peer', 'k1', '在吗');
+    await until(() => env.journal.events('peer').some((event) => event.kind === 'failure'));
+    // 第一次失败已排重试；他补一句进来，这一轮成功回复。
+    env.runtime.receive('peer', 'k2', '还在吗');
+    await until(() => env.journal.events('peer').some((event) => event.kind === 'said'));
+    // 随后独立的新消息失败：这是新失败链的第一轮，不该被旧 failure 挡住重试。
+    env.runtime.receive('peer', 'k3', '成功了吗');
+    await until(
+      () => env.journal.events('peer').filter((event) => event.kind === 'failure').length >= 2,
+    );
+    await until(() => env.journal.jobs().some((job) => job.peer === 'peer' && job.kind === 'chat'));
+  } finally {
+    await env.close();
+  }
+});
+
 test('聊完有安静期：落在 quietMs 里的心跳托到下限，更晚的保持不动', async () => {
   // 实录：15 次聊完 2~20 分钟她又主动开口。话音刚落至少静一会儿。
   const quietMs = 25 * 60_000;

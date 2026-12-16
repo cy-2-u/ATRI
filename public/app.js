@@ -783,7 +783,8 @@ function fillSystemForm(config) {
   $('primary-temp').value = primary.temperature ?? '';
   $('primary-timeout').value = primary.timeoutMs ?? 45000;
   $('primary-max-tokens').value = primary.maxTokens ?? 3000;
-  $('primary-retries').value = primary.retries ?? 2;
+  // 界面按「尝试次数」展示（含最后一次备用）：存储里的 retries 是额外重试数。
+  $('primary-retries').value = (primary.retries ?? 2) + 1;
   const fallback = config.fallback;
   $('fallback-on').checked = Boolean(fallback);
   $('fallback-fields').hidden = !fallback;
@@ -798,7 +799,7 @@ function fillSystemForm(config) {
     $('fallback-temp').value = fallback.temperature ?? '';
     $('fallback-timeout').value = fallback.timeoutMs ?? 45000;
     $('fallback-max-tokens').value = fallback.maxTokens ?? 3000;
-    $('fallback-retries').value = fallback.retries ?? 2;
+    $('fallback-retries').value = (fallback.retries ?? 2) + 1;
   } else {
     // 备用渠道已关闭时别留上一套值，切回启用不该继承别人的配置。
     fallbackFormat.value = 'openai';
@@ -811,7 +812,7 @@ function fillSystemForm(config) {
     $('fallback-temp').value = '';
     $('fallback-timeout').value = 45000;
     $('fallback-max-tokens').value = 3000;
-    $('fallback-retries').value = 2;
+    $('fallback-retries').value = 3;
   }
   $('web-key').value = '';
   $('web-key-state').textContent = config.hasWebSearchKey ? '（已保存）' : '（未设置）';
@@ -902,7 +903,7 @@ $('save-system').onclick = () =>
       timeoutMs: Number($('primary-timeout').value),
       maxTokens: Number($('primary-max-tokens').value),
       inputTokens: configCache?.primary?.inputTokens ?? 256000,
-      retries: Number($('primary-retries').value),
+      retries: Math.max(0, Math.round(Number($('primary-retries').value)) - 1),
     };
     if ($('primary-temp').value !== '') primary.temperature = Number($('primary-temp').value);
     if ($('primary-key').value.trim()) primary.apiKey = $('primary-key').value.trim();
@@ -925,7 +926,7 @@ $('save-system').onclick = () =>
         timeoutMs: Number($('fallback-timeout').value),
         maxTokens: Number($('fallback-max-tokens').value),
         inputTokens: primary.inputTokens,
-        retries: Number($('fallback-retries').value),
+        retries: Math.max(0, Math.round(Number($('fallback-retries').value)) - 1),
       };
       if ($('fallback-temp').value !== '') fallback.temperature = Number($('fallback-temp').value);
       if ($('fallback-key').value.trim()) fallback.apiKey = $('fallback-key').value.trim();
