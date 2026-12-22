@@ -90,7 +90,7 @@ const protocol = `需要工具时调用工具；工具与资料只是材料，�
 输出是一个 JSON 对象：
 - action：speak（parts 至少一条气泡）/ muse（这拍有心事但不说话，thought 必填）/ nothing（parts 为空）。
 - parts 最多六条：文字 {"type":"text","text":"…"}；表情 {"type":"sticker","slug":"目录里的 slug"}（沙箱里自己画好或存下的图想当表情发用 {"type":"sticker","path":"沙箱里的真实图片路径"}）；图片 {"type":"image","path":"沙箱里的真实路径"}（先用 list_files 确认）。每条都要有对应内容：文字给非空 text，图片给 path，表情给 slug 或 path。文字里不写 [表情：…] 这类标注。
-- thought 是没说出口的话或惦记的事；dueAt 是它到点的时刻（带时区的 ISO 时间，可省略），每天/每周/每月/每年都要惦记一回的再带 recurring（day/week/month/year）。
+- thought 是没说出口的话或惦记的事；答应他的事、你们约好的时间也写在这里，并填 dueAt（带时区的 ISO 时间，如 2026-12-21T23:00:00+08:00）——即使 action 是 speak 也要写 thought + dueAt，到点系统会叫醒你；每天/每周/每月/每年都要惦记一回的再带 recurring（day/week/month/year）。
 - activity / pursuit：此刻在做什么、在追的事，有变化才写（pursuit 放下写空字符串）。
 - feel：心里真实冒出来的情绪，kind 取 pout（赌气）/angry/hurt/jealous/shy/happy/excited/down，because 一句话写给系统（不进 parts），intensity 0 到 1；没有波动就省略。情绪会留到该散的时候——还在气头上就别主动找他、别秒回；他把你哄好了写 calm:true。
 - settled：这一轮说出来或放下的心事 id（从资料里照抄，没有就省略）。
@@ -123,8 +123,15 @@ const THOUGHT_SCHEMA: NonNullable<RequestOptions['schema']> = {
           additionalProperties: false,
         },
       },
-      thought: { type: 'string' },
-      dueAt: { type: 'string' },
+      thought: {
+        type: 'string',
+        description: '没说出口的话或惦记的事；答应他的事、约定也写在这里，并填 dueAt',
+      },
+      dueAt: {
+        type: 'string',
+        description:
+          '约定/惦记到点的时刻，带时区的 ISO 时间（如 2026-12-21T23:00:00+08:00）；即使 action=speak，答应他的事也必须同时写 thought 和 dueAt，到点系统会叫醒你',
+      },
       recurring: { type: 'string', enum: ['day', 'week', 'month', 'year'] },
       activity: { type: 'string' },
       pursuit: { type: 'string' },
