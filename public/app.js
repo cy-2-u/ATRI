@@ -1071,6 +1071,117 @@ notifyChannel.onchange = () => {
   $('notify-fields').hidden = notifyChannel.value === 'none';
 };
 
+// ---------- 系统页卡片：每张可「收」、整页可切 1/2/3 列 ----------
+
+const loadSystemCollapsed = () => {
+  try {
+    const raw = JSON.parse(localStorage.getItem('systemCollapsed') ?? 'null');
+    return Array.isArray(raw) ? new Set(raw.filter((t) => typeof t === 'string')) : null;
+  } catch {
+    return null;
+  }
+};
+let systemCollapsed = loadSystemCollapsed();
+let systemCols = (() => {
+  const n = Number(localStorage.getItem('systemCols') || 2);
+  return n === 1 || n === 3 ? n : 2;
+})();
+
+function applySystemCols() {
+  const grid = $('system-grid');
+  if (!grid) return;
+  grid.dataset.cols = String(systemCols);
+  for (const btn of document.querySelectorAll('.system-toolbar .seg-btn')) {
+    const active = Number(btn.dataset.cols) === systemCols;
+    btn.classList.toggle('selected', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+}
+for (const btn of document.querySelectorAll('.system-toolbar .seg-btn')) {
+  btn.onclick = () => {
+    systemCols = Number(btn.dataset.cols) || 2;
+    try {
+      localStorage.setItem('systemCols', String(systemCols));
+    } catch {}
+    applySystemCols();
+  };
+}
+function setSystemCardCollapsed(card, title, collapse) {
+  const body = card.querySelector('.card-collapsible-body');
+  const btn = card.querySelector('.card-collapse-btn');
+  if (!body || !btn) return;
+  body.hidden = collapse;
+  card.classList.toggle('is-collapsed', collapse);
+  btn.textContent = collapse ? '展开' : '收起';
+  btn.setAttribute('aria-expanded', String(!collapse));
+  if (collapse) systemCollapsed.add(title);
+  else systemCollapsed.delete(title);
+}
+function initSystemCards() {
+  const grid = $('system-grid');
+  if (!grid) return;
+  const cards = [...grid.querySelectorAll(':scope > .card')];
+  // 首次进入：低频的声音/备份默认收起，其余展开，首屏清爽。
+  const defaults = new Set(['她的声音：通知', '每日备份']);
+  if (!systemCollapsed) systemCollapsed = defaults;
+  for (const card of cards) {
+    if (card.dataset.foldReady === '1') continue;
+    card.dataset.foldReady = '1';
+    const h2 = card.querySelector(':scope > h2, .card-head-row > h2');
+    if (!h2) continue;
+    const title = h2.textContent.trim();
+    card.dataset.cardTitle = title;
+    // 把所有直接子元素（除标题行 / h2 外）包进折叠容器，卡片逻辑与 id 完全不变。
+    const body = el('div', undefined, 'card-collapsible-body');
+    for (const child of [...card.children]) {
+      if (child === h2 || child.classList.contains('card-head-row')) continue;
+      body.append(child);
+    }
+    card.append(body);
+
+    let headRow = card.querySelector(':scope > .card-head-row');
+    if (!headRow) {
+      headRow = el('div', undefined, 'card-head-row');
+      card.insertBefore(headRow, body);
+      headRow.append(h2);
+    }
+    let actions = headRow.querySelector('.card-head-actions');
+    if (!actions) {
+      actions = el('div', undefined, 'card-head-actions');
+      headRow.append(actions);
+    }
+    const btn = el('button', '收起', 'btn ghost small card-collapse-btn');
+    btn.type = 'button';
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const willCollapse = !card.classList.contains('is-collapsed');
+      setSystemCardCollapsed(card, title, willCollapse);
+      try {
+        localStorage.setItem('systemCollapsed', JSON.stringify([...systemCollapsed]));
+      } catch {}
+    };
+    actions.append(btn);
+    setSystemCardCollapsed(card, title, systemCollapsed.has(title));
+  }
+  applySystemCols();
+}
+$('system-collapse-all').onclick = () => {
+  initSystemCards();
+  for (const card of document.querySelectorAll('#system-grid > .card'))
+    setSystemCardCollapsed(card, card.dataset.cardTitle, true);
+  try {
+    localStorage.setItem('systemCollapsed', JSON.stringify([...systemCollapsed]));
+  } catch {}
+};
+$('system-expand-all').onclick = () => {
+  initSystemCards();
+  for (const card of document.querySelectorAll('#system-grid > .card'))
+    setSystemCardCollapsed(card, card.dataset.cardTitle, false);
+  try {
+    localStorage.setItem('systemCollapsed', JSON.stringify([...systemCollapsed]));
+  } catch {}
+};
+
 $('save-system').onclick = () =>
   perform(async () => {
     const primary = {
@@ -1779,6 +1890,7 @@ async function refreshSandboxExplorer(sandbox) {
 }
 
 async function refreshSystem() {
+  initSystemCards();
   const config = configCache ?? (await api('/api/config'));
   configCache = config;
   fillSystemForm(config);
