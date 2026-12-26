@@ -395,12 +395,21 @@ async function refreshStatus() {
   const count = $('issues-count');
   count.hidden = !unseen.length;
   count.textContent = String(unseen.length);
-  // 她此刻（对话页侧栏）
-  if (currentTab === 'chat') renderSelfChips(status, config);
-  // 运维面板：渠道健康、运行足迹只出现在系统页，不碰她的界面。
+  // 渲染层异常只记控制台：DOM 出错不是断网，绝不能连累「连接中断」横幅或侧栏其余卡片。
+  if (currentTab === 'chat') {
+    try {
+      renderSelfChips(status, config);
+    } catch (error) {
+      console.error('renderSelfChips failed', error);
+    }
+  }
   if (currentTab === 'system') {
-    renderChannelHealth(status);
-    renderFootprint(status).catch(() => {});
+    try {
+      renderChannelHealth(status);
+    } catch (error) {
+      console.error('renderChannelHealth failed', error);
+    }
+    renderFootprint(status).catch((error) => console.error('renderFootprint failed', error));
   }
 }
 
@@ -432,6 +441,17 @@ function markIssuesSeen() {
   }
 }
 
+const MOOD_LABELS = {
+  pout: '在赌气',
+  angry: '有点生气',
+  hurt: '有点委屈',
+  jealous: '有点吃醋',
+  shy: '脸有点红',
+  happy: '心情很好',
+  excited: '很兴奋',
+  down: '有点低落',
+};
+
 /** 「她此刻」只放她的生活：心绪、在做的事、在哪、最近做过什么、挂念谁。
  *  渠道成功率、Token、思考轮、工具成败这类运维指标一律不进这里。 */
 function renderSelfChips(status, config) {
@@ -454,16 +474,6 @@ function renderSelfChips(status, config) {
   }
   const stateEl = $('chat-head-state');
   if (stateEl) {
-    const MOOD_LABELS = {
-      pout: '闹点小别扭',
-      angry: '有点生气',
-      hurt: '有点委屈',
-      jealous: '有点吃醋',
-      shy: '脸有点红',
-      happy: '心情很好',
-      excited: '很兴奋',
-      down: '有点低落',
-    };
     stateEl.textContent = life.sleeping
       ? '睡着啦'
       : moods[0]
