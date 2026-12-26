@@ -2,7 +2,7 @@ import Fastify from 'fastify';
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { readFileSync, existsSync, statSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
-import { resolve, sep, extname } from 'node:path';
+import { resolve, sep, extname, join } from 'node:path';
 import QRCode from 'qrcode';
 import { Settings } from './settings.js';
 import { Journal } from './storage/journal.js';
@@ -53,6 +53,8 @@ export interface ServerOptions {
   assetsRoot: string;
   /** 自定义表情文件的根（dataDir/custom）：管理页预览用。 */
   customStickersRoot: string;
+  /** 他发来图片的落盘目录（dataDir/media）：对话页缩略图只读用。 */
+  mediaDir?: string;
   /** 朋友圈（/wall，登录才看得到——这里只有他们俩）：她 publish、他直接发，
    *  两个人都能点赞评论。 */
   wall?: Wall;
@@ -648,6 +650,29 @@ ${
   });
 
   // 表情
+  // 对话页原图：文件名严格白名单（bridge 落盘为 时间戳-随机串.位图扩展名），只读不外传路径。
+  app.get('/api/chat-media/:name', async (request, reply) => {
+    const name = String((request.params as { name: string }).name);
+    if (!options.mediaDir || !/^[\w-]{1,80}\.(png|jpe?g|gif|webp)$/i.test(name))
+      return reply.code(404).send({ error: '不存在' });
+    const base = resolve(options.mediaDir);
+    const file = join(base, name);
+    if (!existsSync(file) || !statSync(file).isFile())
+      return reply.code(404).send({ error: '不存在' });
+    const ext = extname(file).toLowerCase();
+    const mime =
+      ext === '.png'
+        ? 'image/png'
+        : ext === '.gif'
+          ? 'image/gif'
+          : ext === '.webp'
+            ? 'image/webp'
+            : 'image/jpeg';
+    return reply
+      .header('content-type', mime)
+      .header('cache-control', 'private, max-age=86400')
+      .send(readFileSync(file));
+  });
   app.get('/api/stickers', async () => options.stickers.list(true));
   // 表情上传走 base64：3MB 原图编码后约 4MB，必须单独放宽 body 上限，
   // 否则全局 256KB 门禁把合法图片直接 413 掉。

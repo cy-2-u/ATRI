@@ -217,16 +217,62 @@ const hmToMinutes = (value) => {
     throw new Error('时间无效（HH:MM 或分钟 0–1439）');
   return minutes;
 };
+let stickerCatalog = [];
+let stickerCatalogAt = 0;
+
 function bubbleText(content, isShe) {
-  // said 事件存的是 Bubble JSON；旧数据可能已是纯文本。
+  return bubbleParts(content, isShe).text;
+}
+
+/** 把一条消息解析成「文字 + 可直接渲染的图片列表」：不再把图片/表情只显示成 [image]。 */
+function bubbleParts(content, isShe) {
   try {
-    const part = JSON.parse(content);
-    if (part && typeof part === 'object' && 'type' in part)
-      return part.type === 'text' ? part.text : `[${part.type === 'sticker' ? '表情' : '图片'}]`;
+    const parsed = JSON.parse(content);
+    if (parsed && typeof parsed === 'object') {
+      // 她发出的 Bubble：{ type: 'text'|'sticker'|'image', text?, slug?, path? }
+      if ('type' in parsed) {
+        if (parsed.type === 'text') return { text: String(parsed.text ?? ''), images: [] };
+        const images = [];
+        if (typeof parsed.path === 'string' && parsed.path)
+          images.push({
+            src: `/api/sandbox/raw?path=${enc(parsed.path)}`,
+            alt: parsed.type === 'sticker' ? '表情' : '图片',
+          });
+        else if (parsed.type === 'sticker' && parsed.slug) {
+          const item = stickerCatalog.find((s) => s.slug === parsed.slug);
+          if (item)
+            images.push({
+              src: `/assets/stickers/${enc(item.file)}`,
+              alt: item.description || '表情',
+            });
+        }
+        const label = parsed.type === 'sticker' ? '表情' : '图片';
+        return {
+          text: String(
+            parsed.text ||
+              (images.length ? '' : `[${label}${parsed.slug ? '：' + parsed.slug : ''}]`),
+          ),
+          images,
+        };
+      }
+      // 他发来的图文：{ text, media: [{ path: 'media/xxx.jpg', mime }] }
+      if (Array.isArray(parsed.media)) {
+        const images = parsed.media
+          .filter((m) => m && typeof m.path === 'string' && m.path.startsWith('media/'))
+          .map((m) => ({
+            src: `/api/chat-media/${enc(m.path.slice('media/'.length))}`,
+            alt: '他发来的图片',
+          }));
+        return { text: String(parsed.text || (images.length ? '' : '[图片]')), images };
+      }
+    }
   } catch {
     /* 纯文本 */
   }
-  return isShe ? content : content.replace(/^data:[\w./+-]+;base64,[\w+/=]+$/s, '[图片数据]');
+  return {
+    text: isShe ? content : content.replace(/^data:[\w./+-]+;base64,[\w+/=]+$/s, '[图片数据]'),
+    images: [],
+  };
 }
 
 // ---------- 登录 ----------
@@ -263,7 +309,14 @@ for (const tab of document.querySelectorAll('#nav .nav-item')) {
     if (tab.dataset.tab) selectTab(tab.dataset.tab);
   };
 }
-function selectTab(name) {
+function selectTab(name, force = false) {
+  if (!force && name !== currentTab && systemDirtyIds.size > 0 && currentTab === 'system') {
+    const leave = window.confirm(
+      `系统页还有 ${systemDirtyIds.size} 处未保存的修改。\n「确定」放弃这些修改并离开，「取消」留在系统页继续改。`,
+    );
+    if (!leave) return;
+    markSystemClean();
+  }
   currentTab = name;
   for (const item of document.querySelectorAll('#nav .nav-item')) {
     const selected = item.dataset.tab === name;
@@ -577,6 +630,9 @@ function renderSelfChips(status, config) {
 }
 
 async function refreshChat() {
+  if (Date.now() - stickerCatalogAt > 60_000)
+    stickerCatalog = await api('/api/stickers').catch(() => stickerCatalog);
+  stickerCatalogAt = Date.now();
   // 只拉对话本身：全量 events 会把日记、心事、failure 的内容每 4 秒拖一遍。
   const events = await api('/api/events?kinds=received,said');
   const visible = events.filter((e) => e.kind === 'received' || e.kind === 'said');
@@ -603,9 +659,29 @@ async function refreshChat() {
     // 消息结构 = .msg（方向与宽度）> .bubble（底色圆角）+ 时间戳——
     // 此前把方向类压在 bubble 上、缺 .msg 层，气泡底色与左右对齐全丢。
     const msg = el('div', undefined, 'msg ' + (she ? 'her' : 'mine'));
-    const bubble = el('div', undefined, 'bubble');
-    bubble.append(el('div', bubbleText(event.content, she), 'bubble-text'));
-    msg.append(bubble, el('div', timeText(event.created_at), 'bubble-meta'));
+    const parts = bubbleParts(event.content, she);
+    for (const img of parts.images) {
+      const wrap = el('div', undefined, 'bubble bubble-image');
+      const image = el('img', undefined, 'bubble-img');
+      image.loading = 'lazy';
+      image.src = img.src;
+      image.alt = img.alt;
+      image.title = '点击在新标签页查看原图';
+      image.onclick = () => window.open(img.src, '_blank', 'noopener');
+      image.onerror = () => {
+        wrap.classList.remove('bubble-image');
+        wrap.classList.add('bubble');
+        wrap.textContent = `[${img.alt}（文件已清理）]`;
+      };
+      wrap.append(image);
+      msg.append(wrap);
+    }
+    if (parts.text) {
+      const bubble = el('div', undefined, 'bubble');
+      bubble.append(el('div', parts.text, 'bubble-text'));
+      msg.append(bubble);
+    }
+    msg.append(el('div', timeText(event.created_at), 'bubble-meta'));
     list.append(msg);
   }
   if (!visible.length)
@@ -917,6 +993,7 @@ function createDropdown(id, options) {
       menu.hidden = true;
       dropdown.classList.remove('open');
       if (changed && typeof api.onchange === 'function') api.onchange();
+      if (changed && host.closest('#view-system')) markSystemDirty(host.id);
     };
     menu.append(btn);
   }
@@ -1077,7 +1154,7 @@ notifyChannel.onchange = () => {
   $('notify-fields').hidden = notifyChannel.value === 'none';
 };
 
-$('save-system').onclick = () =>
+const saveSystemConfig = () =>
   perform(async () => {
     const primary = {
       format: primaryFormat.value,
@@ -1211,6 +1288,18 @@ $('save-system').onclick = () =>
     show('系统配置已保存');
   });
 
+$('save-system').onclick = saveSystemConfig;
+$('save-system-float').onclick = saveSystemConfig;
+$('discard-system').onclick = async () => {
+  await perform(async () => {
+    configCache = null;
+    fillSystemForm.done = false;
+    await refreshSystem();
+    markSystemClean();
+    show('已放弃未保存的修改');
+  });
+};
+
 // ---------- 渠道体检（v5 时代的按钮回归） ----------
 // 探针失败随 200 返回 {ok:false,error}——诊断信息就是产出，不走报错兜底。
 
@@ -1342,6 +1431,7 @@ function renderModelSuggestions() {
     item.onclick = () => {
       input.value = model;
       panel.hidden = true;
+      markSystemDirty(input.id);
     };
     list.append(item);
   }
@@ -1756,12 +1846,12 @@ function renderSandboxTree() {
         main.title = full;
         main.append(makeSandboxIcon('dir'), el('span', item.name, 'file-name'));
         main.onclick = () => {
-          if (!open) toggleSandboxDir(full, true);
-          else selectSandboxDir(full, false);
+          toggleSandboxDir(full);
           sandboxCurrentDir = full;
           renderSandboxCrumb();
-          renderSandboxTree();
-          renderSandboxPlaceholder();
+        };
+        row.onclick = (e) => {
+          if (e.target === row) main.click();
         };
         row.append(chev, main);
         frag.append(row);
@@ -2331,33 +2421,42 @@ $('system-search').addEventListener('input', (e) => {
   }
 });
 
-// 未保存追踪：用户改动设置控件时亮出吸底保存条；保存成功或重进页面后复位。
+// 未保存追踪：顶部「保存修改」常驻可见，改动后高亮并亮出吸底保存条。
+const systemDirtyIds = new Set();
+const SYSTEM_NON_CONFIG_IDS = new Set(['sandbox-search', 'sandbox-editor', 'system-search']);
+function markSystemDirty(id) {
+  if (id && !SYSTEM_NON_CONFIG_IDS.has(id)) systemDirtyIds.add(id);
+  const bar = $('system-savebar');
+  const count = systemDirtyIds.size;
+  if (bar) bar.hidden = count === 0;
+  const hint = $('save-system-hint');
+  if (hint) hint.textContent = count ? `有 ${count} 处未保存的修改` : '有未保存的修改';
+  $('save-system')?.classList.toggle('attention', count > 0);
+}
 function markSystemClean() {
+  systemDirtyIds.clear();
   const bar = $('system-savebar');
   if (bar) bar.hidden = true;
+  $('save-system')?.classList.remove('attention');
 }
 for (const panel of document.querySelectorAll('[data-sys-panel]')) {
   panel.addEventListener('input', (e) => {
-    if (e.target.id === 'sandbox-search' || e.target.id === 'sandbox-editor') return;
-    $('system-savebar').hidden = false;
+    if (e.target.type === 'checkbox' || e.target.type === 'radio') return;
+    markSystemDirty(e.target.id);
   });
-  panel.addEventListener('change', (e) => {
-    if (e.target.id !== 'sandbox-search') $('system-savebar').hidden = false;
-  });
+  panel.addEventListener('change', (e) => markSystemDirty(e.target.id));
 }
-for (const dd of [primaryFormat, fallbackFormat, imageEngine, notifyChannel]) {
-  let handler = null;
-  Object.defineProperty(dd, 'onchange', {
-    configurable: true,
-    get: () => handler,
-    set: (fn) => {
-      handler = () => {
-        if (fn) fn();
-        if ($('system-savebar')) $('system-savebar').hidden = false;
-      };
-    },
-  });
-}
+window.addEventListener('beforeunload', (event) => {
+  if (!systemDirtyIds.size) return;
+  event.preventDefault();
+  event.returnValue = '';
+});
+document.addEventListener('keydown', (event) => {
+  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
+  if (currentTab !== 'system' || !authenticated) return;
+  event.preventDefault();
+  saveSystemConfig();
+});
 
 if (!SYS_SECTION_LABELS[sysSection]) sysSection = 'models';
 

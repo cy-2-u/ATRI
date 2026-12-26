@@ -19,6 +19,7 @@ async function fixture(
   },
   modelFetch?: typeof fetch,
   sandbox?: Sandbox,
+  mediaDir?: string,
 ) {
   const journal = new Journal(':memory:');
   const wallDir = mkdtempSync(join(tmpdir(), 'atri-server-wall-'));
@@ -67,6 +68,7 @@ async function fixture(
     wall: new Wall(journal.db, wallDir),
     ...(modelFetch ? { modelFetch } : {}),
     ...(sandbox ? { sandbox } : {}),
+    ...(mediaDir ? { mediaDir } : {}),
   });
   await app.ready();
   const login = await app.inject({
@@ -536,6 +538,10 @@ test('管理页/路由配对：备用渠道按钮在 HTML 与 app.js 两端成�
   }
   assert.ok(js.includes('renderFootprint()'), '失败记录应由系统页状态区触发');
   assert.ok(js.includes('toggleSandboxDir'), '沙箱目录折叠逻辑缺失');
+  assert.ok(html.includes('id="save-system"') && !html.includes('system-topbar-save'));
+  assert.ok(js.includes('saveSystemConfig') && js.includes('discard-system'));
+  assert.ok(!js.includes('Object.defineProperty(dd'), '不应再用 defineProperty 包下拉 onchange');
+  assert.ok(js.includes('/api/chat-media/'), '对话应渲染收到的原图');
   assert.ok(
     js.includes("'/api/sandbox/delete'") && js.includes("'/api/sandbox/mkdir'"),
     '文件管理器缺少删除/新建目录接口绑定',
@@ -717,5 +723,50 @@ test('运行足迹与状态总览：/api/status 带心绪/牵挂/贴吧额度/24
   } finally {
     await env.close();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('对话原图：/api/chat-media/:name 只发白名单位图，拒绝越界与未配置目录', async () => {
+  const mediaDir = mkdtempSync(join(tmpdir(), 'atri-chat-media-'));
+  writeFileSync(join(mediaDir, '1700000000000-abcd.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  writeFileSync(join(mediaDir, 'evil.svg'), '<svg/>');
+  try {
+    const plain = await fixture();
+    try {
+      const noDir = await plain.app.inject({
+        method: 'GET',
+        url: '/api/chat-media/1700000000000-abcd.png',
+        headers: { cookie: plain.cookie },
+      });
+      assert.equal(noDir.statusCode, 404);
+    } finally {
+      await plain.close();
+    }
+
+    const env = await fixture(undefined, undefined, undefined, mediaDir);
+    try {
+      const headers = { cookie: env.cookie };
+      const ok = await env.app.inject({
+        method: 'GET',
+        url: '/api/chat-media/1700000000000-abcd.png',
+        headers,
+      });
+      assert.equal(ok.statusCode, 200);
+      assert.equal(ok.headers['content-type'], 'image/png');
+      assert.deepEqual(ok.rawPayload, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+      for (const bad of ['evil.svg', '..%2Fpackage.json', 'missing.png']) {
+        const res = await env.app.inject({
+          method: 'GET',
+          url: `/api/chat-media/${bad}`,
+          headers,
+        });
+        assert.equal(res.statusCode, 404, bad);
+      }
+    } finally {
+      await env.close();
+    }
+  } finally {
+    rmSync(mediaDir, { recursive: true, force: true });
   }
 });

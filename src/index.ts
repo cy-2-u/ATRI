@@ -586,6 +586,7 @@ const app = createServer({
   staticRoot: join(root, 'public'),
   assetsRoot: join(root, 'assets', 'stickers'),
   customStickersRoot: join(dataDir, 'custom'),
+  mediaDir: join(dataDir, 'media'),
   wall,
   world,
 });

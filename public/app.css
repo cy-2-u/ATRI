@@ -1130,6 +1130,31 @@ input.check,
   border-radius: 3px;
 }
 
+.bubble.bubble-image {
+  padding: 4px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+
+.msg.mine .bubble.bubble-image {
+  background: transparent;
+  border: none;
+}
+
+.bubble-img {
+  display: block;
+  max-width: min(320px, 62vw);
+  max-height: 280px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 10px;
+  border: 1px solid var(--border-soft);
+  cursor: zoom-in;
+  background: var(--surface);
+}
+
 .date-sep {
   align-self: center;
   display: inline-flex;
@@ -2433,9 +2458,26 @@ input.check,
   max-width: none !important;
 }
 
+.sys-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.sys-head-actions #save-system {
+  flex: 0 0 auto;
+  min-width: 108px;
+}
+
+#save-system.attention {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
 .sys-search-wrap {
   flex: 0 1 320px;
-  min-width: 220px;
+  min-width: 200px;
 }
 
 .sys-search-wrap input {
@@ -3018,7 +3060,28 @@ input.check,
   .view[data-panel='settings'] > .system-savebar {
     bottom: calc(66px + env(safe-area-inset-bottom));
     border-radius: var(--radius);
+    width: 100%;
   }
+
+  .sys-head-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .sys-head-actions .sys-search-wrap {
+    flex: 1 1 180px;
+    min-width: 0;
+  }
+
+  .savebar-btns {
+    flex-shrink: 0;
+  }
+}
+
+.savebar-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 @media (prefers-reduced-motion: reduce) {
