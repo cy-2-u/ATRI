@@ -2196,6 +2196,118 @@ input.check,
   overflow-wrap: anywhere;
 }
 
+.failure-section {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.failure-head {
+  display: flex;
+  align-items: center;
+}
+
+.failure-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.failure-toggle:hover {
+  background: var(--surface-3);
+}
+
+.failure-chevron {
+  width: 14px;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+.failure-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.failure-tools[hidden],
+.failure-list[hidden] {
+  display: none !important;
+}
+
+.failure-search {
+  flex: 1 1 160px;
+  min-width: 120px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.failure-list {
+  display: grid;
+  gap: 6px;
+}
+
+.failure-item {
+  border-left: 2px solid var(--danger);
+  padding-left: 8px;
+}
+
+.failure-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.failure-item-head:hover {
+  background: var(--surface-2);
+}
+
+.failure-summary {
+  flex: 1 1 100%;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.failure-full {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
 /* 系统页吸底操作条：不用滚到两列末尾找保存。 */
 .view[data-panel='settings'] > .system-savebar {
   width: 100%;

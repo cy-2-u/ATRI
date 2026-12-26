@@ -1414,55 +1414,158 @@ async function renderFootprint(status) {
   const events = await api('/api/events?kinds=failure&limit=60').catch(() => []);
   const sig = JSON.stringify([events.map((e) => e.id + e.content), health?.tools, health?.turns]);
   if (sig === footprintSnapshot) return;
-  footprintSnapshot = sig;
-  box.replaceChildren();
-
-  const turns = health?.turns ?? [];
-  if (turns.length) {
-    const totalT = turns.reduce((s, t) => s + Number(t.n || 0), 0);
-    const failedT = turns
-      .filter((t) => t.state === 'failed')
-      .reduce((s, t) => s + Number(t.n || 0), 0);
-    box.append(el('p', `近 24h 思考轮：共 ${totalT} 拍 · 失败 ${failedT} 拍`, 'usage-kpis'));
-  }
-  if (health?.tools?.length) {
-    const tgrid = el('div', undefined, 'tool-stats');
-    for (const t of health.tools.slice(0, 10)) {
-      const item = el('div', undefined, 'tool-stat');
-      const total = t.ok + t.failed;
-      const pct = total ? Math.round((t.ok / total) * 100) : 100;
-      item.append(
-        el('span', t.tool, 'tool-name'),
-        el('span', `成功 ${t.ok} · 失败 ${t.failed}`, 'tool-nums'),
-      );
-      const bar = el('div', undefined, 'tool-bar');
-      const ok = el('div', undefined, 'tool-bar-ok');
-      ok.style.width = `${pct}%`;
-      bar.append(ok);
-      item.append(bar);
-      tgrid.append(item);
+  // 工具统计与思考轮只在首次（或内容变化）时建一次骨架，失败列表单独局部刷新，
+  // 这样用户展开的失败条目与正在输入的筛选框不会被 4 秒轮询打断。
+  const buildSig = JSON.stringify([health?.tools, health?.turns]);
+  if (box.dataset.buildSig !== buildSig || !box.querySelector('#failure-list')) {
+    box.dataset.buildSig = buildSig;
+    box.replaceChildren();
+    const turns = health?.turns ?? [];
+    if (turns.length) {
+      const totalT = turns.reduce((s, t) => s + Number(t.n || 0), 0);
+      const failedT = turns
+        .filter((t) => t.state === 'failed')
+        .reduce((s, t) => s + Number(t.n || 0), 0);
+      box.append(el('p', `近 24h 思考轮：共 ${totalT} 拍 · 失败 ${failedT} 拍`, 'usage-kpis'));
     }
-    box.append(tgrid);
+    if (health?.tools?.length) {
+      const tgrid = el('div', undefined, 'tool-stats');
+      for (const t of health.tools.slice(0, 10)) {
+        const item = el('div', undefined, 'tool-stat');
+        const total = t.ok + t.failed;
+        const pct = total ? Math.round((t.ok / total) * 100) : 100;
+        item.append(
+          el('span', t.tool, 'tool-name'),
+          el('span', `成功 ${t.ok} · 失败 ${t.failed}`, 'tool-nums'),
+        );
+        const bar = el('div', undefined, 'tool-bar');
+        const ok = el('div', undefined, 'tool-bar-ok');
+        ok.style.width = `${pct}%`;
+        bar.append(ok);
+        item.append(bar);
+        tgrid.append(item);
+      }
+      box.append(tgrid);
+    }
+    box.append(buildFailureSection());
   }
-  box.append(el('h3', `最近失败记录（${events.length}）`, 'journal-section-title'));
-  if (!events.length) {
-    box.append(el('p', '最近没有失败记录。', 'sandbox-empty-hint'));
+  failureState.events = events;
+  renderFailureList();
+}
+
+/** 失败记录：像文件列表一样可收可展——整块可折叠、每条可单点展开看全文、支持筛选。 */
+const failureState = {
+  events: [],
+  open: false,
+  expanded: new Set(),
+  query: '',
+};
+
+function failureDetail(e) {
+  let text = e.content;
+  let source = '';
+  try {
+    const p = JSON.parse(e.content);
+    source = typeof p.kind === 'string' ? p.kind : typeof p.tool === 'string' ? p.tool : '';
+    text = p.error || p.message || p.content || JSON.stringify(p);
+  } catch {
+    /* 原文 */
+  }
+  return { source: source || '记录', text: String(text) };
+}
+
+function buildFailureSection() {
+  const section = el('div', undefined, 'failure-section');
+  const head = el('div', undefined, 'failure-head');
+  const toggle = el('button', undefined, 'failure-toggle');
+  toggle.type = 'button';
+  toggle.id = 'failure-toggle-all';
+  toggle.onclick = () => {
+    failureState.open = !failureState.open;
+    renderFailureList();
+  };
+  head.append(toggle);
+
+  const tools = el('div', undefined, 'failure-tools');
+  const input = el('input', undefined, 'failure-search');
+  input.type = 'search';
+  input.placeholder = '筛选错误…';
+  input.setAttribute('aria-label', '筛选错误记录');
+  input.value = failureState.query;
+  input.oninput = () => {
+    failureState.query = input.value;
+    failureState.open = true;
+    renderFailureList();
+  };
+  const expandBtn = el('button', '全部展开', 'btn ghost small');
+  expandBtn.type = 'button';
+  expandBtn.onclick = () => {
+    failureState.open = true;
+    for (const e of failureState.events) failureState.expanded.add(e.id);
+    renderFailureList();
+  };
+  const collapseBtn = el('button', '全部收起', 'btn ghost small');
+  collapseBtn.type = 'button';
+  collapseBtn.onclick = () => {
+    failureState.expanded.clear();
+    renderFailureList();
+  };
+  tools.append(input, expandBtn, collapseBtn);
+  const list = el('div', undefined, 'failure-list');
+  list.id = 'failure-list';
+  section.append(head, tools, list);
+  return section;
+}
+
+function renderFailureList() {
+  const list = document.querySelector('#footprint-panel .failure-list');
+  const headBtn = $('failure-toggle-all');
+  if (!list || !headBtn) return;
+  const events = failureState.events
+    .slice()
+    .sort((a, b) => b.created_at - a.created_at)
+    .slice(0, 50)
+    .map((e) => ({ e, ...failureDetail(e) }));
+  const q = failureState.query.trim().toLowerCase();
+  const shown = q
+    ? events.filter((x) => x.text.toLowerCase().includes(q) || x.source.toLowerCase().includes(q))
+    : events;
+
+  headBtn.replaceChildren(
+    el('span', failureState.open ? '▾' : '▸', 'failure-chevron'),
+    el('span', `最近失败记录（${events.length}）`, 'failure-head-title'),
+    el('span', failureState.open ? '点击收起' : '点击展开', 'hint'),
+  );
+  const tools = list.parentElement.querySelector('.failure-tools');
+  if (tools) tools.hidden = !failureState.open;
+  list.hidden = !failureState.open;
+
+  list.replaceChildren();
+  if (!shown.length) {
+    list.append(el('p', q ? '没有匹配的错误。' : '最近没有失败记录。', 'sandbox-empty-hint'));
     return;
   }
-  for (const e of events.sort((a, b) => b.created_at - a.created_at).slice(0, 20)) {
-    let text = e.content;
-    try {
-      const p = JSON.parse(e.content);
-      text = p.error || p.message || JSON.stringify(p);
-    } catch {
-      /* 原文 */
-    }
-    const row = el('div', undefined, 'failure-entry');
-    row.append(
-      el('div', timeText(e.created_at), 'entry-time'),
-      el('div', String(text).slice(0, 300), 'failure-text'),
+  for (const item of shown.slice(0, 30)) {
+    const { e, source, text } = item;
+    const open = failureState.expanded.has(e.id) || Boolean(q);
+    const row = el('div', undefined, 'failure-item' + (open ? ' open' : ''));
+    const headBtnItem = el('button', undefined, 'failure-item-head');
+    headBtnItem.type = 'button';
+    headBtnItem.setAttribute('aria-expanded', String(open));
+    headBtnItem.append(
+      el('span', open ? '▾' : '▸', 'failure-chevron'),
+      el('span', source, 'tag'),
+      el('span', timeText(e.created_at), 'entry-time'),
+      el('span', text.slice(0, 64) + (text.length > 64 ? '…' : ''), 'failure-summary'),
     );
-    box.append(row);
+    headBtnItem.onclick = () => {
+      if (failureState.expanded.has(e.id)) failureState.expanded.delete(e.id);
+      else failureState.expanded.add(e.id);
+      renderFailureList();
+    };
+    row.append(headBtnItem);
+    if (open) row.append(el('div', text.slice(0, 1200), 'failure-full'));
+    list.append(row);
   }
 }
 
