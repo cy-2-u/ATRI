@@ -465,3 +465,54 @@ test('工具递到眼前的图走视觉通道：回执、经历、计量里不�
     journal.close();
   }
 });
+
+test('跨轮工具回执压缩：再早轮次的长回执压成合法 JSON 头尾摘要，当前批原样完整', async () => {
+  const journal = new Journal(':memory:');
+  const seen: Message[][] = [];
+  let round = 0;
+  const big = 'X'.repeat(4000) + 'MIDDLE_MARK' + 'Y'.repeat(4000);
+  const model: Model = {
+    async complete(messages) {
+      seen.push(structuredClone(messages));
+      round++;
+      if (round <= 3)
+        return {
+          message: {
+            role: 'assistant',
+            content: '',
+            calls: [
+              { id: `c${round}`, name: 'run_command', arguments: { command: `echo ${round}` } },
+            ],
+          },
+          usage: { input: 1, output: 1, cached: 0 },
+        };
+      return output('{"action":"nothing","parts":[]}');
+    },
+  };
+  try {
+    const mind = new Mind(model, journal, [
+      {
+        definition: { name: 'run_command', description: 'run', parameters: { type: 'object' } },
+        async execute() {
+          return { command: 'long', stdout: big };
+        },
+      },
+    ]);
+    const turn = journal.begin('peer', 'beat');
+    await mind.think(turn, 'person', [], {}, { deadlineAt: Date.now() + 5000 });
+    assert.equal(seen.length, 4);
+    const toolsAt = (idx: number) =>
+      seen[idx]!.filter((m) => m.role === 'tool').map((m) => String(m.content));
+    assert.ok(toolsAt(1)[0]!.includes('MIDDLE_MARK'), '第 2 轮时第 1 批回执仍完整');
+    const lastTools = toolsAt(3);
+    assert.equal(lastTools.length, 3);
+    const c0 = JSON.parse(lastTools[0]!) as { compacted?: boolean; head: string; tail: string };
+    const c1 = JSON.parse(lastTools[1]!) as { compacted?: boolean };
+    assert.equal(c0.compacted, true);
+    assert.equal(c1.compacted, true);
+    assert.ok(!lastTools[0]!.includes('MIDDLE_MARK'));
+    assert.ok(lastTools[2]!.includes('MIDDLE_MARK'), '当前批工具结果必须完整保留');
+  } finally {
+    journal.close();
+  }
+});

@@ -7,6 +7,7 @@ import { Mind } from '../src/domain/mind.js';
 import { Runtime } from '../src/runtime/runtime.js';
 import { createServer } from '../src/server.js';
 import { Wall } from '../src/wall.js';
+import { Sandbox } from '../src/sandbox.js';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +18,7 @@ async function fixture(
     add?: (input: unknown) => void;
   },
   modelFetch?: typeof fetch,
+  sandbox?: Sandbox,
 ) {
   const journal = new Journal(':memory:');
   const wallDir = mkdtempSync(join(tmpdir(), 'atri-server-wall-'));
@@ -64,6 +66,7 @@ async function fixture(
     customStickersRoot: '.',
     wall: new Wall(journal.db, wallDir),
     ...(modelFetch ? { modelFetch } : {}),
+    ...(sandbox ? { sandbox } : {}),
   });
   await app.ready();
   const login = await app.inject({
@@ -567,5 +570,57 @@ test('通知配置经管理 API 保存：不回显明文，朋友圈页带时区
     assert.ok(page.body.includes('data-tz="Asia/Shanghai"'), '朋友圈页时间按配置时区渲染');
   } finally {
     await env.close();
+  }
+});
+
+test('运行足迹与状态总览：/api/status 带心绪/牵挂/贴吧额度/24h 健康，/api/sandbox/file 预览限长且防越界', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'atri-server-sb-'));
+  writeFileSync(join(root, 'note.txt'), 'N'.repeat(45_000), 'utf8');
+  const sandbox = new Sandbox(root, {
+    enabled: () => true,
+    sizeLimitBytes: () => 0,
+    network: () => false,
+  });
+  const env = await fixture(undefined, undefined, sandbox);
+  const headers = { cookie: env.cookie };
+  try {
+    env.journal.receive('peer', 'm1', '晚上好');
+    const turn = env.journal.begin('peer', 'chat');
+    env.journal.recordUsage('primary', 'm', 10, 5, 0);
+    env.journal.recordUsage('fallback', 'm2', 10, 5, 0);
+    env.journal.recordUsage('primary:failed', 'm', 0, 0, 0);
+    env.journal.receipt(turn, 'read_file', { path: 'note.txt', content: 'x' }, true);
+    env.journal.receipt(turn, 'read_file', { error: 'boom' }, false);
+    env.journal.fail(turn, '测试收口');
+
+    const status = await env.app.inject({ url: '/api/status', headers });
+    assert.equal(status.statusCode, 200);
+    const body = status.json();
+    assert.ok(Array.isArray(body.mood));
+    assert.equal(typeof body.worriesSummary.total, 'number');
+    assert.equal(typeof body.tieba.quota, 'number');
+    assert.equal(body.health.channel.primaryOk, 1);
+    assert.equal(body.health.channel.fallbackOk, 1);
+    assert.equal(body.health.channel.primaryFailed, 1);
+    const rf = body.health.tools.find((t: { tool: string }) => t.tool === 'read_file');
+    assert.deepEqual(rf, { tool: 'read_file', ok: 1, failed: 1 });
+
+    const file = await env.app.inject({
+      url: '/api/sandbox/file?path=note.txt',
+      headers,
+    });
+    assert.equal(file.statusCode, 200);
+    assert.equal(file.json().content.length, 40_000);
+    assert.equal(file.json().truncated, true);
+
+    const escape = await env.app.inject({
+      url: '/api/sandbox/file?path=..%2F..%2Fpackage.json',
+      headers,
+    });
+    assert.notEqual(escape.statusCode, 200, '越界路径不得读出工作区外文件');
+    assert.ok(!escape.body.includes('"dependencies"'));
+  } finally {
+    await env.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

@@ -58,6 +58,39 @@ test('EmbeddingClient：未配置直接抛错、端点拼接带 /v1 与 /embeddi
   assert.ok(!seen.some((url) => url.includes('/v1/v1')));
 });
 
+test('EmbeddingClient：向量服务故障指数退避（5m→15m→1h），冷却期秒级失败零请求，恢复后清零', async () => {
+  let now = 1_000_000;
+  let calls = 0;
+  let ok = false;
+  const fetcher = (async () => {
+    calls++;
+    return ok
+      ? new Response(JSON.stringify({ data: [{ embedding: [1, 0] }] }), { status: 200 })
+      : new Response('upstream down', { status: 503 });
+  }) as typeof fetch;
+  const client = new EmbeddingClient(
+    () => ({ baseUrl: 'https://api.example.com', apiKey: 'k', model: 'm' }),
+    fetcher,
+    () => now,
+  );
+  await assert.rejects(() => client.embed(['a']), /503/);
+  assert.equal(calls, 3);
+  await assert.rejects(() => client.embed(['a']), /退避中/);
+  assert.equal(calls, 3);
+  now += 5 * 60_000 + 1;
+  await assert.rejects(() => client.embed(['a']), /503/);
+  assert.equal(calls, 6);
+  now += 14 * 60_000;
+  await assert.rejects(() => client.embed(['a']), /退避中/);
+  now += 60_000 + 1;
+  await assert.rejects(() => client.embed(['a']), /503/);
+  now += 60 * 60_000 + 1;
+  ok = true;
+  const vecs = await client.embed(['a']);
+  assert.equal(vecs.length, 1);
+  assert.deepEqual([...vecs[0]!], [1, 0]);
+});
+
 test('EmbeddingClient：空输入零请求、无效向量拒绝、非 2xx 报错', async () => {
   let calls = 0;
   const counting = (async () => {

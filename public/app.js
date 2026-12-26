@@ -17,6 +17,7 @@ let authenticated = false,
   usageSnapshot = '',
   issuesSnapshot = '',
   sandboxFilesOpen = false,
+  sandboxPath = '.',
   pollTimer = 0,
   pollTick = null,
   pollVisibleBound = false,
@@ -127,6 +128,20 @@ function usageDayLine(label, totals, isTotal) {
   return line;
 }
 
+function formatBytes(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+function grandTotalCache(usage) {
+  const input = usage
+    .filter((r) => !r.purpose.endsWith(':failed'))
+    .reduce((s, r) => s + r.input, 0);
+  const cached = usage
+    .filter((r) => !r.purpose.endsWith(':failed'))
+    .reduce((s, r) => s + r.cached, 0);
+  return input ? Math.round((cached / input) * 100) : 0;
+}
 function timeText(at) {
   if (!at) return '';
   return new Intl.DateTimeFormat('zh-CN', {
@@ -385,51 +400,159 @@ function renderSelfChips(status, config) {
   const feelings = status.feelings ?? [];
   const jobs = status.jobs ?? [];
   const channel = status.channel ?? {};
-  // 队列的 kind 是内核术语，人读的是"心跳/日记"这样的钟点安排。
-  const jobName = {
-    chat: '回复',
-    beat: '心跳',
-    diary: '日记',
-    tidy: '整理',
+  const hch = status.health?.channel ?? {
+    primaryOk: 0,
+    primaryFailed: 0,
+    fallbackOk: 0,
+    fallbackFailed: 0,
+  };
+  const totalCalls = hch.primaryOk + hch.primaryFailed + hch.fallbackOk + hch.fallbackFailed;
+  const primaryAttempts = hch.primaryOk + hch.primaryFailed;
+  const primaryRate = primaryAttempts ? Math.round((hch.primaryOk / primaryAttempts) * 100) : null;
+  const fallbackShare = totalCalls
+    ? Math.round(((hch.fallbackOk + hch.fallbackFailed) / totalCalls) * 100)
+    : 0;
+  const jobName = { chat: '回复', beat: '心跳', diary: '日记', tidy: '整理' };
+  const MOOD_LABELS = {
+    pout: '赌气',
+    angry: '生气',
+    hurt: '委屈',
+    jealous: '吃醋',
+    shy: '害羞',
+    happy: '开心',
+    excited: '兴奋',
+    down: '低落',
   };
   const parts = [
-    { label: '状态', value: self.activity || '没有在做特定的事' },
+    { label: '正在做', value: self.activity || '悠闲地待着' },
     { label: '在追', value: self.pursuit || '—' },
-    { label: '心情', value: feelings.length ? feelings.join('；') : '平静' },
-    {
-      label: '心跳',
-      value: config.heartbeat ? `开 · 黏人度 ${Math.round((self.closeness ?? 0.5) * 100)}` : '关',
-    },
-    {
-      label: '渠道',
-      value:
-        channel.cooldownUntil > Date.now()
-          ? `主渠道冷却至 ${timeText(channel.cooldownUntil)}`
-          : channel.probing
-            ? '主渠道恢复探测中'
-            : channel.failures
-              ? `主渠道连续失败 ${channel.failures} 次`
-              : '正常',
-      ok: !channel.failures,
-    },
-    {
-      label: '队列',
-      value: jobs.length
-        ? jobs.map((job) => `${jobName[job.kind] ?? job.kind} ${hmTime(job.due_at)}`).join(' · ')
-        : '空',
-    },
   ];
-  const sig = JSON.stringify(parts);
+  const sig = JSON.stringify({
+    parts,
+    m: status.mood,
+    w: status.worriesSummary,
+    t: status.tieba,
+    h: status.health?.turns,
+    ch: channel,
+    j: jobs,
+    hs: hch,
+    f: feelings.length,
+  });
   if (chips.dataset.sig === sig) return;
   chips.dataset.sig = sig;
   chips.replaceChildren();
-  for (const { label, value, sub, ok } of parts) {
+
+  const moods = status.mood ?? [];
+  if (moods.length) {
+    const card = el('div', undefined, 'mood-board');
+    for (const m of moods) {
+      const row = el('div', undefined, `mood-row mood-${m.kind}`);
+      const head = el('div', undefined, 'mood-head');
+      head.append(
+        el('span', MOOD_LABELS[m.kind] ?? m.kind, 'mood-name'),
+        el(
+          'span',
+          `余温 ${Math.round((m.intensity ?? 0) * 100)}% · 约 ${m.leftMin} 分钟后散`,
+          'mood-left',
+        ),
+      );
+      const bar = el('div', undefined, 'mood-bar');
+      const fill = el('div', undefined, 'mood-fill');
+      fill.style.width = `${Math.max(8, Math.round((m.intensity ?? 0.5) * 100))}%`;
+      bar.append(fill);
+      row.append(head, bar);
+      if (m.because) row.append(el('p', m.because, 'mood-because'));
+      card.append(row);
+    }
+    chips.append(card);
+  }
+
+  for (const { label, value } of parts) {
+    const chip = el('div', undefined, 'status-chip');
+    chip.append(
+      el('span', label, 'status-chip-label'),
+      el('span', String(value), 'status-chip-value'),
+    );
+    chips.append(chip);
+  }
+
+  const ws = status.worriesSummary;
+  if (ws && ws.total) {
+    const wcard = el('div', undefined, 'status-chip worry-chip');
+    const nextText =
+      ws.nextDueAt !== undefined
+        ? ws.nextDueAt <= Date.now()
+          ? '有约定已到时间，等她开口'
+          : `下个约定 ${hmTime(ws.nextDueAt)}（${Math.max(1, Math.round((ws.nextDueAt - Date.now()) / 60000))} 分钟后）`
+        : '暂无定时约定';
+    wcard.append(
+      el('span', `牵挂 ${ws.total} 件`, 'status-chip-label'),
+      el('span', nextText, 'status-chip-value'),
+    );
+    chips.append(wcard);
+  }
+
+  const cards = [
+    {
+      label: '心跳与节律',
+      value: config.heartbeat ? `开 · 黏人度 ${Math.round((self.closeness ?? 0.5) * 100)}` : '关',
+      sub: jobs.length
+        ? jobs.map((job) => `${jobName[job.kind] ?? job.kind} ${hmTime(job.due_at)}`).join(' · ')
+        : '队列空',
+    },
+    {
+      label: '渠道（近 24h）',
+      value:
+        channel.cooldownUntil > Date.now()
+          ? `主渠道冷却至 ${hmTime(channel.cooldownUntil)}`
+          : channel.failures
+            ? `主渠道连错 ${channel.failures} 次`
+            : primaryRate !== null
+              ? `主渠道成功率 ${primaryRate}% · 备用承接 ${fallbackShare}%`
+              : '正常',
+      ok: !channel.failures && channel.cooldownUntil <= Date.now(),
+    },
+  ];
+  for (const { label, value, sub, ok } of cards) {
     const chip = el('div', undefined, 'status-chip' + (ok === false ? ' status-chip-warn' : ''));
     chip.append(
       el('span', label, 'status-chip-label'),
       el('span', String(value), 'status-chip-value'),
     );
     if (sub) chip.append(el('span', String(sub), 'status-chip-sub'));
+    chips.append(chip);
+  }
+
+  const tb = status.tieba;
+  if (tb) {
+    const card = el('div', undefined, 'status-chip');
+    card.append(
+      el('span', '贴吧日常', 'status-chip-label'),
+      el(
+        'span',
+        `今日回帖 ${tb.posted}/${tb.quota}${tb.posted >= tb.quota ? '（已用满）' : ''}`,
+        'status-chip-value',
+      ),
+    );
+    if (tb.likeCooldownUntil > Date.now())
+      card.append(el('span', '点赞接口冷却中', 'status-chip-sub'));
+    chips.append(card);
+  }
+
+  const turns = status.health?.turns ?? [];
+  if (turns.length) {
+    const totalT = turns.reduce((s, t) => s + Number(t.n || 0), 0);
+    const doneT = turns
+      .filter((t) => t.state === 'done' || t.state === 'ready')
+      .reduce((s, t) => s + Number(t.n || 0), 0);
+    const failedT = turns
+      .filter((t) => t.state === 'failed')
+      .reduce((s, t) => s + Number(t.n || 0), 0);
+    const chip = el('div', undefined, 'status-chip');
+    chip.append(
+      el('span', '近 24h 思考轮', 'status-chip-label'),
+      el('span', `${totalT} 拍 · 完成 ${doneT} · 失败 ${failedT}`, 'status-chip-value'),
+    );
     chips.append(chip);
   }
 }
@@ -528,31 +651,128 @@ async function refreshJournal() {
         }));
     }
     if (journalSub === 'thoughts') {
-      // 心事 = 没说出口的话、惦记的事（说出来了或放下了的不再浮回来）。
-      // 有日子的到点提醒她，周期性的说出口了自动滚到下一期；带日子的
-      // 那些就是「约定」——旧约定机制已并入心事，这里显性标出来。
       const worries = await api('/api/worries');
-      return worries
-        .map((w) => ({
-          id: w.id,
-          at: w.at,
-          title: w.unsaid ? '想说没说出口的话' : w.dueAt ? '约定' : '心事',
-          body:
-            w.content +
-            (w.dueAt
-              ? ` · ${[w.recurring ? RECURRING[w.recurring] : '', timeText(w.dueAt)].filter(Boolean).join(' ')}`
-              : ''),
-          badge: w.unsaid
-            ? '等他开口'
-            : w.dueAt && w.dueAt <= Date.now()
-              ? w.recurring
-                ? '这一期到点了'
-                : '已到时间'
-              : '',
-        }))
-        .sort((a, b) => b.at - a.at);
+      return worries;
+    }
+    if (journalSub === 'footprint') {
+      const [events, status] = await Promise.all([
+        api('/api/events?kinds=failure&limit=80'),
+        api('/api/status').catch(() => null),
+      ]);
+      return { events, status };
     }
   };
+  if (journalSub === 'thoughts') {
+    const worries = await load();
+    const sigW = 'thoughts:' + JSON.stringify(worries);
+    if (sigW === journalSnapshot) return;
+    journalSnapshot = sigW;
+    const list = $('journal-list');
+    list.replaceChildren();
+    if (!worries.length) return empty(list, '她此刻没有挂着的心事或约定。');
+    const timed = worries.filter((w) => w.dueAt).sort((a, b) => a.dueAt - b.dueAt);
+    const plain = worries.filter((w) => !w.dueAt).sort((a, b) => b.at - a.at);
+    const fmtLeft = (due) => {
+      const diff = due - Date.now();
+      const abs = Math.abs(diff);
+      const d = Math.floor(abs / 86400000);
+      const h = Math.floor((abs % 86400000) / 3600000);
+      const m = Math.floor((abs % 3600000) / 60000);
+      const text = d
+        ? `${d} 天${h ? ` ${h} 小时` : ''}`
+        : h
+          ? `${h} 小时${m ? ` ${m} 分` : ''}`
+          : `${Math.max(1, m)} 分钟`;
+      return diff >= 0 ? `${text}后` : `已到 ${text}`;
+    };
+    if (timed.length) {
+      list.append(el('h3', `约定与到点牵挂（${timed.length}）`, 'journal-section-title'));
+      const rail = el('div', undefined, 'promise-rail');
+      for (const w of timed) {
+        const overdue = w.dueAt <= Date.now();
+        const card = el('div', undefined, 'promise-card' + (overdue ? ' overdue' : ''));
+        const head = el('div', undefined, 'promise-time');
+        head.append(
+          el('strong', hmTime(w.dueAt)),
+          el('span', fmtLeft(w.dueAt), 'promise-countdown'),
+          w.recurring ? el('span', RECURRING[w.recurring], 'tag') : '',
+        );
+        card.append(
+          head,
+          el('p', w.content, 'promise-body'),
+          el(
+            'div',
+            `${new Date(w.dueAt).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })} · ${w.unsaid ? '想说还没说出口' : '答应过的事'}`,
+            'entry-time',
+          ),
+        );
+        rail.append(card);
+      }
+      list.append(rail);
+    }
+    if (plain.length) {
+      list.append(el('h3', `心里没说出口的话（${plain.length}）`, 'journal-section-title'));
+      const grid = el('div', undefined, 'muse-grid');
+      for (const w of plain) {
+        const card = el('div', undefined, 'muse-card');
+        card.append(
+          el('p', w.content, 'muse-body'),
+          el('div', `${w.unsaid ? '没能说出口 · ' : ''}记于 ${timeText(w.at)}`, 'entry-time'),
+        );
+        grid.append(card);
+      }
+      list.append(grid);
+    }
+    return;
+  }
+  if (journalSub === 'footprint') {
+    const { events, status } = await load();
+    const health = status?.health;
+    const sigF =
+      'footprint:' + JSON.stringify([events.map((e) => e.id + e.content), health?.tools]);
+    if (sigF === journalSnapshot) return;
+    journalSnapshot = sigF;
+    const list = $('journal-list');
+    list.replaceChildren();
+    if (health?.tools?.length) {
+      list.append(el('h3', '近 24 小时她的手与脚（工具执行）', 'journal-section-title'));
+      const tgrid = el('div', undefined, 'tool-stats');
+      for (const t of health.tools.slice(0, 8)) {
+        const item = el('div', undefined, 'tool-stat');
+        const total = t.ok + t.failed;
+        const pct = total ? Math.round((t.ok / total) * 100) : 100;
+        item.append(
+          el('span', t.tool, 'tool-name'),
+          el('span', `成功 ${t.ok} · 失败 ${t.failed}`, 'tool-nums'),
+        );
+        const bar = el('div', undefined, 'tool-bar');
+        const ok = el('div', undefined, 'tool-bar-ok');
+        ok.style.width = `${pct}%`;
+        bar.append(ok);
+        item.append(bar);
+        tgrid.append(item);
+      }
+      list.append(tgrid);
+    }
+    list.append(el('h3', `最近失败记录（${events.length}）`, 'journal-section-title'));
+    if (!events.length) return empty(list, '最近没有失败记录——她过得很顺。');
+    for (const e of events.sort((a, b) => b.created_at - a.created_at).slice(0, 40)) {
+      let text = e.content;
+      try {
+        const p = JSON.parse(e.content);
+        text = p.error || p.message || JSON.stringify(p);
+      } catch {
+        /* 原文 */
+      }
+      const row = el('div', undefined, 'row entry failure-entry');
+      row.append(
+        el('div', timeText(e.created_at), 'entry-time'),
+        el('div', String(text).slice(0, 360), 'entry-body'),
+      );
+      list.append(row);
+    }
+    return;
+  }
   const items = await load();
   const sig2 =
     journalSub + ':' + JSON.stringify(items.map((i) => [i.id, i.title, i.body, i.badge]));
@@ -1178,38 +1398,62 @@ async function refreshSystem() {
           }[sandbox.level] ?? sandbox.level
         } · ${sandbox.network} · ${sandbox.usage.files} 个文件 · 已用 ${(sandbox.usage.bytes / 1024 / 1024).toFixed(1)} MB / ${sandbox.sizeLimit ? (sandbox.sizeLimit / 1024 / 1024).toFixed(0) + ' MB' : '不限'}`
       : '未启用——她没有手，做不了需要动手的事。';
-    const sig = state + JSON.stringify(config.sandbox);
+    const sig = state + JSON.stringify(config.sandbox) + ':' + sandboxPath;
     if (sig !== sandboxSnapshot) {
       sandboxSnapshot = sig;
       $('sandbox-state').textContent = state;
       const files = sandbox.enabled
-        ? await api('/api/sandbox/files?path=.').catch(() => null)
+        ? await api(`/api/sandbox/files?path=${enc(sandboxPath)}`).catch(() => null)
         : null;
       const list = $('sandbox-files');
       list.replaceChildren();
-      if (files?.entries?.length) {
-        // 工作目录默认折叠：她的房间在侧栏只是一行标题，点开才铺文件。
-        const title = el('p', `工作目录（${files.entries.length} 项）`, 'side-title file-toggle');
-        const render = () => {
-          for (const row of [...list.querySelectorAll('.row')]) row.remove();
-          if (!sandboxFilesOpen) return;
-          for (const file of files.entries.slice(0, 20))
-            list.append(
-              el(
-                'div',
-                `${file.kind === 'dir' ? '📁' : '📄'} ${file.name}${file.size ? `（${file.size} B）` : ''}`,
-                'row',
-              ),
-            );
-        };
-        title.textContent = `工作目录（${files.entries.length} 项）${sandboxFilesOpen ? ' ▾' : ' ▸'}`;
-        title.onclick = () => {
-          sandboxFilesOpen = !sandboxFilesOpen;
-          title.textContent = `工作目录（${files.entries.length} 项）${sandboxFilesOpen ? ' ▾' : ' ▸'}`;
-          render();
-        };
-        list.append(title);
-        render();
+      if (files) {
+        const crumb = el('div', undefined, 'sandbox-crumb');
+        crumb.append(
+          el('span', `📂 ${files.path || '.'}`, 'sandbox-path'),
+          sandboxPath !== '.'
+            ? Object.assign(el('button', '上一级', 'btn ghost small'), {
+                type: 'button',
+                onclick: () => {
+                  const p = sandboxPath.replace(/\/[^/]+$/, '');
+                  sandboxPath = p && p !== sandboxPath ? p : '.';
+                  sandboxSnapshot = '';
+                  refreshSystem();
+                },
+              })
+            : '',
+        );
+        list.append(crumb);
+        if (!files.entries.length) list.append(el('p', '这个目录是空的。', 'hint'));
+        for (const file of files.entries.slice(0, 30)) {
+          const row = el('button', undefined, 'sandbox-file-row');
+          row.type = 'button';
+          row.append(
+            el('span', file.kind === 'dir' ? `📁 ${file.name}` : `📄 ${file.name}`),
+            el('span', file.size ? formatBytes(file.size) : '', 'entry-time'),
+          );
+          row.onclick = async () => {
+            if (file.kind === 'dir') {
+              sandboxPath = sandboxPath === '.' ? file.name : `${sandboxPath}/${file.name}`;
+              $('sandbox-file-preview').hidden = true;
+              sandboxSnapshot = '';
+              await refreshSystem();
+            } else {
+              await perform(async () => {
+                const data = await api(
+                  `/api/sandbox/file?path=${enc((sandboxPath === '.' ? '' : sandboxPath + '/') + file.name)}`,
+                );
+                const box = $('sandbox-file-preview');
+                box.hidden = false;
+                box.replaceChildren(
+                  el('div', data.path, 'sandbox-path'),
+                  el('pre', data.content, 'sandbox-preview-body'),
+                );
+              });
+            }
+          };
+          list.append(row);
+        }
       }
     }
   }
@@ -1232,14 +1476,42 @@ async function refreshSystem() {
     }
     if (!byDay.size) {
       empty(grid, '还没有模型调用。');
+      $('usage-kpis').textContent = '';
+      $('usage-chart').replaceChildren();
     } else {
       const grand = { calls: 0, input: 0, output: 0, cached: 0 };
-      for (const [day, totals] of [...byDay.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1))) {
+      const sorted = [...byDay.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+      const mainOk = usage.filter((r) => r.purpose === 'primary').reduce((s, r) => s + r.calls, 0);
+      const mainFail = usage
+        .filter((r) => r.purpose === 'primary:failed')
+        .reduce((s, r) => s + r.calls, 0);
+      const fbOk = usage.filter((r) => r.purpose === 'fallback').reduce((s, r) => s + r.calls, 0);
+      const cacheRate = grandTotalCache(usage);
+      $('usage-kpis').textContent =
+        `7 天主渠道成功 ${mainOk} 次（失败 ${mainFail}） · 备用成功 ${fbOk} 次` +
+        (cacheRate ? ` · 前缀缓存命中 ${cacheRate}%` : '');
+      const chart = $('usage-chart');
+      chart.replaceChildren();
+      const maxIn = Math.max(...sorted.map(([, t]) => t.input), 1);
+      for (const [day, totals] of sorted) {
+        const col = el('div', undefined, 'usage-col');
+        const barWrap = el('div', undefined, 'usage-bar-wrap');
+        const bar = el('div', undefined, 'usage-bar');
+        bar.style.height = `${Math.max(4, Math.round((totals.input / maxIn) * 100))}%`;
+        bar.title = `${day}：输入 ${totals.input.toLocaleString('zh-CN')} tokens`;
+        barWrap.append(bar);
+        col.append(barWrap, el('span', day.slice(5).slice(3) + '日', 'usage-col-label'));
+        col.title = `${day} · ${totals.calls} 次调用 · 输入 ${(totals.input / 10000).toFixed(1)} 万 tokens`;
+        chart.append(col);
+      }
+      for (const [day, totals] of [...sorted].reverse()) {
+        grid.append(usageDayLine(day.slice(5).replace('-', '/'), totals, false));
+      }
+      for (const totals of byDay.values()) {
         grand.calls += totals.calls;
         grand.input += totals.input;
         grand.output += totals.output;
         grand.cached += totals.cached;
-        grid.append(usageDayLine(day.slice(5).replace('-', '/'), totals, false));
       }
       grid.append(usageDayLine('合计', grand, true));
     }

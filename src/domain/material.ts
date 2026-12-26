@@ -597,14 +597,53 @@ export class LifeMaterial {
 
   /** 她缺什么。有什么工具，工具清单自己会说——这里只说缺的：缺的东西
    *  没有别处可说，不说她就会对着做不了的事硬做。 */
-  private abilities(): string {
+  private abilities(): string | undefined {
     const missing = [
-      !this.deps.sandboxEnabled() && '你没有手：做不了需要动手的事，想做就如实说"想做"',
+      !this.deps.sandboxEnabled() && '你没有手：做不了需要动手的事，想做就老实说"想做"',
       !this.deps.webConfigured() && '你没有眼：上不了网，不知道的实时信息如实说不知道，别编',
-      !this.deps.vision() && '他发来的图片你看不到画面内容，如实说看不到，不要假装看到了',
-      !this.deps.imageConfigured?.() && '你没有画笔：画不了图，想画就如实说想画',
+      !this.deps.vision() && '他发来的图片你看不到画面内容，如实说看不到，不要假装看到',
+      !this.deps.imageConfigured?.() && '你没有画笔：画不了图，想画就老实说想画',
     ].filter(Boolean);
-    return ['你只属于他一个人；你们只在微信里认识。', ...missing].join('\n');
+    // 常态下什么都不缺就不占材料字数；只在她真有缺失能力时提醒。
+    return missing.length ? missing.join('；') : undefined;
+  }
+
+  /** 反刍冷却：最近反复读同一文件/反复跑相似命令/反复画同类东西时，
+   *  直接点破「这事刚做过」，让她把下一拍用来推进或找他说，而不是卡死循环。 */
+  private ruminationHint(peer: string, now: number): string | undefined {
+    const recent = this.deps.journal.experiences(peer, 30);
+    const since = now - 45 * 60_000;
+    const names: string[] = [];
+    const targets = new Map<string, number>();
+    for (const event of recent) {
+      if (event.created_at < since) continue;
+      try {
+        const parsed = JSON.parse(event.content) as {
+          tool?: string;
+          result?: Record<string, unknown>;
+        };
+        const tool = String(parsed.tool ?? '');
+        if (!tool) continue;
+        names.push(tool);
+        const r = parsed.result && typeof parsed.result === 'object' ? parsed.result : {};
+        const target = [r.path, r.command, r.tid, r.prompt, r.slug]
+          .filter((v) => typeof v === 'string' && v)
+          .join('|')
+          .slice(0, 120);
+        if (target) targets.set(`${tool}:${target}`, (targets.get(`${tool}:${target}`) ?? 0) + 1);
+      } catch {
+        /* 非 JSON 经历跳过 */
+      }
+    }
+    const top = [...targets.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (top && top[1] >= 3) {
+      const [tool] = top[0].split(':');
+      return `过去 45 分钟你已经用 ${tool} 对同一个目标操作了 ${top[1]} 次——别原地打转，换个动作或直接去跟他说/换个心情。`;
+    }
+    const repeatedTool = names.length >= 6 ? [...new Set(names)].length === 1 : false;
+    if (repeatedTool)
+      return `最近几拍你一直在反复用 ${names[0]}，没有新信息进来——停下来想想你真正想干什么。`;
+    return undefined;
   }
 
   /** 睡着时收到的消息：时刻落在当晚真实睡眠窗内（日期抖动 + 唤醒度
@@ -900,6 +939,8 @@ export class LifeMaterial {
     const worries = journal.worries(peer);
     // 贴吧的热帖只在她独处时浮上来：刷手机是她自己的事，不在回话的当口。
     const headlines = turn.kind === 'beat' ? await this.deps.tiebaFeed?.(now) : undefined;
+    const rumination = this.ruminationHint(peer, now);
+    const abilities = this.abilities();
     const material = {
       mode: turn.kind,
       time:
@@ -913,14 +954,15 @@ export class LifeMaterial {
       selfNow: this.selfNow(self, timeZone, now),
       ...(story ? { selfStory: story } : {}),
       ...(him ? { himModel: him } : {}),
-      abilities: this.abilities(),
+      ...(abilities ? { abilities } : {}),
+      ...(rumination ? { attention: rumination } : {}),
       ...(people ? { people } : {}),
       ...(workdir?.length ? { workdir: workdir.slice(0, 30) } : {}),
       ...(gallery?.length
         ? {
             gallery: {
               note: '你画过的图（想再发同一张直接发 path，不必重画）',
-              files: gallery.slice(-40).map((f) => `pictures/${f.name}`),
+              files: gallery.slice(-20).map((f) => `pictures/${f.name}`),
             },
           }
         : {}),
@@ -965,12 +1007,12 @@ export class LifeMaterial {
             })),
           }
         : {}),
-      ...(topicNotes ? { topicNotes } : {}),
+      ...(topicNotes ? { topicNotes: topicNotes.slice(0, 1200) } : {}),
       ...(thisDay.length ? { onThisDay: thisDay } : {}),
       ...(words.length >= 2 ? { hisWords: `他最近常说的词：${words.join('、')}` } : {}),
       // 最近对话的出处索引：正文历史里已有全文，这里只留开头几个字够她
       // 对上是哪一句——remember 的 sources 从这里照抄 id。
-      sources: conversation.slice(-12).map((e) => ({
+      sources: conversation.slice(-8).map((e) => ({
         id: e.id,
         kind: e.kind,
         content: plainText(e, this.stickerNames()).slice(0, 24),

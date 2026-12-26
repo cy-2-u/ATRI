@@ -190,6 +190,9 @@
             <button class="subtab" data-journal="thoughts" role="tab" aria-selected="false">
               心事 · 约定
             </button>
+            <button class="subtab" data-journal="footprint" role="tab" aria-selected="false">
+              运行足迹
+            </button>
           </div>
           <div id="journal-list" class="journal-list"></div>
         </section>
@@ -598,7 +601,8 @@
                   /></label>
                 </div>
                 <p id="sandbox-state" class="hint"></p>
-                <div id="sandbox-files" class="recent-list"></div>
+                <div id="sandbox-files" class="recent-list sandbox-explorer"></div>
+                <div id="sandbox-file-preview" class="sandbox-preview" hidden></div>
               </div>
               <div class="card">
                 <h2>她的世界：贴吧（她想逛就逛）</h2>
@@ -622,7 +626,9 @@
                 </label>
               </div>
               <div class="card">
-                <h2>用量（近 7 天）</h2>
+                <h2>用量与渠道（近 7 天）</h2>
+                <p id="usage-kpis" class="usage-kpis"></p>
+                <div id="usage-chart" class="usage-chart" aria-label="每日输入 Token 趋势"></div>
                 <div id="usage-grid" class="usage-grid"></div>
               </div>
               <button id="save-system" class="btn primary block">保存系统配置</button>

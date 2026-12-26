@@ -12,6 +12,8 @@ import { WechatBridge } from './wechat/bridge.js';
 import { Stickers } from './stickers.js';
 import { Sandbox } from './sandbox.js';
 import { renderFeelings } from './domain/heart.js';
+import { dayKeyOf } from './domain/rhythm.js';
+import { REPLY_PER_DAY } from './tieba.js';
 import { causeCode } from './net.js';
 import type { Wall } from './wall.js';
 import type { WebDavBackup } from './backup.js';
@@ -464,14 +466,43 @@ ${
   const firstPeer = () => options.journal.peers()[0] ?? '';
 
   // 状态总览
-  app.get('/api/status', async () => ({
-    channel: options.router.status(),
-    self: options.journal.self(),
-    // 心里的情绪（她看到的那几句原文）：空 = 平静。
-    feelings: renderFeelings(options.journal.feelings(firstPeer()), Date.now()),
-    jobs: options.journal.jobs(),
-    wechat: options.bridge.status(),
-  }));
+  app.get('/api/status', async () => {
+    const now = Date.now();
+    const peer = firstPeer();
+    const tz = options.settings.get().timezone || 'Asia/Shanghai';
+    const activeFeelings = options.journal.feelings(peer);
+    const today = dayKeyOf(now, tz);
+    const replied = options.journal
+      .setting<unknown[]>('tieba:replied-at', [])
+      .filter((at): at is number => typeof at === 'number' && dayKeyOf(at, tz) === today);
+    const worries = options.journal.worries(peer);
+    const timed = worries.filter((w) => w.dueAt !== undefined);
+    return {
+      channel: options.router.status(),
+      self: options.journal.self(),
+      // 心里的情绪（她看到的那几句原文）：空 = 平静。
+      feelings: renderFeelings(activeFeelings, now),
+      mood: activeFeelings.map((item) => ({
+        kind: item.kind,
+        intensity: item.intensity,
+        because: item.because ?? '',
+        leftMin: Math.max(0, Math.round((item.until - now) / 60_000)),
+      })),
+      jobs: options.journal.jobs(),
+      wechat: options.bridge.status(),
+      worriesSummary: {
+        total: worries.length,
+        dueCount: timed.length,
+        nextDueAt: timed.length ? Math.min(...timed.map((w) => w.dueAt!)) : undefined,
+      },
+      tieba: {
+        posted: replied.length,
+        quota: REPLY_PER_DAY,
+        likeCooldownUntil: Number(options.journal.setting<number>('tieba:like-cooldown', 0)),
+      },
+      health: options.journal.healthStats(peer),
+    };
+  });
 
   // 微信
   app.post('/api/wechat/login', async () => {
@@ -509,6 +540,7 @@ ${
       .filter((kind) =>
         ['received', 'said', 'diary', 'muse', 'failure', 'experienced', 'attempted'].includes(kind),
       );
+    // kinds=failure 单独放开 200 条以内：运行足迹面板只拉失败记录。
     const limit = Number((request.query as { limit?: string } | undefined)?.limit ?? 500);
     return options.journal.events(
       peer,
@@ -584,6 +616,13 @@ ${
     if (!options.sandbox) throw new TypeError('沙箱未启用');
     const path = (request.query as { path?: string } | undefined)?.path || '.';
     return options.sandbox.list(path);
+  });
+  app.get('/api/sandbox/file', async (request) => {
+    if (!options.sandbox) throw new TypeError('沙箱未启用');
+    const path = String((request.query as { path?: string } | undefined)?.path || '');
+    if (!path) throw new TypeError('缺文件路径');
+    const { content, path: rel } = await options.sandbox.read(path);
+    return { path: rel, content: content.slice(0, 40_000), truncated: content.length > 40_000 };
   });
   app.get('/api/usage', async (request) => {
     const days = Number((request.query as { days?: string } | undefined)?.days ?? 7);

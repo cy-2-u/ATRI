@@ -1271,3 +1271,36 @@ const clockOf = (at: number): string =>
     minute: '2-digit',
     hourCycle: 'h23',
   }).format(at);
+
+test('材料反刍提示：45 分钟内反复读同一文件会点破她别再原地打转，超窗则消退', async () => {
+  const journal = new Journal(':memory:');
+  let now = Date.now();
+  try {
+    const life = new LifeMaterial({
+      journal,
+      stickers: { list: () => [] } as unknown as Stickers,
+      timeZone: () => 'Asia/Shanghai',
+      sandboxEnabled: () => true,
+      webConfigured: () => false,
+      vision: () => false,
+      now: () => now,
+    });
+    const t1 = journal.begin('peer', 'beat');
+    for (let i = 0; i < 3; i++) {
+      journal.receipt(t1, 'read_file', { path: 'diary/a.txt', content: '...' }, true);
+      now += 10_000;
+    }
+    journal.fail(t1, '测试结束');
+    const buildAttention = async () => {
+      const built = await life.build('peer', { id: 't', peer: 'peer', version: 0, kind: 'beat' });
+      return (built.material as { attention?: string }).attention;
+    };
+    const hint = await buildAttention();
+    assert.match(hint ?? '', /read_file/);
+    assert.match(hint ?? '', /3 次/);
+    now += 46 * 60_000;
+    assert.equal(await buildAttention(), undefined);
+  } finally {
+    journal.close();
+  }
+});

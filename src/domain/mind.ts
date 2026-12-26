@@ -642,6 +642,29 @@ export class Mind {
             content: `（这些是你此刻亲眼看到的图，按顺序：${seen.map((item) => item.note).join('；')}）`,
             images: seen.map((item) => item.dataUri),
           });
+        // 早期轮次的工具回执压成摘要：当前这批工具结果完整保留，更早的长
+        // stdout/网页正文不跟着后面每一轮重复计费（单条回执可达 14KB）。
+        const lastBatchStart = messages.findLastIndex(
+          (message) => message.role === 'assistant' && Boolean(message.calls?.length),
+        );
+        if (lastBatchStart > 0) {
+          for (let i = 0; i < lastBatchStart; i++) {
+            const item = messages[i]!;
+            if (item.role === 'tool' && item.content.length > 600) {
+              const head = item.content.slice(0, 300);
+              const tail = item.content.slice(-120);
+              messages[i] = {
+                ...item,
+                content: JSON.stringify({
+                  compacted: true,
+                  note: '早前工具回执已收敛（头尾摘要）',
+                  head,
+                  tail,
+                }),
+              };
+            }
+          }
+        }
         continue;
       }
       try {

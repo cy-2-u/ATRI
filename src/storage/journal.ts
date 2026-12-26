@@ -149,10 +149,10 @@ function worryMentioned(content: string, speech: string): boolean {
   return shared / topic.size >= 0.5;
 }
 
-/** 逐字历史的条数上限（历史消息与材料读同一份账）。两天左右的对话——
- *  更早的话题由夜间蒸馏的话题笔记和记忆接住，带着遗忘与情绪回来；
- *  逐字记得越久，她越像在背聊天记录，每一拍也越贵。 */
-export const HISTORY_LIMIT = 80;
+/** 逐字历史的条数上限（历史消息与材料读同一份账）。约一天半的高密度对话——
+ *  更早的话题由夜间蒸馏的话题笔记、read_history 工具与记忆召回接住，带着遗忘
+ *  与情绪回来；逐字背得越久越像背聊天记录，每一拍也越贵。 */
+export const HISTORY_LIMIT = 56;
 
 /** 工具回执进上下文（mind.ts）与落账（receipt）共用的上限，按序列化后的
  *  字符数计。run_command 的 stdout 可达 256KB，原样回注会把上下文瞬间
@@ -1092,6 +1092,68 @@ export class Journal {
       .map((item) => item.id);
     if (matched.length) this.settle(peer, matched);
     return matched;
+  }
+
+  /** 近 24h 运行质量：渠道主/备分流与失败占比、轮次成功率、工具执行成败、
+   *  以及下一个约定时刻——供管理页「她此刻」健康面板与用量看板。 */
+  healthStats(peer: string): {
+    since: number;
+    channel: {
+      primaryOk: number;
+      primaryFailed: number;
+      fallbackOk: number;
+      fallbackFailed: number;
+    };
+    turns: { state: string; n: number }[];
+    tools: { tool: string; ok: number; failed: number }[];
+  } {
+    const now = this.now();
+    const since = now - 24 * 3_600_000;
+    const usage = this.statement(
+      'SELECT purpose, count(*) n FROM kernel_usage WHERE at >= ? GROUP BY purpose',
+    ).all(since) as unknown as { purpose: string; n: number }[];
+    const channel = { primaryOk: 0, primaryFailed: 0, fallbackOk: 0, fallbackFailed: 0 };
+    for (const row of usage) {
+      const n = Number(row.n);
+      if (row.purpose === 'primary') channel.primaryOk = n;
+      else if (row.purpose === 'fallback') channel.fallbackOk = n;
+      else if (row.purpose === 'primary:failed') channel.primaryFailed = n;
+      else if (row.purpose === 'fallback:failed') channel.fallbackFailed = n;
+    }
+    const turns = this.statement(
+      'SELECT state, count(*) n FROM kernel_turns WHERE created_at >= ? GROUP BY state',
+    ).all(since) as unknown as { state: string; n: number }[];
+    const toolRows = this.statement(
+      "SELECT content, kind FROM kernel_events WHERE peer=? AND kind IN ('experienced','attempted') AND created_at >= ? LIMIT 1500",
+    ).all(peer, since) as unknown as { content: string; kind: string }[];
+    const toolMap = new Map<string, { ok: number; failed: number }>();
+    for (const row of toolRows) {
+      try {
+        const parsed = JSON.parse(row.content) as {
+          tool?: string;
+          result?: { ok?: unknown; error?: unknown; liked?: unknown; replied?: unknown };
+        };
+        const tool = String(parsed.tool ?? '');
+        if (!tool) continue;
+        const entry = toolMap.get(tool) ?? { ok: 0, failed: 0 };
+        const res = parsed.result ?? {};
+        const bad = row.kind === 'attempted' || res.ok === false || Boolean(res.error);
+        if (bad) entry.failed++;
+        else entry.ok++;
+        toolMap.set(tool, entry);
+      } catch {
+        /* 坏行跳过 */
+      }
+    }
+    return {
+      since,
+      channel,
+      turns,
+      tools: [...toolMap.entries()]
+        .map(([tool, value]) => ({ tool, ...value }))
+        .sort((a, b) => b.ok + b.failed - (a.ok + a.failed) || a.tool.localeCompare(b.tool))
+        .slice(0, 10),
+    };
   }
 
   /** 用量流水超龄退场：查询窗口本来只有 90 天，行没有理由比它活得更久。 */
