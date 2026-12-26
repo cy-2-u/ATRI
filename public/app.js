@@ -1334,7 +1334,6 @@ const saveSystemConfig = () =>
     show('系统配置已保存');
   });
 
-$('save-system').onclick = saveSystemConfig;
 $('save-system-float').onclick = saveSystemConfig;
 $('discard-system').onclick = async () => {
   await perform(async () => {
@@ -2394,9 +2393,7 @@ function setSystemSection(name) {
         ? '点文件夹或左侧箭头展开/收起，点文件右侧直接预览、编辑和保存。'
         : name === 'status'
           ? '运行状态 · 这一页只看运行情况，无需保存。'
-          : `${SYS_SECTION_LABELS[name]} · 改完点左侧下方「保存修改」或按 Ctrl+S 一次生效。`;
-  const saveWrap = document.querySelector('.sys-nav-save');
-  if (saveWrap) saveWrap.hidden = name === 'status';
+          : `${SYS_SECTION_LABELS[name]} · 改完会出现底部保存条，或按 Ctrl+S 保存。`;
   if (name === 'status') {
     footprintSnapshot = '';
     renderFootprint().catch((e) => console.error('renderFootprint failed', e));
@@ -2471,7 +2468,7 @@ $('system-search').addEventListener('input', (e) => {
   }
 });
 
-// 未保存追踪：「保存修改」常驻在左侧分区导航底部，改动后高亮并亮出吸底保存条。
+// 未保存追踪：平时不出现保存按钮，有改动时才亮出吸底保存条。
 const systemDirtyIds = new Set();
 const SYSTEM_NON_CONFIG_IDS = new Set(['sandbox-search', 'sandbox-editor', 'system-search']);
 function markSystemDirty(id) {
@@ -2481,23 +2478,11 @@ function markSystemDirty(id) {
   if (bar) bar.hidden = count === 0;
   const hint = $('save-system-hint');
   if (hint) hint.textContent = count ? `有 ${count} 处未保存的修改` : '有未保存的修改';
-  $('save-system')?.classList.toggle('attention', count > 0);
-  const state = $('save-system-state');
-  if (state) {
-    state.textContent = count ? `${count} 处未保存` : '全部已保存 · Ctrl+S';
-    state.classList.toggle('dirty', count > 0);
-  }
 }
 function markSystemClean() {
   systemDirtyIds.clear();
   const bar = $('system-savebar');
   if (bar) bar.hidden = true;
-  $('save-system')?.classList.remove('attention');
-  const state = $('save-system-state');
-  if (state) {
-    state.textContent = '全部已保存 · Ctrl+S';
-    state.classList.remove('dirty');
-  }
 }
 for (const panel of document.querySelectorAll('[data-sys-panel]')) {
   panel.addEventListener('input', (e) => {

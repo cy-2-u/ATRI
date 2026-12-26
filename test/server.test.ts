@@ -538,7 +538,8 @@ test('管理页/路由配对：备用渠道按钮在 HTML 与 app.js 两端成�
   }
   assert.ok(js.includes('renderFootprint()'), '失败记录应由系统页状态区触发');
   assert.ok(js.includes('toggleSandboxDir'), '沙箱目录折叠逻辑缺失');
-  assert.ok(html.includes('id="save-system"') && !html.includes('system-topbar-save'));
+  assert.ok(!html.includes('id="save-system"') && !html.includes('system-topbar-save'));
+  assert.ok(html.includes('id="save-system-float"') && html.includes('id="system-savebar"'));
   assert.ok(js.includes('saveSystemConfig') && js.includes('discard-system'));
   assert.ok(!js.includes('Object.defineProperty(dd'), '不应再用 defineProperty 包下拉 onchange');
   assert.ok(js.includes('/api/chat-media/'), '对话应渲染收到的原图');

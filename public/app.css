@@ -2466,15 +2466,6 @@ input.check,
   margin-left: auto;
 }
 
-.sys-head-actions #save-system {
-  flex: 0 0 auto;
-  min-width: 108px;
-}
-
-#save-system.attention {
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent);
-}
-
 .sys-search-wrap {
   flex: 0 1 320px;
   min-width: 200px;
@@ -2551,36 +2542,45 @@ input.check,
   max-width: 100%;
 }
 
-.sys-content {
-  min-width: 0;
-}
-
-.sys-nav-save {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 6px;
-  padding: 10px 6px 4px;
-  border-top: 1px solid var(--border-soft);
-}
-
-.sys-nav-save[hidden] {
-  display: none !important;
-}
-
-.sys-nav-save #save-system {
+/* 五个分区共用同一个外框尺寸：切分区时宽高不跳动，内容在各自面板内滚动。 */
+.view[data-panel='settings'] > .sys-shell {
   width: 100%;
+  max-width: 1180px;
+  margin-left: 0;
+  margin-right: auto;
 }
 
-.sys-save-state {
-  font-size: 11px;
-  color: var(--text-faint);
-  text-align: center;
+.sys-content {
+  width: 100%;
+  min-width: 0;
+  height: clamp(580px, calc(100dvh - 205px), 980px);
 }
 
-.sys-save-state.dirty {
-  color: var(--accent);
-  font-weight: 600;
+.sys-panel {
+  grid-template-columns: minmax(0, 1fr);
+  height: 100%;
+  max-width: 100% !important;
+  overflow-y: auto;
+  overflow-x: hidden;
+  align-content: start;
+  padding-right: 4px;
+  scrollbar-gutter: stable;
+  animation: sys-panel-in 150ms ease-out;
+}
+
+.sys-panel[data-sys-panel='sandbox'] {
+  max-width: 100%;
+}
+
+@keyframes sys-panel-in {
+  from {
+    opacity: 0.4;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .journal-loading {
@@ -3076,27 +3076,6 @@ input.check,
     display: none;
   }
 
-  .sys-nav-save {
-    flex-direction: row;
-    align-items: center;
-    margin-top: 0;
-    padding: 0 4px 0 8px;
-    border-top: 0;
-    border-left: 1px solid var(--border-soft);
-    position: sticky;
-    right: 0;
-    background: var(--surface-2);
-  }
-
-  .sys-nav-save #save-system {
-    width: auto;
-    white-space: nowrap;
-  }
-
-  .sys-save-state {
-    display: none;
-  }
-
   .sys-nav-item.selected {
     box-shadow: inset 0 -2px 0 var(--accent);
   }
@@ -3114,6 +3093,16 @@ input.check,
     bottom: calc(66px + env(safe-area-inset-bottom));
     border-radius: var(--radius);
     width: 100%;
+  }
+
+  .sys-content {
+    height: auto;
+  }
+
+  .sys-panel {
+    height: auto;
+    max-height: none;
+    overflow: visible;
   }
 
   .sys-head-actions {
