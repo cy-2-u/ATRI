@@ -688,7 +688,21 @@ async function refreshChat() {
       list,
       '还没有对话。她的第一句话会出现在这里——这里只读：她聊天的对象在微信那头，不在管理页里。',
     );
-  if (nearBottom || firstRender) list.scrollTop = list.scrollHeight;
+  if (nearBottom || firstRender) {
+    // 关掉 smooth 瞬移到底：smooth 从顶部滑到底要几百毫秒，图片异步加载撑高后还会停在半路。
+    list.style.scrollBehavior = 'auto';
+    const stickBottom = () => {
+      list.scrollTop = list.scrollHeight;
+    };
+    stickBottom();
+    requestAnimationFrame(() => {
+      stickBottom();
+      if (firstRender) setTimeout(stickBottom, 120);
+    });
+    for (const img of list.querySelectorAll('img')) {
+      if (!img.complete) img.addEventListener('load', stickBottom, { once: true });
+    }
+  }
 }
 
 function entryDate(at) {
@@ -2505,6 +2519,87 @@ document.addEventListener('keydown', (event) => {
 
 if (!SYS_SECTION_LABELS[sysSection]) sysSection = 'models';
 
+let usageCache = null;
+let usageInflight = null;
+
+function renderUsage(usage) {
+  const usageSig = JSON.stringify(usage);
+  if (usageSig === usageSnapshot) return;
+  usageSnapshot = usageSig;
+  const grid = $('usage-grid');
+  grid.replaceChildren();
+  const byDay = new Map();
+  for (const row of usage) {
+    const totals = byDay.get(row.day) ?? { calls: 0, input: 0, output: 0, cached: 0 };
+    totals.calls += row.calls;
+    totals.input += row.input;
+    totals.output += row.output;
+    totals.cached += row.cached;
+    byDay.set(row.day, totals);
+  }
+  if (!byDay.size) {
+    empty(grid, '还没有模型调用。');
+    $('usage-kpis').textContent = '';
+    $('usage-chart').replaceChildren();
+    return;
+  }
+  const grand = { calls: 0, input: 0, output: 0, cached: 0 };
+  const sorted = [...byDay.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  const mainOk = usage.filter((r) => r.purpose === 'primary').reduce((s, r) => s + r.calls, 0);
+  const mainFail = usage
+    .filter((r) => r.purpose === 'primary:failed')
+    .reduce((s, r) => s + r.calls, 0);
+  const fbOk = usage.filter((r) => r.purpose === 'fallback').reduce((s, r) => s + r.calls, 0);
+  const cacheRate = grandTotalCache(usage);
+  $('usage-kpis').textContent =
+    `7 天主渠道成功 ${mainOk} 次（失败 ${mainFail}） · 备用成功 ${fbOk} 次` +
+    (cacheRate ? ` · 前缀缓存命中 ${cacheRate}%` : '');
+  const chart = $('usage-chart');
+  chart.replaceChildren();
+  const maxIn = Math.max(...sorted.map(([, t]) => t.input), 1);
+  for (const [day, totals] of sorted) {
+    const col = el('div', undefined, 'usage-col');
+    const barWrap = el('div', undefined, 'usage-bar-wrap');
+    const bar = el('div', undefined, 'usage-bar');
+    bar.style.height = `${Math.max(4, Math.round((totals.input / maxIn) * 100))}%`;
+    bar.title = `${day}：输入 ${totals.input.toLocaleString('zh-CN')} tokens`;
+    barWrap.append(bar);
+    col.append(barWrap, el('span', day.slice(5).slice(3) + '日', 'usage-col-label'));
+    col.title = `${day} · ${totals.calls} 次调用 · 输入 ${(totals.input / 10000).toFixed(1)} 万 tokens`;
+    chart.append(col);
+  }
+  for (const [day, totals] of [...sorted].reverse()) {
+    grid.append(usageDayLine(day.slice(5).replace('-', '/'), totals, false));
+  }
+  for (const totals of byDay.values()) {
+    grand.calls += totals.calls;
+    grand.input += totals.input;
+    grand.output += totals.output;
+    grand.cached += totals.cached;
+  }
+  grid.append(usageDayLine('合计', grand, true));
+}
+
+// 模型用量独立拉取并缓存：不排在沙箱目录扫描/备份状态后面串行等，
+// 进系统页后就后台预热；进「运行状态」先秒显缓存，再后台静默更新。
+function refreshUsage() {
+  if (usageCache) renderUsage(usageCache);
+  else if (!usageSnapshot) empty($('usage-grid'), '正在统计模型用量…');
+  if (usageInflight) return usageInflight;
+  usageInflight = api('/api/usage?days=7')
+    .then((usage) => {
+      usageCache = usage;
+      if (currentTab === 'system') renderUsage(usage);
+    })
+    .catch(() => {
+      if (!usageCache) empty($('usage-grid'), '模型用量暂时读取失败，稍候自动重试。');
+    })
+    .finally(() => {
+      usageInflight = null;
+    });
+  return usageInflight;
+}
+
 async function refreshSystem() {
   const config = configCache ?? (await api('/api/config'));
   configCache = config;
@@ -2514,27 +2609,35 @@ async function refreshSystem() {
     setSystemSection(sysSection);
     markSystemClean();
   }
-  renderBackupState(await api('/api/backup').catch(() => null));
-  const backupText = $('backup-state')?.textContent || '';
-  $('sys-nav-backup-state').textContent = !config.webdav
-    ? '未开启 WebDAV'
-    : backupText.startsWith('上次备份')
-      ? '已备份 · ' + backupText.slice(5, 15)
-      : '已开启 WebDAV';
-  const sandbox = await api('/api/sandbox').catch(() => null);
-  if (sandbox) {
-    const state = sandbox.enabled
-      ? `${sandbox.usage.files} 个文件 · ${(sandbox.usage.bytes / 1024 / 1024).toFixed(1)} MB · ${sandbox.network}`
-      : '沙箱未启用（勾选「启用沙箱」并保存后，她才能跑命令）';
-    if (state !== sandboxMetaSnapshot) {
-      sandboxMetaSnapshot = state;
-      $('sandbox-state').textContent = state;
-    }
-    $('sys-nav-sandbox-state').textContent = sandbox.enabled
-      ? `${sandbox.usage.files} 个文件`
-      : '未启用';
-    await refreshSandboxExplorer(sandbox);
-  }
+  // 用量预热：进系统页就并发拉一次，不必等用户切到「运行状态」。
+  void refreshUsage();
+  api('/api/backup')
+    .catch(() => null)
+    .then((b) => {
+      renderBackupState(b);
+      const backupText = $('backup-state')?.textContent || '';
+      $('sys-nav-backup-state').textContent = !config.webdav
+        ? '未开启 WebDAV'
+        : backupText.startsWith('上次备份')
+          ? '已备份 · ' + backupText.slice(5, 15)
+          : '已开启 WebDAV';
+    });
+  api('/api/sandbox')
+    .then(async (sandbox) => {
+      if (!sandbox) return;
+      const state = sandbox.enabled
+        ? `${sandbox.usage.files} 个文件 · ${(sandbox.usage.bytes / 1024 / 1024).toFixed(1)} MB · ${sandbox.network}`
+        : '沙箱未启用（勾选「启用沙箱」并保存后，她才能跑命令）';
+      if (state !== sandboxMetaSnapshot) {
+        sandboxMetaSnapshot = state;
+        $('sandbox-state').textContent = state;
+      }
+      $('sys-nav-sandbox-state').textContent = sandbox.enabled
+        ? `${sandbox.usage.files} 个文件`
+        : '未启用';
+      await refreshSandboxExplorer(sandbox);
+    })
+    .catch(() => {});
   if (sysSection === 'senses') {
     const embeddings = await api('/api/embeddings').catch(() => null);
     $('embeddings-state').textContent = embeddings?.model
@@ -2542,65 +2645,7 @@ async function refreshSystem() {
       : '语义召回未启用——词面召回在工作。';
   }
   if (sysSection !== 'status') return;
-  const usage = await api('/api/usage?days=7');
-  const usageSig = JSON.stringify(usage);
-  if (usageSig !== usageSnapshot) {
-    usageSnapshot = usageSig;
-    const grid = $('usage-grid');
-    grid.replaceChildren();
-    // 按天一行（API 本来就带 day 维度，此前二次聚合成一条"主渠道"把
-    // 她每天的思考量全部抹平了）；尾部合计。
-    const byDay = new Map();
-    for (const row of usage) {
-      const totals = byDay.get(row.day) ?? { calls: 0, input: 0, output: 0, cached: 0 };
-      totals.calls += row.calls;
-      totals.input += row.input;
-      totals.output += row.output;
-      totals.cached += row.cached;
-      byDay.set(row.day, totals);
-    }
-    if (!byDay.size) {
-      empty(grid, '还没有模型调用。');
-      $('usage-kpis').textContent = '';
-      $('usage-chart').replaceChildren();
-    } else {
-      const grand = { calls: 0, input: 0, output: 0, cached: 0 };
-      const sorted = [...byDay.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1));
-      const mainOk = usage.filter((r) => r.purpose === 'primary').reduce((s, r) => s + r.calls, 0);
-      const mainFail = usage
-        .filter((r) => r.purpose === 'primary:failed')
-        .reduce((s, r) => s + r.calls, 0);
-      const fbOk = usage.filter((r) => r.purpose === 'fallback').reduce((s, r) => s + r.calls, 0);
-      const cacheRate = grandTotalCache(usage);
-      $('usage-kpis').textContent =
-        `7 天主渠道成功 ${mainOk} 次（失败 ${mainFail}） · 备用成功 ${fbOk} 次` +
-        (cacheRate ? ` · 前缀缓存命中 ${cacheRate}%` : '');
-      const chart = $('usage-chart');
-      chart.replaceChildren();
-      const maxIn = Math.max(...sorted.map(([, t]) => t.input), 1);
-      for (const [day, totals] of sorted) {
-        const col = el('div', undefined, 'usage-col');
-        const barWrap = el('div', undefined, 'usage-bar-wrap');
-        const bar = el('div', undefined, 'usage-bar');
-        bar.style.height = `${Math.max(4, Math.round((totals.input / maxIn) * 100))}%`;
-        bar.title = `${day}：输入 ${totals.input.toLocaleString('zh-CN')} tokens`;
-        barWrap.append(bar);
-        col.append(barWrap, el('span', day.slice(5).slice(3) + '日', 'usage-col-label'));
-        col.title = `${day} · ${totals.calls} 次调用 · 输入 ${(totals.input / 10000).toFixed(1)} 万 tokens`;
-        chart.append(col);
-      }
-      for (const [day, totals] of [...sorted].reverse()) {
-        grid.append(usageDayLine(day.slice(5).replace('-', '/'), totals, false));
-      }
-      for (const totals of byDay.values()) {
-        grand.calls += totals.calls;
-        grand.input += totals.input;
-        grand.output += totals.output;
-        grand.cached += totals.cached;
-      }
-      grid.append(usageDayLine('合计', grand, true));
-    }
-  }
+  await refreshUsage();
 }
 
 // ---------- 抽屉渲染 ----------
