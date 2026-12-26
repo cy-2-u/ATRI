@@ -379,6 +379,16 @@ export class Journal {
     ).run(key, encoded);
   }
 
+  hasEventKey(peer: string, eventKey: string): boolean {
+    if (!eventKey) return false;
+    return Boolean(
+      this.statement('SELECT 1 AS ok FROM kernel_events WHERE peer=? AND event_key=?').get(
+        peer,
+        eventKey,
+      ),
+    );
+  }
+
   receive(peer: string, eventKey: string, content: string, dueAt = this.now()): boolean {
     if (!eventKey) throw new TypeError('入站消息必须有去重标识');
     return this.transaction(() => {

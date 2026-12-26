@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ModelRouter, type Transport } from '../src/model/router.js';
-import { decode, encode } from '../src/model/http.js';
+import { decode, encode, httpTransport } from '../src/model/http.js';
 import { RequestError, type Completion, type Endpoint, type Message } from '../src/model/types.js';
 
 const endpoint = (model: string): Endpoint => ({
@@ -375,4 +375,39 @@ test('Responses 协议：output 数组解析文本、工具调用与用量', () 
     () => decode(config, { error: { message: 'upstream timeout' } } as never),
     (error: unknown) => retryable(error) && /upstream timeout/.test((error as Error).message),
   );
+});
+
+test('模型错误体限读 64KB：超大 HTML 错误页不会全量读进内存或撑爆报错', async () => {
+  const original = globalThis.fetch;
+  let cancelled = false;
+  globalThis.fetch = (async () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            new TextEncoder().encode('<html>Bad Gateway</html>' + 'a'.repeat(60_000)),
+          );
+          controller.enqueue(new TextEncoder().encode('b'.repeat(60_000)));
+          controller.enqueue(new TextEncoder().encode('c'.repeat(60_000)));
+          controller.close();
+        },
+        cancel() {
+          cancelled = true;
+        },
+      }),
+      { status: 502 },
+    )) as typeof fetch;
+  try {
+    await assert.rejects(
+      httpTransport(endpoint('m'), messages, [], { deadlineAt: Date.now() + 5000 }),
+      (error: unknown) => {
+        assert.ok(error instanceof RequestError);
+        assert.ok(error.message.length < 300, `错误消息不应带上整段 HTML：${error.message.length}`);
+        return true;
+      },
+    );
+    assert.equal(cancelled, true, '超限后应主动 cancel 流');
+  } finally {
+    globalThis.fetch = original;
+  }
 });

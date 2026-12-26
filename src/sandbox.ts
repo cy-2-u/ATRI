@@ -183,6 +183,9 @@ export class Sandbox {
   private readonly outputLimit: number;
   /** 窝已核对过（在跑、配置对得上）：进程活着期间不再每条命令 inspect。 */
   private nestReady = false;
+  /** 用量缓存：全树同步遍历在大目录下会卡住事件循环，不能每次写文件都扫一遍。
+   *  本实例的写/删/跑完命令会主动失效；外部在容器里改的文件最多 5 秒后反映。 */
+  private usageCache?: { at: number; value: { files: number; bytes: number } };
 
   constructor(
     rootDir: string,
@@ -207,6 +210,8 @@ export class Sandbox {
   /** 目录用量：每个字节都算——豁免 node_modules/.git 会让配额读零时
    *  磁盘已被填满。符号链接按链接本身计，不按它指向的外部文件。 */
   usage(): { files: number; bytes: number } {
+    const now = Date.now();
+    if (this.usageCache && now - this.usageCache.at < 5000) return this.usageCache.value;
     let files = 0,
       bytes = 0;
     const walk = (dir: string): void => {
@@ -224,12 +229,15 @@ export class Sandbox {
       }
     };
     if (existsSync(this.root)) walk(this.root);
-    return { files, bytes };
+    const value = { files, bytes };
+    this.usageCache = { at: now, value };
+    return value;
   }
 
   /** 清空沙箱内容但保留根目录本身：根目录可能是个挂载点（删挂载点要么
    *  EACCES 要么 EBUSY），根目录必须活着，清它的子项即可。 */
   clear(): void {
+    this.usageCache = undefined;
     if (!existsSync(this.root)) {
       mkdirSync(this.root, { recursive: true });
       return;
@@ -238,12 +246,22 @@ export class Sandbox {
       rmSync(join(this.root, entry.name), { recursive: true, force: true });
   }
 
-  /** 明显会爆配额的写入提前拒绝，模型立刻得到反馈。 */
-  private assertWithinQuota(extraBytes = 0): void {
+  /** 明显会爆配额的写入提前拒绝，模型立刻得到反馈。
+   *  overwritePath 传入时扣除该文件已有字节：覆盖写不是净新增，不能把旧文件也算进去误拒。 */
+  private assertWithinQuota(extraBytes = 0, overwritePath?: string): void {
     const limit = this.sizeLimit;
     if (!limit) return;
     const { bytes } = this.usage();
-    if (bytes + extraBytes > limit)
+    let replaced = 0;
+    if (overwritePath) {
+      try {
+        const stat = lstatSync(this.safePath(overwritePath), { throwIfNoEntry: false });
+        if (stat?.isFile()) replaced = stat.size;
+      } catch {
+        // 路径不存在或不可读按净新增处理。
+      }
+    }
+    if (bytes - replaced + extraBytes > limit)
       throw new SandboxLimitError(
         `你的工作目录满了（${(bytes / 1024 / 1024).toFixed(1)} MB / ${(limit / 1024 / 1024).toFixed(1)} MB）：删掉些不要的文件再写`,
       );
@@ -302,7 +320,8 @@ export class Sandbox {
   ): Promise<{ bytes: number; path: string }> {
     if (!this.enabled) throw new Error('你现在没有手：动不了文件');
     // 内容不限长：配额才是真边界。
-    this.assertWithinQuota(Buffer.byteLength(content));
+    this.assertWithinQuota(Buffer.byteLength(content), append ? undefined : path);
+    this.usageCache = undefined;
     const { fd, target } = this.openForWrite(path, append);
     try {
       writeFileSync(fd, content, 'utf8');
@@ -319,7 +338,8 @@ export class Sandbox {
   /** 写二进制（画笔产物的落盘）：与 write 同一套守卫，只是不做文本解码。 */
   async writeBytes(path: string, bytes: Buffer): Promise<{ bytes: number; path: string }> {
     if (!this.enabled) throw new Error('你现在没有手：动不了文件');
-    this.assertWithinQuota(bytes.length);
+    this.assertWithinQuota(bytes.length, path);
+    this.usageCache = undefined;
     const { fd, target } = this.openForWrite(path);
     try {
       writeFileSync(fd, bytes);
@@ -426,6 +446,7 @@ export class Sandbox {
    *  沙箱根本身不可删。 */
   async delete(path: string, recursive = false): Promise<{ deleted: number; path: string }> {
     if (!this.enabled) throw new Error('你现在没有手：动不了文件');
+    this.usageCache = undefined;
     const target = this.safePath(path);
     if (target === resolve(this.root)) throw new Error('工作目录本身不能删');
     const stat = lstatSync(target, { throwIfNoEntry: false });
@@ -454,6 +475,7 @@ export class Sandbox {
     if (!image) throw new Error('你现在没有能跑命令的电脑，做不了这件事');
     // 一条命令能一口气建很多文件：跑完再查，超了就让下一次调用被拦。
     const result = await this.dockerRun(image, trimmed, started, signal);
+    this.usageCache = undefined;
     if (result.ok) this.assertWithinQuota();
     return result;
   }

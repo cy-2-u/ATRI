@@ -191,6 +191,34 @@ test('工作目录满了：拒绝写入，话里带占用量', async () => {
   }
 });
 
+test('覆盖写不占额外配额：大文件原位重写不误报目录满，配额写删后即时反映', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'atri-workshop-'));
+  let limit = 100;
+  const sandbox = new Sandbox(join(root, 'sandbox'), {
+    enabled: () => true,
+    network: () => false,
+    sizeLimitBytes: () => limit,
+  });
+  try {
+    await sandbox.write('big.txt', 'x'.repeat(60));
+    // 旧代码按 60+60 > 100 拒绝覆盖写；扣除旧文件大小后 60 <= 100 应放行。
+    await sandbox.write('big.txt', 'y'.repeat(80));
+    assert.equal((await sandbox.read('big.txt')).content.length, 80);
+    // 追加是净新增：80 + 30 > 100 必须拒。
+    await assert.rejects(() => sandbox.write('big.txt', 'z'.repeat(30), true), /工作目录满了/);
+    await sandbox.write('big.txt', 'z'.repeat(15), true);
+    assert.equal((await sandbox.read('big.txt')).content.length, 95);
+    // 删除释放空间后立刻可写（usage 缓存已被主动失效，不等 TTL）。
+    await sandbox.delete('big.txt');
+    await sandbox.write('fresh.txt', 'q'.repeat(90));
+    assert.equal(sandbox.usage().bytes, 90);
+    limit = 50;
+    await assert.rejects(() => sandbox.write('small.txt', '1'), /工作目录满了/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('真 docker 在时跑一条 echo（冒烟，无 docker 则跳过）', async () => {
   const available = await new Promise<boolean>((resolve) => {
     const child = realSpawn('docker', ['version', '--format', 'ok'], {

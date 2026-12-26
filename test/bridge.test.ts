@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Journal } from '../src/storage/journal.js';
@@ -331,6 +331,71 @@ test('沙箱图片当表情发：sticker 带 path 读沙箱字节，坏图与未
     assert.ok(Array.isArray(disabled));
     assert.equal(disabled[0], 'failed');
     assert.match(disabled[1], /沙箱未启用/);
+  } finally {
+    await bridge.stop();
+    journal.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('长文带图入站：先截文字再序列化，media JSON 不被 12000 字硬切坏', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'atri-bridge-media-'));
+  const journal = new Journal(':memory:');
+  journal.setSetting('wechat:session', session);
+  journal.setSetting('wechat:contacts:acc', [{ address: 'him', context: 'ctx', approved: true }]);
+  const png = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.from('fake-image-payload'),
+  ]);
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes('/getupdates'))
+      return new Response(
+        JSON.stringify({
+          ret: 0,
+          msgs: [
+            {
+              message_type: 1,
+              from_user_id: 'him',
+              message_id: 'long-with-img',
+              item_list: [
+                { type: 1, text_item: { text: '长'.repeat(11950) } },
+                {
+                  type: 2,
+                  image_item: { media: { full_url: 'https://ilinkai.weixin.qq.com/pic/1' } },
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    if (url.includes('ilinkai.weixin.qq.com/pic/'))
+      return new Response(new Uint8Array(png), { status: 200 });
+    return new Response(JSON.stringify({ ret: 0 }), { status: 200 });
+  };
+  const bridge = new WechatBridge(journal, () => {}, {
+    stickers: {} as Stickers,
+    dataDir: root,
+    newClient: (s: WechatSession) => new WechatClient(s, fetcher),
+  });
+  const got: string[] = [];
+  try {
+    bridge.start({
+      receive: (_peer: string, _key: string, content: string) => {
+        got.push(content);
+        return true;
+      },
+    } as unknown as Runtime);
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && !got.length) await delay(5);
+    assert.equal(got.length, 1);
+    const parsed = JSON.parse(got[0]!) as { text: string; media: { path: string; mime: string }[] };
+    assert.equal(parsed.text.length, 11500);
+    assert.equal(parsed.media.length, 1);
+    assert.equal(parsed.media[0]!.mime, 'image/png');
+    assert.ok(existsSync(join(root, parsed.media[0]!.path)));
+    assert.ok(readFileSync(join(root, parsed.media[0]!.path)).equals(png));
   } finally {
     await bridge.stop();
     journal.close();

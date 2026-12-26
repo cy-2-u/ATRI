@@ -222,7 +222,12 @@ export function createServer(options: ServerOptions) {
     return reply.code(500).send({ error: '操作失败' });
   });
 
-  // 静态资源（管理页与表情目录）——路径锁定在各自根内。
+  // 静态资源压缩缓存：管理页 4 秒轮询的静态请求与 304 复验不再每次读盘 + 同步 gzip。
+  // 以 (mtimeMs, size) 判新鲜度，发布新文件后下一次请求自动重读。
+  const staticCache = new Map<
+    string,
+    { mtimeMs: number; size: number; etag: string; bytes: Buffer; gzipped?: Buffer }
+  >();
   app.get('/*', async (request, reply) => {
     if (request.url.startsWith('/api/') || request.url === '/healthz') return reply.callNotFound();
     const raw = request.url.split('?')[0]!;
@@ -254,21 +259,35 @@ export function createServer(options: ServerOptions) {
     const target = resolve(options.staticRoot, raw === '/' ? 'index.html' : raw.replace(/^\//, ''));
     if (target !== options.staticRoot && !target.startsWith(resolve(options.staticRoot) + sep))
       return reply.code(403).send({ error: '路径无效' });
-    if (!existsSync(target) || !statSync(target).isFile())
-      return reply.code(404).send({ error: '不存在' });
+    const stat = statSync(target, { throwIfNoEntry: false });
+    if (!stat?.isFile()) return reply.code(404).send({ error: '不存在' });
     // 文本资源 gzip（~1/4）+ ETag 304：管理页刷新只传空响应。
     const mime = MIME[extname(target)] ?? 'application/octet-stream';
-    const bytes = readFileSync(target);
-    const gzipped =
-      /^(text\/|application\/(json|javascript|xhtml))/i.test(mime) &&
-      String(request.headers['accept-encoding'] ?? '').includes('gzip');
-    const payload = gzipped ? gzipSync(bytes) : bytes;
-    const etag = `"${createHash('sha1').update(payload).digest('base64')}"`;
+    let cached = staticCache.get(target);
+    if (!cached || cached.mtimeMs !== stat.mtimeMs || cached.size !== stat.size) {
+      const bytes = readFileSync(target);
+      cached = {
+        mtimeMs: stat.mtimeMs,
+        size: stat.size,
+        etag: `"${createHash('sha1').update(bytes).digest('base64')}"`,
+        bytes,
+        gzipped: /^(text\/|application\/(json|javascript|xhtml))/i.test(mime)
+          ? gzipSync(bytes)
+          : undefined,
+      };
+      if (staticCache.size >= 64) staticCache.delete(staticCache.keys().next().value!);
+      staticCache.set(target, cached);
+    }
+    const useGzip =
+      Boolean(cached.gzipped) && String(request.headers['accept-encoding'] ?? '').includes('gzip');
+    const etag = useGzip
+      ? `"${createHash('sha1').update(cached.gzipped!).digest('base64')}"`
+      : cached.etag;
     reply.header('etag', etag).header('vary', 'accept-encoding');
     if (request.headers['if-none-match'] === etag) return reply.code(304).send();
     reply.header('content-type', mime);
-    if (gzipped) reply.header('content-encoding', 'gzip');
-    return reply.send(payload);
+    if (useGzip) reply.header('content-encoding', 'gzip');
+    return reply.send(useGzip ? cached.gzipped! : cached.bytes);
   });
 
   app.get('/healthz', async () => ({ ok: true }));
@@ -622,12 +641,11 @@ ${
         ['received', 'said', 'diary', 'muse', 'failure', 'experienced', 'attempted'].includes(kind),
       );
     // kinds=failure 单独放开 200 条以内：运行足迹面板只拉失败记录。
-    const limit = Number((request.query as { limit?: string } | undefined)?.limit ?? 500);
-    return options.journal.events(
-      peer,
-      kinds.length ? kinds : undefined,
-      Number.isFinite(limit) ? limit : 500,
-    );
+    const rawLimit = Number((request.query as { limit?: string } | undefined)?.limit ?? 500);
+    const limit = Number.isFinite(rawLimit)
+      ? Math.max(1, Math.min(2000, Math.floor(rawLimit)))
+      : 500;
+    return options.journal.events(peer, kinds.length ? kinds : undefined, limit);
   });
   app.get('/api/memories', async (request) => {
     const peer = (request.query as { peer?: string } | undefined)?.peer || firstPeer();
@@ -758,9 +776,14 @@ ${
     try {
       const { bytes, path: rel } = await options.sandbox.readFile(path, 32 * 1024 * 1024);
       const mime = sandboxMime(rel);
-      // SVG 同源直开可执行脚本：图片预览与下载一律当附件或强制安全类型，防 XSS。
+      // SVG 与 HTML 同源直开可执行脚本：图片预览与下载一律当附件或强制安全类型；
+      // HTML 加 sandbox CSP，即便直接开新标签访问也禁掉脚本与同源权限（不影响 <img> 图片预览）。
       const safeMime = mime.startsWith('image/svg') ? 'text/plain; charset=utf-8' : mime;
       reply.header('content-type', safeMime);
+      reply.header(
+        'content-security-policy',
+        "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'",
+      );
       reply.header('cache-control', 'private, max-age=15');
       if (q?.download)
         reply.header(

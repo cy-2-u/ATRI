@@ -677,15 +677,23 @@ let shuttingDown = false;
 async function shutdown(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
+  // 优雅收口若卡在某个悬挂请求上，不能拖住容器重启：8 秒强制收尾。
+  const hardExit = setTimeout(() => process.exit(1), 8000);
+  hardExit.unref();
   try {
     // 先关 HTTP（等在途请求收尾），再停心跳与桥，最后落库收口。
     await app.close();
     await runtime.stop();
     await bridge.stop();
     journal.close();
+  } catch (error) {
+    onError(error);
   } finally {
+    clearTimeout(hardExit);
     process.exit(0);
   }
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+// 游离 Promise 拒决不把长驻进程直接打死：记错误日志，主循环照常活着。
+process.on('unhandledRejection', (reason) => onError(reason));

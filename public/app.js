@@ -84,6 +84,8 @@ function clearSessionUi() {
   fillPersonaForm.done = false;
   fillSystemForm.done = false;
   markSystemClean();
+  usageCache = null;
+  usageSnapshot = '';
   sandboxPreviewData = null;
   sandboxSelectedFile = '';
   sandboxExplorerInitialized = false;
@@ -96,11 +98,19 @@ function clearSessionUi() {
   for (const drawer of document.querySelectorAll('.drawer')) drawer.hidden = true;
 }
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    method: options.method ?? 'GET',
-    headers: options.body ? { 'content-type': 'application/json' } : undefined,
-    body: options.body ? JSON.stringify(options.body) : undefined,
-  });
+  // 默认 60s 超时：后端卡死时界面不能永远挂着「加载中」，下一轮轮询还能自己恢复。
+  let response;
+  try {
+    response = await fetch(path, {
+      method: options.method ?? 'GET',
+      headers: options.body ? { 'content-type': 'application/json' } : undefined,
+      body: options.body ? JSON.stringify(options.body) : undefined,
+      signal: AbortSignal.timeout(options.timeoutMs ?? 60_000),
+    });
+  } catch (error) {
+    if (error?.name === 'TimeoutError') throw new Error('请求超时，稍后再试');
+    throw error;
+  }
   if (response.status === 401 && authenticated) {
     clearSessionUi();
     $('dashboard').hidden = true;
@@ -381,18 +391,25 @@ document.addEventListener('keydown', (event) => {
 
 function startPolling() {
   clearInterval(pollTimer);
+  let inFlight = false;
   pollTick = async () => {
-    if (document.hidden) return;
-    const results = await refreshCurrent();
-    // 断线可见：网络层失败（非登录过期）显示横幅，恢复即撤——
-    // 空白页不解释自己是失职。
-    const offline = results.some(
-      (r) =>
-        r.status === 'rejected' &&
-        !(r.reason instanceof Error && r.reason.message.includes('登录已过期')),
-    );
-    const banner = $('offline-banner');
-    if (banner) banner.hidden = !offline;
+    // 慢接口未完成时跳过这一拍：4 秒一到就叠一批并发请求会把服务端与浏览器都压垮。
+    if (document.hidden || inFlight) return;
+    inFlight = true;
+    try {
+      const results = await refreshCurrent();
+      // 断线可见：网络层失败（非登录过期）显示横幅，恢复即撤——
+      // 空白页不解释自己是失职。
+      const offline = results.some(
+        (r) =>
+          r.status === 'rejected' &&
+          !(r.reason instanceof Error && r.reason.message.includes('登录已过期')),
+      );
+      const banner = $('offline-banner');
+      if (banner) banner.hidden = !offline;
+    } finally {
+      inFlight = false;
+    }
   };
   if (!pollVisibleBound) {
     pollVisibleBound = true;
@@ -2415,76 +2432,11 @@ function setSystemSection(name) {
 }
 
 for (const item of document.querySelectorAll('.sys-nav-item'))
-  item.onclick = () => {
-    $('system-search').value = '';
-    clearSystemSearchFilter();
-    setSystemSection(item.dataset.sys);
-  };
-
-function clearSystemSearchFilter() {
-  for (const field of document.querySelectorAll('#view-system .sys-search-hit'))
-    field.classList.remove('sys-search-hit');
-}
-
-$('system-search').addEventListener('input', (e) => {
-  const q = e.target.value.trim().toLowerCase();
-  clearSystemSearchFilter();
-  if (!q) {
-    setSystemSection(sysSection);
-    return;
-  }
-  let firstPanel = null;
-  let firstField = null;
-  let hits = 0;
-  for (const panel of document.querySelectorAll('[data-sys-panel]')) {
-    if (panel.dataset.sysPanel === 'sandbox' || panel.dataset.sysPanel === 'status') continue;
-    for (const field of panel.querySelectorAll('.field')) {
-      // 只跳过自己所在字段组被折叠隐藏的项（整个面板本来就是 hidden 切换的，不能按面板判隐藏）。
-      let group = field.parentElement;
-      let groupHidden = false;
-      while (group && group !== panel) {
-        if (group.hidden) {
-          groupHidden = true;
-          break;
-        }
-        group = group.parentElement;
-      }
-      if (groupHidden) continue;
-      const text = field.textContent.toLowerCase();
-      const input = field.querySelector('input, textarea');
-      if (
-        text.includes(q) ||
-        String(input?.placeholder || '')
-          .toLowerCase()
-          .includes(q)
-      ) {
-        hits++;
-        field.classList.add('sys-search-hit');
-        if (!firstPanel) {
-          firstPanel = panel.dataset.sysPanel;
-          firstField = input || field;
-        }
-        let node = field.parentElement;
-        while (node && node !== panel) {
-          if (node.tagName === 'DETAILS') node.open = true;
-          node = node.parentElement;
-        }
-      }
-    }
-  }
-  const sub = $('system-intro-sub');
-  if (firstPanel) {
-    setSystemSection(firstPanel);
-    if (sub) sub.textContent = `搜索「${q}」：找到 ${hits} 项相关设置（清空搜索框返回）`;
-    if (firstField && firstField.focus) setTimeout(() => firstField.focus(), 0);
-  } else if (sub) {
-    sub.textContent = `没有找到与「${q}」相关的设置项。`;
-  }
-});
+  item.onclick = () => setSystemSection(item.dataset.sys);
 
 // 未保存追踪：平时不出现保存按钮，有改动时才亮出吸底保存条。
 const systemDirtyIds = new Set();
-const SYSTEM_NON_CONFIG_IDS = new Set(['sandbox-search', 'sandbox-editor', 'system-search']);
+const SYSTEM_NON_CONFIG_IDS = new Set(['sandbox-search', 'sandbox-editor']);
 function markSystemDirty(id) {
   if (id && !SYSTEM_NON_CONFIG_IDS.has(id)) systemDirtyIds.add(id);
   const bar = $('system-savebar');

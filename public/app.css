@@ -2458,30 +2458,6 @@ input.check,
   max-width: none !important;
 }
 
-.sys-head-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-left: auto;
-}
-
-.sys-search-wrap {
-  flex: 0 1 320px;
-  min-width: 200px;
-}
-
-.sys-search-wrap input {
-  width: 100%;
-  padding: 8px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  font-size: 13px;
-}
-
 .sys-shell {
   display: grid;
   grid-template-columns: 210px minmax(0, 1fr);
@@ -2636,13 +2612,6 @@ input.check,
 
 .advanced-block[open] summary {
   margin-bottom: 10px;
-}
-
-.sys-search-hit {
-  outline: 2px solid var(--accent-2);
-  outline-offset: 3px;
-  background: var(--accent-soft);
-  border-radius: var(--radius-sm);
 }
 
 /* ── 沙箱文件管理器：左树右预览 ───────────────────────── */
@@ -3103,16 +3072,6 @@ input.check,
     height: auto;
     max-height: none;
     overflow: visible;
-  }
-
-  .sys-head-actions {
-    width: 100%;
-    margin-left: 0;
-  }
-
-  .sys-head-actions .sys-search-wrap {
-    flex: 1 1 180px;
-    min-width: 0;
   }
 
   .savebar-btns {

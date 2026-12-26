@@ -525,7 +525,6 @@ test('管理页/路由配对：备用渠道按钮在 HTML 与 app.js 两端成�
     'sandbox-new-folder',
     'sandbox-new-file',
     'sandbox-upload-btn',
-    'system-search',
     'channel-health',
     'footprint-panel',
     'primary-channel-pill',
@@ -533,7 +532,13 @@ test('管理页/路由配对：备用渠道按钮在 HTML 与 app.js 两端成�
     assert.ok(html.includes(`id="${id}"`), `index.html 缺 #${id}`);
     assert.ok(js.includes(`'${id}'`) || js.includes(`"${id}"`), `app.js 未绑定 #${id}`);
   }
-  for (const dead of ['sandbox-mode-list', 'sandbox-mode-grid', 'sandboxViewMode', 'tool-stats']) {
+  for (const dead of [
+    'sandbox-mode-list',
+    'sandbox-mode-grid',
+    'sandboxViewMode',
+    'tool-stats',
+    'system-search',
+  ]) {
     assert.ok(!html.includes(dead) && !js.includes(dead), `不应再保留已删除的 ${dead}`);
   }
   assert.ok(js.includes('renderFootprint()'), '失败记录应由系统页状态区触发');
@@ -769,5 +774,59 @@ test('对话原图：/api/chat-media/:name 只发白名单位图，拒绝越界�
     }
   } finally {
     rmSync(mediaDir, { recursive: true, force: true });
+  }
+});
+
+test('静态资源 gzip 与 ETag 304 缓存、/api/events limit 收口、沙箱 HTML 响应 CSP 隔离', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'atri-sbx-html-'));
+  writeFileSync(join(root, 'evil.html'), '<script>fetch("/api/config")</script>');
+  const sandbox = new Sandbox(root, {
+    enabled: () => true,
+    network: () => false,
+    sizeLimitBytes: () => 32 * 1024 * 1024,
+  });
+  const env = await fixture(undefined, undefined, sandbox);
+  try {
+    const headers = { cookie: env.cookie };
+    const gz1 = await env.app.inject({
+      url: '/package.json',
+      headers: { ...headers, 'accept-encoding': 'gzip' },
+    });
+    assert.equal(gz1.statusCode, 200);
+    assert.equal(gz1.headers['content-encoding'], 'gzip');
+    const etag = String(gz1.headers.etag);
+    assert.ok(etag);
+    const revalidate = await env.app.inject({
+      url: '/package.json',
+      headers: { ...headers, 'accept-encoding': 'gzip', 'if-none-match': etag },
+    });
+    assert.equal(revalidate.statusCode, 304);
+    assert.equal(revalidate.body.length, 0);
+    const plain = await env.app.inject({
+      url: '/package.json',
+      headers: { ...headers, 'accept-encoding': 'identity' },
+    });
+    assert.equal(plain.statusCode, 200);
+    assert.equal(plain.headers['content-encoding'], undefined);
+
+    for (const rawLimit of ['-5', '99999999', 'abc']) {
+      const ev = await env.app.inject({
+        url: `/api/events?limit=${rawLimit}`,
+        headers,
+      });
+      assert.equal(ev.statusCode, 200, rawLimit);
+      assert.ok(Array.isArray(ev.json()));
+    }
+
+    const html = await env.app.inject({
+      url: '/api/sandbox/raw?path=evil.html',
+      headers,
+    });
+    assert.equal(html.statusCode, 200);
+    const csp = String(html.headers['content-security-policy'] ?? '');
+    assert.ok(csp.includes('sandbox') && csp.includes("default-src 'none'"), csp);
+  } finally {
+    await env.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

@@ -325,7 +325,30 @@ export async function httpTransport(
             ),
           )
         : undefined;
-      const bodyText = await response.text().catch(() => '');
+      // 错误体也限量读：异常上游吐超大 HTML/二进制错误页不能全量进内存。
+      let bodyText = '';
+      const reader = response.body?.getReader();
+      if (reader) {
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        try {
+          for (;;) {
+            const next = await reader.read();
+            if (next.done) break;
+            chunks.push(next.value);
+            size += next.value.length;
+            if (size >= 64 * 1024) {
+              await reader.cancel().catch(() => {});
+              break;
+            }
+          }
+          bodyText = Buffer.concat(chunks).toString('utf8');
+        } catch {
+          /* 读一半断开就按已读部分展示 */
+        } finally {
+          reader.releaseLock();
+        }
+      }
       let reason = bodyText.replace(/\s+/g, ' ').trim();
       try {
         const parsed = object(JSON.parse(bodyText));

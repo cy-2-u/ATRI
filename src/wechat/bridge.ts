@@ -228,6 +228,8 @@ export class WechatBridge {
           throw new Error('微信消息批次无效');
         for (const [index, message] of (result.msgs ?? []).entries())
           await this.receive(message, cursor, index);
+        const nextCursor =
+          typeof result.get_updates_buf === 'string' ? result.get_updates_buf : cursor;
         if (typeof result.get_updates_buf === 'string')
           this.journal.setSetting(key, result.get_updates_buf);
         this.state = {
@@ -235,10 +237,14 @@ export class WechatBridge {
           status: this.loginTask ? this.state.status : '已连接',
           lastPollAt: Date.now(),
         };
-        if (result.msgs?.length) idleMs = 250;
-        else {
-          await new Promise((resolve) => setTimeout(resolve, idleMs));
-          idleMs = Math.min(2000, idleMs * 2);
+        if (result.msgs?.length && nextCursor !== cursor) {
+          idleMs = 250;
+          // 让出宏任务：立即自旋的 resolved Promise 会让定时器与 abort 信号永远排不上队。
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        } else {
+          // 空批正常退避；游标未推进却反复吐消息（上游异常重投）也退避，不能裸奔死循环。
+          await new Promise((resolve) => setTimeout(resolve, result.msgs?.length ? 1000 : idleMs));
+          if (!result.msgs?.length) idleMs = Math.min(2000, idleMs * 2);
         }
       } catch (error) {
         if (signal.aborted) return;
@@ -287,6 +293,11 @@ export class WechatBridge {
     }
     if (changed) this.saveContacts(contacts);
     if (!contact.approved) return;
+    // 幂等前置：上游重投或游标尚未推进时同一条会再来一遍——先查重，
+    // 免得每轮都重新下载图片、落新文件制造孤儿垃圾，或把门状态按旧消息拨回。
+    const key = messageKey(message, cursor, index);
+    const peer = this.peer(contact.address);
+    if (this.journal.hasEventKey(peer, key)) return;
     // 他开口了：门重新开——新的回复额度是跟着他的消息来的。
     this.setDoor(false);
 
@@ -328,9 +339,12 @@ export class WechatBridge {
         media.push({ path: `media/${name}`, mime: file.mime });
       }
     }
-    const content = media.length ? JSON.stringify({ text, media }) : text;
-    const key = messageKey(message, cursor, index);
-    this.runtime?.receive(this.peer(contact.address), key, content.slice(0, 12000));
+    // 先截 text 再序列化：直接对 JSON 字符串 slice 会把 media 结构从中间切断，
+    // 长文带图时 JSON.parse 失败，管理页只能显示残缺 JSON 文本。
+    const content = media.length
+      ? JSON.stringify({ text: text.slice(0, 11500), media })
+      : text.slice(0, 12000);
+    this.runtime?.receive(peer, key, content);
   }
 
   /** 对方的"输入中"指示：气泡到达前的打字感。 */
