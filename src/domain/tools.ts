@@ -529,7 +529,22 @@ export function lifeTools(
         async execute(args) {
           const tid = text(args.tid, 'tid');
           const pid = args.pid ? text(args.pid, 'pid') : undefined;
-          return withNotices(tieba.like(tid, pid).then(() => ({ liked: true })));
+          // 点赞接口在部分贴吧风控下会连续报 300000：熔断 6 小时，别让模型
+          // 每拍都撞同一个坏接口刷失败经历。
+          const cooldownUntil = Number(journal.setting<number>('tieba:like-cooldown', 0));
+          if (cooldownUntil > now())
+            return { liked: false, silent: true, note: '贴吧点赞接口这阵子不稳，先不点了' };
+          try {
+            await tieba.like(tid, pid);
+          } catch (error) {
+            journal.setSetting('tieba:like-cooldown', now() + 6 * 3_600_000);
+            return {
+              liked: false,
+              note: `点赞暂时没成功（${error instanceof Error ? error.message.slice(0, 60) : '平台拒绝了'}），今天先别反复点`,
+            };
+          }
+          journal.setSetting('tieba:like-cooldown', 0);
+          return withNotices(Promise.resolve({ liked: true }));
         },
         mutates: true,
       },
@@ -542,7 +557,7 @@ export function lifeTools(
     definition: {
       name: 'send_sms',
       description:
-        '给他发一条短信（手机通知，会响铃）：微信发不出去，或者你气得不想在微信里好好说的时候用——短，狠一点也行，一句话。会响铃，所以深夜别发。',
+        '给他发一条短信（手机通知，会响铃）：微信发不出去，或者你气得不想在微信里好好说的时候用——短，狠一点也行，一句话。23:00–08:00 深夜硬禁会报错，别在夜里调。',
       parameters: {
         type: 'object',
         properties: { content: { type: 'string', description: '短信内容，一句话' } },
@@ -630,10 +645,15 @@ export function lifeTools(
       {
         definition: {
           name: 'write_file',
-          description: '在工作目录里写一个文本文件。',
+          description:
+            '在工作目录里写一个文本文件（直接落盘、不经过 shell，写笔记/草稿/脚本优先用它而不是 echo 重定向）。append=true 时追加到文件末尾，适合往日记或清单里添一行。',
           parameters: {
             type: 'object',
-            properties: { path: { type: 'string' }, content: { type: 'string' } },
+            properties: {
+              path: { type: 'string' },
+              content: { type: 'string' },
+              append: { type: 'boolean', description: 'true 追加到末尾；缺省覆盖写入' },
+            },
             required: ['path', 'content'],
             additionalProperties: false,
           },
@@ -642,6 +662,7 @@ export function lifeTools(
           return sandbox.write(
             text(args.path, 'path'),
             typeof args.content === 'string' ? args.content : '',
+            args.append === true,
           );
         },
         mutates: true,
@@ -944,8 +965,8 @@ const HAND_AND_EYE = [
   'publish',
 ] as const;
 
-/** 她的世界（贴吧）工具组：挂在 chat/beat——像人一样，聊天时、独处时
- *  想逛就逛，没有专门的「出门拍」。回帖的闸与熔断都在 Tieba 内收口。 */
+/** 她的世界（贴吧）工具组：独处拍随便逛、回帖、签到；聊天轮只留「看一眼」
+ *  和「点个赞」，回帖/sign 这种容易把聊天打断跑题的动作留给 beat。 */
 const HER_WORLD = [
   'tieba_browse',
   'tieba_read',
@@ -962,7 +983,8 @@ export const TOOL_SETS = {
     'read_wall',
     'react',
     ...HAND_AND_EYE,
-    ...HER_WORLD,
+    'tieba_browse',
+    'tieba_read',
     'say',
   ],
   beat: [

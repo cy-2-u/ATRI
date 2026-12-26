@@ -48,9 +48,21 @@ export type Transport = (
   options: RequestOptions,
 ) => Promise<Completion>;
 
+/** 渠道 400 拒绝 json_schema（中转或上游不支持结构化输出）时，本渠道在该指纹
+ *  下摘掉 schema 继续问（system 协议仍然要求 JSON 正文，Mind 侧另有 JSON 提取
+ *  与一次结构修复兜底）。按模型缓存结果，同渠道后续请求直接不带 schema，省掉
+ *  每次都先撞一次 400 的延迟。 */
+const SCHEMA_REJECTED = '渠道不认结构化输出';
+function schemaRejected(error: unknown): boolean {
+  return (
+    error instanceof RequestError && error.status === 400 && error.message.includes(SCHEMA_REJECTED)
+  );
+}
+
 // 路由器与进程同寿命；熔断只属于渠道，不限制她是否思考或表达。
 export class ModelRouter implements Model {
   private state?: State;
+  private readonly schemaUnsupported = new Set<string>();
   private readonly now: () => number;
   private readonly sleep: NonNullable<RouterOptions['sleep']>;
 
@@ -91,12 +103,17 @@ export class ModelRouter implements Model {
     retries = endpoint.retries,
   ): Promise<Completion> {
     checkRequest(endpoint, messages, tools);
+    const fingerprint = this.fingerprint(endpoint);
+    let requestOptions =
+      options.schema && this.schemaUnsupported.has(fingerprint)
+        ? { ...options, schema: undefined }
+        : options;
     let failure: unknown;
     for (let index = 0; index <= retries; index++) {
-      abortCheck(options, this.now());
+      abortCheck(requestOptions, this.now());
       try {
-        const completion = await this.transport(endpoint, messages, tools, options);
-        abortCheck(options, this.now());
+        const completion = await this.transport(endpoint, messages, tools, requestOptions);
+        abortCheck(requestOptions, this.now());
         const result = { ...completion, channel, model: endpoint.model };
         this.options.observe?.({ channel, model: endpoint.model, completion: result });
         return result;
@@ -104,6 +121,12 @@ export class ModelRouter implements Model {
         options.signal?.throwIfAborted();
         if (this.now() >= options.deadlineAt) throw error;
         failure = error;
+        if (schemaRejected(error) && requestOptions.schema) {
+          this.schemaUnsupported.add(fingerprint);
+          requestOptions = { ...requestOptions, schema: undefined };
+          index--;
+          continue;
+        }
         if (!(error instanceof RequestError) || !error.retryable || index >= retries) break;
         const backoff =
           error.retryAfterMs ??

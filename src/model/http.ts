@@ -18,13 +18,28 @@ const array = (value: unknown): ObjectValue[] => (Array.isArray(value) ? value :
 const count = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : 0;
 
-function argumentsOf(value: unknown): Record<string, unknown> {
-  if (typeof value !== 'string') return object(value);
+function parseJsonLoose(text: string): unknown {
   try {
-    return object(JSON.parse(value));
+    return JSON.parse(text);
   } catch {
+    // 模型偶发在参数前后裹代码块或一句解释：截取首个平衡大括号段再试一次。
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(text.slice(start, end + 1));
+      } catch {
+        /* 交给上层报可重试协议错误 */
+      }
+    }
     throw new RequestError('模型工具参数不是有效 JSON', 'protocol');
   }
+}
+
+function argumentsOf(value: unknown): Record<string, unknown> {
+  if (value === undefined || value === null || value === '') return {};
+  const parsed = typeof value === 'string' ? parseJsonLoose(value) : value;
+  return object(parsed);
 }
 
 /** 结构化输出的请求体片段：两种协议各写各的，语义相同（schema 约束正文）。 */
@@ -170,15 +185,22 @@ export function encode(
 }
 
 export function decode(endpoint: Endpoint, data: ObjectValue): Completion {
-  // OpenAI 系协议的惯例：上游故障被中转包成 HTTP 200 + 错误体（线上实录：
-  // 请求发出 37 秒后拿回一个没有 output 的对象）。当成可重试的渠道故障
-  // 交给路由器，而不是让这一轮直接死掉。
-  if (data.error !== undefined)
-    throw new RequestError(
-      `模型渠道返回错误：${String(object(data.error).message ?? data.error).slice(0, 200)}`,
-      'http',
-      502,
-    );
+  // OpenAI 系协议的惯例：上游故障被中转包成 HTTP 200 + 错误体。注意中转
+  // 常在正常响应里带 `"error": null`（甚至空字符串），只有真错误才算失败。
+  if (
+    data.error !== undefined &&
+    data.error !== null &&
+    data.error !== '' &&
+    data.error !== false
+  ) {
+    const detail =
+      object(data.error).message !== undefined
+        ? String(object(data.error).message)
+        : typeof data.error === 'string'
+          ? data.error
+          : JSON.stringify(data.error);
+    throw new RequestError(`模型渠道返回错误：${detail.slice(0, 200)}`, 'http', 502);
+  }
   let text = '';
   let calls: Call[] = [];
   let input = 0,
@@ -206,10 +228,19 @@ export function decode(endpoint: Endpoint, data: ObjectValue): Completion {
     output = count(usage.output_tokens);
     cached = count(usage.input_tokens_details?.cached_tokens);
   } else {
-    const message = array(data.choices)[0]?.message;
+    const choice = array(data.choices)[0];
+    const message = choice?.message;
     if (!message || typeof message !== 'object')
-      throw new RequestError('OpenAI 响应缺少 message', 'protocol');
+      throw new RequestError(
+        `OpenAI 响应缺少 message（${Object.keys(data).slice(0, 8).join(',') || '空对象'}）`,
+        'protocol',
+      );
     text = typeof message.content === 'string' ? message.content : '';
+    // 部分中转把 content 给成 content-parts 数组而非字符串。
+    if (!text && Array.isArray(message.content))
+      text = message.content
+        .map((part: ObjectValue) => (typeof part?.text === 'string' ? part.text : ''))
+        .join('');
     calls = array(message.tool_calls).map((call) => ({
       id: String(call.id ?? randomUUID()),
       name: String(call.function?.name ?? ''),
@@ -224,7 +255,11 @@ export function decode(endpoint: Endpoint, data: ObjectValue): Completion {
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .replace(/<\/?think>/gi, '')
     .trim();
-  if (!text && !calls.length) throw new RequestError('模型没有返回正文或工具调用', 'protocol');
+  if (!text && !calls.length)
+    throw new RequestError(
+      `模型没有返回正文或工具调用（finish_reason=${String(data.choices?.[0]?.finish_reason ?? data.status ?? 'unknown')}）`,
+      'protocol',
+    );
   if (calls.some((call) => !call.name || !call.id))
     throw new RequestError('模型工具调用缺少标识', 'protocol');
   return {
@@ -290,10 +325,26 @@ export async function httpTransport(
             ),
           )
         : undefined;
-      await response.body?.cancel();
+      const bodyText = await response.text().catch(() => '');
+      let reason = bodyText.replace(/\s+/g, ' ').trim();
+      try {
+        const parsed = object(JSON.parse(bodyText));
+        if (parsed.error !== undefined) {
+          const message = object(parsed.error).message;
+          reason = String(message ?? parsed.error.message ?? JSON.stringify(parsed.error));
+        }
+      } catch {
+        /* 非 JSON 错误体原样截断展示 */
+      }
+      reason = reason.slice(0, 200);
+      const schemaRejected =
+        response.status === 400 &&
+        (request.body.response_format !== undefined || request.body.text !== undefined) &&
+        /response_format|json_schema|structured|schema|text\.format|not support|unsupported|invalid.*format/i.test(
+          bodyText,
+        );
       throw new RequestError(
-        // 400 多半是渠道不认这份请求（例如结构化输出）：不降级、不重试，如实报给管理页。
-        `模型渠道返回 HTTP ${response.status}${response.status === 400 ? '（渠道不认这份请求——若它不支持结构化输出，换一个支持的渠道）' : ''}`,
+        `模型渠道返回 HTTP ${response.status}${schemaRejected ? '（渠道不认结构化输出）' : ''}${reason ? `：${reason}` : ''}`,
         'http',
         response.status,
         Number.isFinite(retryAfterMs) ? retryAfterMs : undefined,

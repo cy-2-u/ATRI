@@ -76,7 +76,8 @@ test('窝的启动参数：锁真身（名字、自拉起、以 node 跑、三�
   assert.equal(spec[spec.indexOf('--user') + 1], 'node');
   assert.ok(spec.includes('--cap-drop=ALL'));
   assert.ok(spec.includes('--security-opt=no-new-privileges'));
-  assert.ok(spec.includes('--pids-limit=64'));
+  assert.ok(spec.includes('--init'), 'PID 1 是 init 收割僵尸');
+  assert.ok(spec.includes('--pids-limit=256'));
   // 内存限随设置：她配置的 memoryLimitMb 进容器，0 = 不限。
   assert.equal(spec[spec.indexOf('--memory') + 1], '2048m');
   assert.ok(spec.includes('--cpus=1'));
@@ -118,6 +119,8 @@ test('窝的重建判定：镜像换了、家没挂、任一配置改了都算�
     home: '/srv/data/nest-home',
     memoryBytes: 2048 * 1024 * 1024,
     tz: 'Asia/Shanghai',
+    init: true,
+    pidsLimit: 256,
   };
   assert.equal(
     nestIsStale(fresh, want),
@@ -132,6 +135,8 @@ test('窝的重建判定：镜像换了、家没挂、任一配置改了都算�
     { home: '/elsewhere/nest-home' },
     { memoryBytes: 0 },
     { tz: 'UTC' },
+    { init: false },
+    { pidsLimit: 64 },
   ])
     assert.equal(nestIsStale({ ...fresh, ...changed }, want), true, JSON.stringify(changed));
   // 镜像刚拉失败、还没到本地：重建也会失败，旧窝先住着。

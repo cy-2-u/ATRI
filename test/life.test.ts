@@ -1191,7 +1191,13 @@ test('心事在材料里带着到点的事实：没到写还剩多久，到了�
     at += 20 * 60_000;
     const due = await build();
     assert.match(dueOf(due.worries, soon)!, /（已到）$/);
-    assert.equal(journal.nextDue('peer'), start + 3 * 86_400_000, '过了点的不拉拍，挂着等她看见');
+    assert.equal(journal.nextDue('peer'), at, '刚过点的约定立刻拉拍叫醒她');
+    journal.markWorryWakeChecked('peer', at);
+    assert.equal(
+      journal.nextDue('peer'),
+      start + 3 * 86_400_000,
+      '叫过她一次后推进水位，下一个未来的约定才排拍',
+    );
     // 说出口了就了结；周期的滚到下一期接着挂（三天后 + 一周）。
     journal.settle('peer', [soon, weekly, '不存在']);
     const after = await build();

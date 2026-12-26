@@ -387,8 +387,9 @@ export class Runtime {
     // 它才到，把指示重新点亮，气泡发完了"输入中"还挂着。
     if (typingEager) await composing(true);
     thinkingAt = Date.now();
+    let spokeTexts: string[] | undefined;
     try {
-      await this.think(turn, signal);
+      spokeTexts = await this.think(turn, signal);
     } finally {
       // 想完的话一次发出：失败的思考不回滚已入队的气泡——已经说出口
       // （或已入队）的话是真话。
@@ -396,8 +397,13 @@ export class Runtime {
       // 指示还亮着才收：决定不说/失败/被打断时别让"输入中"挂死；刚被
       // drain 发完的，指示已在发送前清过，不再多发一次取消请求。
       if (typingOn) await composing(false);
+      // 开口即履约：这一轮真说出口的话命中了到期/将到期的约定，自动了结
+      // 或续期（模型忘了填 settled 也不耽误，不会整晚反复念叨同一件事）。
+      if (spokeTexts?.length) this.journal.settleMentioned(turn.peer, spokeTexts);
       // 气泡都送达后再推迟心跳（安静期）：此刻账面上她已接完话。
-      if (!this.stopped && turn.kind === 'chat') this.deferBeat(turn.peer);
+      // 到点的约定不受 25 分钟安静期压制（deferBeat 内已对 due 取最小）。
+      if (!this.stopped && turn.kind === 'chat' && spokeTexts !== undefined)
+        this.deferBeat(turn.peer);
     }
   }
 
@@ -430,7 +436,7 @@ export class Runtime {
     if (thought.settled) this.journal.settle(peer, thought.settled);
   }
 
-  private async think(turn: Turn, signal: AbortSignal): Promise<void> {
+  private async think(turn: Turn, signal: AbortSignal): Promise<string[] | undefined> {
     const options: RequestOptions = {
       signal,
       deadlineAt: Date.now() + numeric(this.options.timeoutMs),
@@ -484,7 +490,9 @@ export class Runtime {
       }
       const now = Date.now();
       this.settle(turn.peer, thought, now);
-      this.journal.draft(turn, parts);
+      const drafted = this.journal.draft(turn, parts);
+      // 这一拍被到点心事拉起来处理过：推进唤醒水位，防它没立刻说出口就被每分钟拉回。
+      this.journal.markWorryWakeChecked(turn.peer, now);
       // 心事：没说出口的话、惦记的事（到点的时刻换算成毫秒，换不动的就当
       // 没有——没有日子的周期也没有意义）。
       if (thought.thought) {
@@ -502,6 +510,11 @@ export class Runtime {
           ...(held ? { unsaid: true } : {}),
         });
       }
+      // 普通心智 settle 里 thought.settled 已处理；这里只返回实际入队要发的文字，
+      // 由 work() 在 drain 送达后做开口履约，避免「打了草稿没发出去」就误销约定。
+      return drafted
+        ? parts.flatMap((part) => (part.type === 'text' && part.text ? [part.text] : []))
+        : undefined;
     } catch (error) {
       // 被打断（他插话/停机）不是渠道故障：interrupted 终态、不落 failure
       // ——failure 计数是 chat 重试的烧钱闸门，打断也计数会让重试资格

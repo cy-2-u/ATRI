@@ -45,8 +45,9 @@ export interface Completion {
 export interface RequestOptions {
   signal?: AbortSignal;
   deadlineAt: number;
-  /** 结构化输出：把模型正文约束成这个 JSON Schema。渠道不认时如实报错
-   *  （见 http.ts）——不静默降级成只会说话的壳。 */
+  /** 结构化输出：把模型正文约束成这个 JSON Schema。渠道 400 明确拒绝
+   *  json_schema 时由路由器摘掉 schema 重问（见 router.ts），输出解析层
+   *  仍负责提取与校验 JSON。 */
   schema?: { name: string; schema: Record<string, unknown> };
 }
 

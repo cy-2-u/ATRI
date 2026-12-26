@@ -30,14 +30,51 @@ test('nextDue 是最近一个还没提的有日子的心事：改期和了结后
   }
 });
 
-test('已过期的心事不拉拍：它挂在材料里「已到」，哪拍看见哪拍提', () => {
-  const journal = new Journal(':memory:', () => 1000);
+test('逾期未提的约定立即拉拍一次叫醒；叫过之后推进水位不反复拉拍；超 2 小时宽限挂材料', () => {
+  let now = 1000;
+  const journal = new Journal(':memory:', () => now);
   try {
     const stale = journal.worry('peer', null, { content: '过期的提醒', dueAt: 500 });
-    assert.equal(journal.nextDue('peer'), undefined);
-    assert.deepEqual(
-      journal.worries('peer').map((item) => item.id),
-      [stale],
+    assert.equal(journal.nextDue('peer'), now, '刚过期且尚未叫过她：立即拉拍');
+    journal.markWorryWakeChecked('peer', now);
+    assert.equal(journal.nextDue('peer'), undefined, '叫过她一次后推进水位，不每分钟空拉');
+    now = 2 * 3_600_000 + 5000;
+    journal.worry('peer', null, { content: '早已过点的旧事', dueAt: 600 });
+    assert.equal(journal.nextDue('peer'), undefined, '超过 2 小时宽限的旧约定不再强拉拍');
+    assert.ok(journal.worries('peer').some((item) => item.id === stale));
+  } finally {
+    journal.close();
+  }
+});
+
+test('换皮克隆的约定自动合并成一条；开口说出的话命中到期约定即自动了结/续期', () => {
+  let now = Date.parse('2026-12-26T19:00:00+08:00');
+  const journal = new Journal(':memory:', () => now);
+  try {
+    const due = Date.parse('2026-12-26T20:30:00+08:00');
+    const first = journal.worry('peer', null, {
+      content: '提醒他八点半去吃饭',
+      dueAt: due,
+      recurring: 'day',
+    });
+    // 换种说法、同一到期时刻再写十次：全部合并成同一条。
+    for (const text of ['提醒他晚上八点半吃饭', '八点半提醒他去吃饭', '答应他八点半喊他吃饭'])
+      assert.equal(journal.worry('peer', null, { content: text, dueAt: due }), first);
+    assert.equal(journal.worries('peer').length, 1, '材料里只挂一条约定，不堆克隆');
+    // 到点后她开口说了这句话：开口即履约，周期约定自动滚到明天。
+    now = due + 2 * 60_000;
+    const settled = journal.settleMentioned('peer', ['宝，八点半啦，快去吃饭！']);
+    assert.deepEqual(settled, [first]);
+    const renewed = journal.worries('peer')[0]!;
+    assert.equal(renewed.dueAt, due + 24 * 3600 * 1000, '周期约定自动滚到明天同一时刻');
+    assert.equal(renewed.recurring, 'day');
+    // 普通约定说出口后直接退场，不再浮回来念叨。
+    const once = journal.worry('peer', null, { content: '问他明天的票买了没', dueAt: now });
+    const onceDone = journal.settleMentioned('peer', ['明天的票你买了没呀']);
+    assert.ok(onceDone.includes(once));
+    assert.equal(
+      journal.worries('peer').some((w) => w.id === once),
+      false,
     );
   } finally {
     journal.close();

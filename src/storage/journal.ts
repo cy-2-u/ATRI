@@ -84,6 +84,71 @@ export function nextOccurrence(timestamp: number, unit: Recurrence, after: numbe
   }
 }
 
+const WORRY_FILLER =
+  /(?:提醒|答应他|叫上|叫他|喊他|约他|监督他|问他|记得|到点|一下|给他|给她|我们|一起|了|的|要|去|在)/g;
+const normalizeWorry = (text: string): string =>
+  text
+    .toLowerCase()
+    .replace(WORRY_FILLER, '')
+    .replace(/[\s\p{P}\p{S}]+/gu, '');
+
+function bigramsOf(text: string): Set<string> {
+  const clean = normalizeWorry(text);
+  const out = new Set<string>();
+  if (clean.length === 1) out.add(clean);
+  for (let i = 0; i + 1 < clean.length; i++) out.add(clean.slice(i, i + 2));
+  return out;
+}
+
+function jaccard(a: Set<string>, b: Set<string>): number {
+  if (!a.size || !b.size) return 0;
+  let shared = 0;
+  for (const item of a) if (b.has(item)) shared++;
+  return shared / (a.size + b.size - shared);
+}
+
+const MIN_OF_DAY = (timestamp: number): number => Math.floor(timestamp / 60_000) % 1440;
+
+/** 两条心事是不是同一件（或同一约定的换皮重述）。 */
+function sameWorryTopic(
+  a: Pick<LiveWorry, 'content' | 'dueAt' | 'recurring'>,
+  b: { content: string; dueAt?: number; recurring?: string },
+  allowRephrase = false,
+): boolean {
+  const na = normalizeWorry(a.content),
+    nb = normalizeWorry(b.content);
+  if (na && na === nb) return true;
+  const sim = jaccard(bigramsOf(a.content), bigramsOf(b.content));
+  if (allowRephrase && sim >= 0.5) return true;
+  if (a.dueAt !== undefined && b.dueAt !== undefined) {
+    // 同一到期时刻 ±2 分钟内的多条约定，措辞略有重合即视为同一约定克隆。
+    if (
+      Math.abs(a.dueAt - b.dueAt) <= 2 * 60_000 &&
+      (sim >= 0.15 || na.includes(nb) || nb.includes(na))
+    )
+      return true;
+    // 同周期约定跨天重存：每天同一时刻（±15 分钟）且说的是同一件事。
+    if (
+      a.recurring &&
+      a.recurring === b.recurring &&
+      Math.abs(MIN_OF_DAY(a.dueAt) - MIN_OF_DAY(b.dueAt)) <= 15 &&
+      sim >= 0.3
+    )
+      return true;
+  }
+  return false;
+}
+
+/** 她说出口的话里是否已经提到了这件约定（用于开口即履约）。 */
+function worryMentioned(content: string, speech: string): boolean {
+  const topic = bigramsOf(content);
+  if (!topic.size) return false;
+  const said = bigramsOf(speech);
+  let shared = 0;
+  for (const gram of topic) if (said.has(gram)) shared++;
+  return shared / topic.size >= 0.5;
+}
+
 /** 逐字历史的条数上限（历史消息与材料读同一份账）。两天左右的对话——
  *  更早的话题由夜间蒸馏的话题笔记和记忆接住，带着遗忘与情绪回来；
  *  逐字记得越久，她越像在背聊天记录，每一拍也越贵。 */
@@ -878,10 +943,25 @@ export class Journal {
     });
   }
 
-  /** 还挂在她心里的：没淡忘、也没了结的心事。 */
+  /** 还挂在她心里的：没淡忘、也没了结的心事。同一件事被模型换句话反复
+   *  记下时（同一到期时刻 / 同周期同一时刻 / 高度相似文本）合并成一条视图，
+   *  历史事件不动，材料与排期只看见一份干净的惦记。 */
   private liveWorries(peer: string): LiveWorry[] {
     const settled = new Set(this.setting<string[]>(`settled:${peer}`, []));
-    return this.freshWorries(peer).filter((item) => !settled.has(item.id));
+    const list = this.freshWorries(peer).filter((item) => !settled.has(item.id));
+    const now = this.now();
+    // 未过期的优先、同未过期里最新的优先：保留的是最新意图。
+    const ranked = [...list].sort((a, b) => {
+      const aFuture = a.dueAt === undefined || a.dueAt >= now ? 1 : 0;
+      const bFuture = b.dueAt === undefined || b.dueAt >= now ? 1 : 0;
+      return bFuture - aFuture || b.at - a.at;
+    });
+    const kept: LiveWorry[] = [];
+    for (const item of ranked) {
+      if (kept.some((other) => sameWorryTopic(other, item))) continue;
+      kept.push(item);
+    }
+    return kept.sort((a, b) => a.at - b.at);
   }
 
   /** 浮回材料的心事：有日子的在前（按日子先后，最多六条），其后是最近
@@ -896,12 +976,14 @@ export class Journal {
     return [...timed, ...plain];
   }
 
-  /** 存一条心事，返回它的 id。同一句话还挂在心里就不再攒一条：日子与周期
-   *  改在那一条上（他改了期、这件事变成了每天的），材料里不会出现两行
+  /** 存一条心事，返回它的 id。同一件事（含换句话重述、同一时刻的约定）还
+   *  挂在心里就不再攒一条：日子与周期改在那一条上，材料里不会出现几十行
    *  一样的惦记。 */
   worry(peer: string, turnId: string | null, value: Worry): string {
-    if (!value.content.trim()) throw new TypeError('心事不能为空');
-    const twin = this.liveWorries(peer).find((item) => item.content === value.content.trim());
+    const clean = value.content.trim().slice(0, 160);
+    if (!clean) throw new TypeError('心事不能为空');
+    value = { ...value, content: clean };
+    const twin = this.liveWorries(peer).find((item) => sameWorryTopic(item, value, true));
     if (!twin)
       return this.appendEvent(peer, turnId, 'muse', {
         content: value.content.trim(),
@@ -933,7 +1015,14 @@ export class Journal {
     const fresh = this.freshWorries(peer);
     const alive = new Map(fresh.map((item) => [item.id, item]));
     const settled = new Set(this.setting<string[]>(`settled:${peer}`, []));
-    for (const id of new Set(ids)) {
+    const expanded = new Set<string>();
+    for (const id of ids) {
+      const target = alive.get(id);
+      if (!target) continue;
+      for (const candidate of fresh)
+        if (sameWorryTopic(candidate, target)) expanded.add(candidate.id);
+    }
+    for (const id of expanded) {
       const item = alive.get(id);
       if (!item || settled.has(id)) continue;
       if (item.recurring && item.dueAt !== undefined) {
@@ -960,13 +1049,49 @@ export class Journal {
     );
   }
 
-  /** 最近一个该把她叫到点的心事时刻（还没提的）：没有就 undefined。到点的
-   *  心事不是单独的拍——它把最近的一拍提前到这里。 */
+  /** 最近一个该把她叫到点的心事时刻（还没提的）：未来时刻取最早；刚过期
+   *  但自到期以来还没被拉拍处理过的约定立即返回 now（把它叫醒兑现，别被
+   *  25 分钟安静期推走）。过了宽限窗或已叫过一次的挂在材料「已到」里。 */
   nextDue(peer: string): number | undefined {
+    const now = this.now();
+    const checkpoint = this.setting<number>(`worry:wake-checkpoint:${peer}`, 0);
+    const overdue = this.liveWorries(peer).some(
+      (item) =>
+        item.dueAt !== undefined &&
+        item.dueAt <= now &&
+        item.dueAt > now - 2 * 3_600_000 &&
+        item.dueAt > checkpoint,
+    );
+    if (overdue) return now;
     const due = this.liveWorries(peer)
-      .filter((item) => item.dueAt !== undefined && item.dueAt > this.now())
+      .filter((item) => item.dueAt !== undefined && item.dueAt > now)
       .map((item) => item.dueAt!);
     return due.length ? Math.min(...due) : undefined;
+  }
+
+  /** 一轮思考跑完后推进到期唤醒水位：这批已过期约定视为已经叫过她一次，
+   *  避免没立刻说出口就每分钟把拍拉回来。 */
+  markWorryWakeChecked(peer: string, at = this.now()): void {
+    this.setSetting(`worry:wake-checkpoint:${peer}`, at);
+  }
+
+  /** 开口即履约：这一轮实际说出去的话若命中了某个到期（或 1 小时内将到期）
+   *  约定的主题词，说明她已经提了这件事——无需模型自己填 settled，自动
+   *  了结（普通退场、周期滚到下一期）。返回被自动了结的心事 id。 */
+  settleMentioned(peer: string, spokenTexts: string[], now = this.now()): string[] {
+    const speech = spokenTexts.filter(Boolean).join('\n');
+    if (!speech.trim()) return [];
+    const due = this.liveWorries(peer).filter(
+      (item) =>
+        item.dueAt !== undefined &&
+        item.dueAt <= now + 3_600_000 &&
+        item.dueAt > now - 7 * 86_400_000,
+    );
+    const matched = due
+      .filter((item) => worryMentioned(item.content, speech))
+      .map((item) => item.id);
+    if (matched.length) this.settle(peer, matched);
+    return matched;
   }
 
   /** 用量流水超龄退场：查询窗口本来只有 90 天，行没有理由比它活得更久。 */

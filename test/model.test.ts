@@ -143,28 +143,62 @@ test('用户取消不重试、不调用备用、不增加失败计数', async ()
   assert.equal(env.router.status().failures, 0);
 });
 
-test('渠道不认结构化输出：不降级、不重试，如实报错', async () => {
+test('渠道 400 不认结构化输出：本渠道摘 schema 重问成功并缓存，不再整轮暴毙或无谓切备用', async () => {
   const schema = { name: 'thought', schema: { type: 'object' } };
-  const seen: boolean[] = [];
-  const env = setup(async (config, _messages, _tools, options) => {
-    seen.push(Boolean(options.schema));
-    // 400 = 渠道不认这份请求：不可重试，直接交给备用渠道；备用照带 schema。
-    if (config.model === 'primary') throw new RequestError('模型渠道返回 HTTP 400', 'http', 400);
+  const seen: (string | undefined)[] = [];
+  const env = setup(async (_config, _messages, _tools, options) => {
+    seen.push(options.schema?.name);
+    if (options.schema)
+      throw new RequestError('模型渠道返回 HTTP 400（渠道不认结构化输出）', 'http', 400);
     return completion();
   });
   assert.equal(
     (await env.router.complete(messages, [], { ...env.options(), schema })).channel,
-    'fallback',
+    'primary',
   );
-  assert.deepEqual(seen, [true, true]);
-  // 两个渠道都不认：整轮如实失败，绝不摘掉 schema 去换一个只会说话的壳。
+  assert.deepEqual(seen, ['thought', undefined]);
+  // 第二次调用同渠道直接不带 schema（已记住它不认），不重复撞 400。
+  assert.equal(
+    (await env.router.complete(messages, [], { ...env.options(), schema })).channel,
+    'primary',
+  );
+  assert.deepEqual(seen, ['thought', undefined, undefined]);
+  // 非 schema 原因的 400（如参数错误）仍如实走备用并失败，不静默吞掉。
   const env2 = setup(async () => {
-    throw new RequestError('模型渠道返回 HTTP 400', 'http', 400);
+    throw new RequestError('模型渠道返回 HTTP 400：bad temperature', 'http', 400);
   });
   await assert.rejects(
     env2.router.complete(messages, [], { ...env2.options(), schema }),
-    (error: unknown) => error instanceof AggregateError && /HTTP 400/.test(String(error.errors[0])),
+    (error: unknown) => error instanceof AggregateError && /bad temperature/.test(error.message),
   );
+});
+
+test('decode 容错：error:null 不误判、content parts 数组拼接、工具参数裹代码块可解析', () => {
+  const config = endpoint('test');
+  const ok = decode(config, {
+    error: null,
+    choices: [
+      {
+        message: {
+          content: [
+            { type: 'text', text: '{"action":"speak"' },
+            { type: 'text', text: '}' },
+          ],
+          tool_calls: [
+            {
+              id: 't1',
+              function: { name: 'read_file', arguments: '```json\n{"path":"a.txt"}\n```' },
+            },
+            { id: 't2', function: { name: 'list_files', arguments: '' } },
+          ],
+        },
+      },
+    ],
+  });
+  assert.equal(ok.message.content, '{"action":"speak"}');
+  assert.deepEqual(ok.message.calls?.[0]?.arguments, { path: 'a.txt' });
+  assert.deepEqual(ok.message.calls?.[1]?.arguments, {});
+  assert.throws(() => decode(config, { error: { message: 'upstream down' } }), RequestError);
 });
 
 test('主渠道能力或预算不匹配可走备用，不污染故障计数', async () => {

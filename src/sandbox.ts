@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   mkdirSync,
   readdirSync,
@@ -97,7 +98,9 @@ export function dockerSpec(
     'node',
     '--cap-drop=ALL',
     '--security-opt=no-new-privileges',
-    '--pids-limit=64',
+    // tini/podman-init 作为 PID 1 收割所有孤儿与僵尸（sleep infinity 不会 wait）。
+    '--init',
+    '--pids-limit=256',
     ...(memoryMb > 0 ? ['--memory', `${memoryMb}m`] : []),
     '--cpus=1',
     '--network',
@@ -114,6 +117,22 @@ export function dockerSpec(
 
 const NEST = 'atri-sandbox';
 
+/** 容器内按 ATRI_RUN_ID 找本次命令的全部进程并杀整个 PGID（PID 1 init 负责收尸）。 */
+const KILL_GROUP_SCRIPT = `for p in /proc/[0-9]*; do
+  pid=\${p#/proc/}
+  [ "$pid" = "$$" ] && continue
+  cmd=$(tr '\\000' ' ' < "$p/cmdline" 2>/dev/null) || continue
+  case "$cmd" in
+    *"$ATRI_RUN_ID"*)
+      pgid=$(awk '{print $5}' "$p/stat" 2>/dev/null)
+      [ -n "$pgid" ] && [ "$pgid" != "1" ] && kill -9 -"$pgid" 2>/dev/null
+      kill -9 "$pid" 2>/dev/null
+      ;;
+  esac
+done`;
+
+const deadlineSignalAborted = (signal?: AbortSignal): boolean => signal?.aborted === true;
+
 /** 窝的现成状态（容器引擎眼里的）：启动时核对一次，对不上才重建。 */
 export interface NestState {
   running: boolean;
@@ -124,6 +143,9 @@ export interface NestState {
   home: string;
   memoryBytes: number;
   tz: string;
+  /** PID 1 是否有 init 收割僵尸（旧窝没有这一项，视作无）。 */
+  init?: boolean;
+  pidsLimit?: number;
 }
 
 /** 镜像 ID 两个来源写法不一（带不带 sha256: 前缀）：比指纹本身。 */
@@ -141,6 +163,7 @@ export function nestIsStale(
     home: string;
     memoryBytes: number;
     tz: string;
+    pidsLimit?: number;
   },
 ): boolean {
   return (
@@ -149,7 +172,9 @@ export function nestIsStale(
     stripSlash(state.works) !== stripSlash(want.works) ||
     stripSlash(state.home) !== stripSlash(want.home) ||
     state.memoryBytes !== want.memoryBytes ||
-    state.tz !== want.tz
+    state.tz !== want.tz ||
+    state.init !== true ||
+    (state.pidsLimit ?? 0) < (want.pidsLimit ?? 256)
   );
 }
 
@@ -248,7 +273,7 @@ export class Sandbox {
   /** 文本与二进制共用的开柄：路径守卫 + 配额外的叶子竞速防护
    *  （沙箱命令可以把叶子换成 FIFO：O_NOFOLLOW/O_NONBLOCK + fstat 封掉
    *  检查与打开之间被换叶子的窗口）。调用方负责 close(fd)。 */
-  private openForWrite(path: string): { fd: number; target: string } {
+  private openForWrite(path: string, append = false): { fd: number; target: string } {
     const target = this.safePath(path);
     mkdirSync(dirname(target), { recursive: true });
     if (existsSync(target) && !lstatSync(target).isFile()) throw new Error('只能写入普通文件');
@@ -256,7 +281,7 @@ export class Sandbox {
       target,
       fsConstants.O_WRONLY |
         fsConstants.O_CREAT |
-        fsConstants.O_TRUNC |
+        (append ? fsConstants.O_APPEND : fsConstants.O_TRUNC) |
         (fsConstants.O_NOFOLLOW ?? 0) |
         (fsConstants.O_NONBLOCK ?? 0),
       0o600,
@@ -270,11 +295,15 @@ export class Sandbox {
     return { fd, target };
   }
 
-  async write(path: string, content: string): Promise<{ bytes: number; path: string }> {
+  async write(
+    path: string,
+    content: string,
+    append = false,
+  ): Promise<{ bytes: number; path: string }> {
     if (!this.enabled) throw new Error('你现在没有手：动不了文件');
     // 内容不限长：配额才是真边界。
     this.assertWithinQuota(Buffer.byteLength(content));
-    const { fd, target } = this.openForWrite(path);
+    const { fd, target } = this.openForWrite(path, append);
     try {
       writeFileSync(fd, content, 'utf8');
     } finally {
@@ -430,9 +459,8 @@ export class Sandbox {
   }
 
   /** 窝的现成状态对一遍（nestIsStale 说了什么算旧窝）：旧窝 rm -f 重建；
-   *  没在跑就 start（主机重启后引擎自动拉起 unless-stopped 的容器，手动
-   *  stop 的也在这时扶起来）。 */
-  private async ensureNest(image: string): Promise<void> {
+   *  没在跑就 start。forceRebuild 用于引擎层 fork 失败（如 PID 耗尽）自愈。 */
+  private async ensureNest(image: string, forceRebuild = false): Promise<void> {
     const network = this.options.network();
     const works = this.options.dockerWorks?.() ?? this.root;
     const tz = this.options.timeZone?.() || process.env.TZ || 'UTC';
@@ -442,7 +470,12 @@ export class Sandbox {
       const info = JSON.parse(await this.capture('docker', ['inspect', NEST])) as {
         State?: { Running?: unknown };
         Image?: unknown;
-        HostConfig?: { NetworkMode?: unknown; Memory?: unknown };
+        HostConfig?: {
+          NetworkMode?: unknown;
+          Memory?: unknown;
+          Init?: unknown;
+          PidsLimit?: unknown;
+        };
         Config?: { Env?: unknown };
         Mounts?: { Destination?: unknown; Source?: unknown }[];
       }[];
@@ -458,6 +491,8 @@ export class Sandbox {
         home: sourceOf('/home/node'),
         memoryBytes: Number(node.HostConfig?.Memory ?? 0),
         tz: String(env.find((item) => String(item).startsWith('TZ=')) ?? '').slice(3),
+        init: Boolean(node.HostConfig?.Init),
+        pidsLimit: Number(node.HostConfig?.PidsLimit ?? 0),
       };
     } catch {
       existing = undefined; // 容器不存在 / 引擎不可用：走新建
@@ -479,11 +514,12 @@ export class Sandbox {
       home: nestHomeOf(works),
       memoryBytes: memoryMb > 0 ? memoryMb * 1024 * 1024 : 0,
       tz,
+      pidsLimit: 256,
     };
     try {
-      if (!existing) await this.runNest(image);
-      else if (nestIsStale(existing, want)) {
-        await this.capture('docker', ['rm', '-f', NEST]);
+      if (forceRebuild || !existing || nestIsStale(existing, want)) {
+        if (existing || forceRebuild)
+          await this.capture('docker', ['rm', '-f', NEST]).catch(() => '');
         await this.runNest(image);
       } else if (!existing.running) await this.capture('docker', ['start', NEST]);
       this.nestReady = true;
@@ -509,8 +545,9 @@ export class Sandbox {
     return this.capture('docker', ['run', '-d', ...spec, image, 'sleep', 'infinity']);
   }
 
-  /** 在窝里跑一条命令：exec + 容器内 timeout——exec 客户端断开不影响容器内
-   *  裁决，进程不悬挂。 */
+  /** 在窝里跑一条命令：setsid 起独立进程组并打上唯一 token，超时/取消时按
+   *  token 精确杀掉容器内整个进程组（不再只杀宿主 docker CLI 留下孤儿僵尸）。
+   *  引擎层启动失败（125 / OCI fork 失败 255，命令根本没执行）自动重建窝并重试一次。 */
   private async dockerRun(
     image: string,
     command: string,
@@ -518,56 +555,107 @@ export class Sandbox {
     signal?: AbortSignal,
   ): Promise<SandboxResult> {
     if (!this.nestReady) await this.ensureNest(image);
-    // timeoutMs=0（不限时）时容器内不装 timeout——ceil(0)=0 会让
-    // "不限时"变成 1 秒被杀；此时外层 deadline 兜底（2147483647ms 上限）。
+    const first = await this.execOnce(command, started, signal);
+    if (
+      !first.engineBroken ||
+      signal?.aborted ||
+      (this.commandTimeoutMs > 0 && Date.now() - started >= this.commandTimeoutMs)
+    )
+      return first.result;
+    this.nestReady = false;
+    this.options.onError?.(
+      new Error(`沙箱窝引擎启动失败（code=${first.result.code}），重建窝后重试`),
+    );
+    await this.ensureNest(image, true);
+    if (signal?.aborted) return first.result;
+    return (await this.execOnce(command, started, signal)).result;
+  }
+
+  private execOnce(
+    command: string,
+    started: number,
+    signal?: AbortSignal,
+  ): Promise<{ result: SandboxResult; engineBroken: boolean }> {
     const limitMs = this.commandTimeoutMs;
-    const seconds = limitMs > 0 ? Math.max(1, Math.ceil(limitMs / 1000)) : 0;
-    const deadline = AbortSignal.any([
-      signal ?? new AbortController().signal,
-      AbortSignal.timeout(limitMs > 0 ? limitMs : 2_147_483_647),
-    ]);
+    const token = `atri${randomUUID().replace(/-/g, '').slice(0, 16)}`;
     let stdout = '',
       stderr = '',
-      timedOut = false;
+      timedOut = false,
+      settled = false;
     const cap = (chunk: Buffer, current: string): string =>
       current.length >= this.outputLimit
         ? current
         : (current + chunk.toString('utf8')).slice(0, this.outputLimit);
-    return await new Promise<SandboxResult>((resolvePromise) => {
-      const inner = seconds > 0 ? ['timeout', `${seconds}s`] : [];
-      const child = spawn('docker', ['exec', NEST, ...inner, 'sh', '-c', command], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
-      });
-      const finish = (code: number | null) => {
-        deadline.removeEventListener('abort', onAbort);
-        // 125 是引擎自己的保留码（窝没了、没在跑）：标记作废，下次调用重建。
-        if (code === 125) this.nestReady = false;
-        if (deadline.aborted && !timedOut) timedOut = true;
+    return new Promise((resolvePromise) => {
+      const child = spawn(
+        'docker',
+        ['exec', '--env', `ATRI_RUN_ID=${token}`, NEST, 'setsid', 'sh', '-c', command, token],
+        {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        },
+      );
+      let timer: NodeJS.Timeout | undefined;
+      const cleanupProcessGroup = () => {
+        // 用容器内 sh 扫 /proc 找带本次 token 的进程，按 PGID 整组 SIGKILL，
+        // 再顺手杀掉 token 本身。清理命令失败不影响宿主侧收尾。
+        const cleaner = spawn(
+          'docker',
+          ['exec', '--env', `ATRI_RUN_ID=${token}`, NEST, 'sh', '-c', KILL_GROUP_SCRIPT],
+          { stdio: 'ignore', windowsHide: true },
+        );
+        cleaner.on('error', () => {});
+      };
+      const finish = (code: number | null, spawnFailed = false) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        // 125 是引擎保留码；podman/crun fork 不出进程（PID 耗尽）时返回 255
+        // 并在 stderr 带 OCI runtime error。仅这类「命令根本没跑」才安全重跑。
+        const engineBroken =
+          !spawnFailed &&
+          !deadlineSignalAborted(signal) &&
+          (code === 125 ||
+            ((code === 126 || code === 255) &&
+              stdout === '' &&
+              /OCI runtime|crun:|runc:|Resource temporarily unavailable|no such container|is not running/i.test(
+                stderr,
+              )));
+        if (engineBroken || (code !== 0 && code !== null)) this.nestReady = false;
         resolvePromise({
-          ok: code === 0 && !deadline.aborted,
-          code,
-          stdout,
-          stderr,
-          truncated: stdout.length >= this.outputLimit || stderr.length >= this.outputLimit,
-          durationMs: Date.now() - started,
-          timedOut,
+          result: {
+            ok: code === 0 && !timedOut && !signal?.aborted && !spawnFailed,
+            code,
+            stdout,
+            stderr,
+            truncated: stdout.length >= this.outputLimit || stderr.length >= this.outputLimit,
+            durationMs: Date.now() - started,
+            timedOut,
+          },
+          engineBroken,
         });
       };
       const onAbort = () => {
         timedOut = true;
-        stderr = cap(Buffer.from('\n命令超时，已被终止。'), stderr);
+        stderr = cap(Buffer.from('\n命令超时或被中断，已被终止。'), stderr);
         this.kill(child.pid);
+        cleanupProcessGroup();
       };
-      deadline.addEventListener('abort', onAbort, { once: true });
-      child.stdout.on('data', (b: Buffer) => (stdout = cap(b, stdout)));
-      child.stderr.on('data', (b: Buffer) => (stderr = cap(b, stderr)));
+      if (limitMs > 0) timer = setTimeout(onAbort, limitMs);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) onAbort();
+      child.stdout?.on('data', (b: Buffer) => (stdout = cap(b, stdout)));
+      child.stderr?.on('data', (b: Buffer) => (stderr = cap(b, stderr)));
       child.on('error', (error) => {
         this.options.onError?.(error);
         stderr += '\n电脑这会儿开不了机，跑不了命令——过一会儿再试';
-        finish(null);
+        finish(null, true);
       });
-      child.on('close', finish);
+      child.on('close', (code) => {
+        // 超时/取消时若 stdout 还没排干，等 close 统一结算；清理已同步发起。
+        finish(code);
+      });
     });
   }
 

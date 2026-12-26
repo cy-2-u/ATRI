@@ -23,6 +23,9 @@ function decodeEmbedding(value: unknown): Float32Array {
 }
 
 export class EmbeddingClient {
+  private cooldownUntil = 0;
+  private failures = 0;
+  private readonly now: () => number;
   constructor(
     private readonly getConfig: () => {
       baseUrl?: string;
@@ -31,7 +34,10 @@ export class EmbeddingClient {
       timeoutMs?: number;
     },
     private readonly fetcher: typeof fetch = fetch,
-  ) {}
+    now: () => number = Date.now,
+  ) {
+    this.now = now;
+  }
   get configured(): boolean {
     const c = this.getConfig();
     return !!(c.model && c.apiKey && c.baseUrl);
@@ -43,6 +49,8 @@ export class EmbeddingClient {
     const c = this.getConfig();
     if (!c.model || !c.apiKey || !c.baseUrl) throw new Error('向量模型尚未配置');
     if (!texts.length) return [];
+    if (this.cooldownUntil > this.now())
+      throw new Error('向量服务暂不可用（退避中，已降级为词面召回）');
     const usable = texts.map((t) => t.slice(0, 6000)).map((t) => (t.trim() ? t : '(空)'));
     const base = c.baseUrl.replace(/\/+$/, '').replace(/\/embeddings$/, '');
     const endpoint = `${/\/v\d+$/.test(base) ? base : `${base}/v1`}/embeddings`;
@@ -69,13 +77,22 @@ export class EmbeddingClient {
         if (response.ok) break;
         const body = (await response.text().catch(() => '')).slice(0, 200);
         lastError = new Error(`向量服务请求失败（HTTP ${response.status}）：${body}`);
-        // 4xx（除 408/429）是确定性错误：重试不会变好，直接失败。
-        if (![408, 429].includes(response.status) && response.status < 500) throw lastError;
+        // 4xx（除 408/429）是确定性错误：重试不会变好，直接失败并进入退避。
+        if (![408, 429].includes(response.status) && response.status < 500) break;
       }
       if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
       response = undefined;
     }
-    if (!response?.ok) throw lastError ?? new Error('向量服务请求失败');
+    if (!response?.ok) {
+      // 指数退避：5m → 15m → 1h 封顶。冷却期内调用方秒级降级纯词面，不每拍
+      // 都卡 3 次超时重试（每次拖慢她约 2~6 秒思考时间还刷爆错误日志）。
+      this.failures++;
+      const ms = this.failures === 1 ? 5 * 60_000 : this.failures === 2 ? 15 * 60_000 : 60 * 60_000;
+      this.cooldownUntil = this.now() + ms;
+      throw lastError ?? new Error('向量服务请求失败');
+    }
+    this.failures = 0;
+    this.cooldownUntil = 0;
     let data: { data?: { index?: number; embedding?: unknown }[] };
     try {
       data = JSON.parse(await response.text()) as typeof data;

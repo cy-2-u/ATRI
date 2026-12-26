@@ -615,7 +615,8 @@ function startBackgroundMaintenance(): void {
   const drip = setInterval(() => {
     const client = config().embedding ? embeddings : undefined;
     if (!client?.configured) return;
-    for (const peer of journal.peers()) dripBackfill(journal, client, peer).catch(onError);
+    // 向量不可用已在 embed 内指数退避并静默降级词面召回，不再每 5 分钟刷 error 日志。
+    for (const peer of journal.peers()) dripBackfill(journal, client, peer).catch(() => {});
   }, 5 * 60_000);
   drip.unref();
   // 收到的图片只在对话窗口（逐字历史的条数）内会被读到：窗口之外的文件永远
