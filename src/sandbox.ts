@@ -411,6 +411,16 @@ export class Sandbox {
     };
   }
 
+  /** 建目录（管理页文件管理器新建文件夹用）：与 write 同一套路径守卫。 */
+  mkdir(path: string): { path: string } {
+    if (!this.enabled) throw new Error('你现在没有手：动不了文件');
+    const target = this.safePath(path);
+    if (existsSync(target) && !lstatSync(target).isDirectory())
+      throw new Error('同名文件已存在，建不了目录');
+    mkdirSync(target, { recursive: true });
+    return { path: relative(this.root, target).split(sep).join('/') || '.' };
+  }
+
   /** 删除沙箱内的文件或目录。这是纯文件系统操作，不经过窝——没配镜像
    *  的主机也有这条路。目录默认必须为空，显式 recursive 才递归删除；
    *  沙箱根本身不可删。 */

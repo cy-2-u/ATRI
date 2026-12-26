@@ -8,9 +8,9 @@ import { Runtime } from '../src/runtime/runtime.js';
 import { createServer } from '../src/server.js';
 import { Wall } from '../src/wall.js';
 import { Sandbox } from '../src/sandbox.js';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 async function fixture(
   stickersOverride?: {
@@ -514,13 +514,16 @@ test('管理页/路由配对：备用渠道按钮在 HTML 与 app.js 两端成�
     assert.ok(js.includes(`'${id}'`) || js.includes(`"${id}"`), `app.js 未绑定 #${id}`);
   }
   // 界面职责分离：她的内心只剩日记/记忆/心事，侧栏不渲染渠道成功率与思考轮；
-  // 运行足迹与渠道健康只在系统页渲染；沙箱具备「收」（折叠/一键收起）与「列」（列表/多列）。
+  // 运行状态只留失败记录（删掉工具成功/失败统计与列表/多列切换）；
+  // 沙箱是可展开/收起的目录树 + 右侧预览编辑器。
   assert.ok(!html.includes('data-journal="footprint"'), '内心页不应再出现运行足迹页签');
   for (const id of [
     'sandbox-search',
     'sandbox-collapse-all',
-    'sandbox-mode-list',
-    'sandbox-mode-grid',
+    'sandbox-new-folder',
+    'sandbox-new-file',
+    'sandbox-upload-btn',
+    'system-search',
     'channel-health',
     'footprint-panel',
     'primary-channel-pill',
@@ -528,8 +531,15 @@ test('管理页/路由配对：备用渠道按钮在 HTML 与 app.js 两端成�
     assert.ok(html.includes(`id="${id}"`), `index.html 缺 #${id}`);
     assert.ok(js.includes(`'${id}'`) || js.includes(`"${id}"`), `app.js 未绑定 #${id}`);
   }
-  assert.ok(js.includes('renderFootprint(status)'), '运行足迹应由系统页触发');
+  for (const dead of ['sandbox-mode-list', 'sandbox-mode-grid', 'sandboxViewMode', 'tool-stats']) {
+    assert.ok(!html.includes(dead) && !js.includes(dead), `不应再保留已删除的 ${dead}`);
+  }
+  assert.ok(js.includes('renderFootprint()'), '失败记录应由系统页状态区触发');
   assert.ok(js.includes('toggleSandboxDir'), '沙箱目录折叠逻辑缺失');
+  assert.ok(
+    js.includes("'/api/sandbox/delete'") && js.includes("'/api/sandbox/mkdir'"),
+    '文件管理器缺少删除/新建目录接口绑定',
+  );
   // 锁定侧栏渲染函数体内不出现渠道/思考轮运维文案。
   const sideFn = js.slice(
     js.indexOf('function renderSelfChips('),
@@ -641,8 +651,8 @@ test('运行足迹与状态总览：/api/status 带心绪/牵挂/贴吧额度/24
       headers,
     });
     assert.equal(file.statusCode, 200);
-    assert.equal(file.json().content.length, 40_000);
-    assert.equal(file.json().truncated, true);
+    assert.equal(file.json().content.length, 45_000);
+    assert.equal(file.json().truncated, false);
 
     const escape = await env.app.inject({
       url: '/api/sandbox/file?path=..%2F..%2Fpackage.json',
@@ -650,6 +660,60 @@ test('运行足迹与状态总览：/api/status 带心绪/牵挂/贴吧额度/24
     });
     assert.notEqual(escape.statusCode, 200, '越界路径不得读出工作区外文件');
     assert.ok(!escape.body.includes('"dependencies"'));
+
+    // 管理页文件管理器：图片字节原样读回、文本可改、目录可建、文件可删、越界写被拒。
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+    writeFileSync(join(root, 'pic.png'), png);
+    const raw = await env.app.inject({
+      url: '/api/sandbox/raw?path=pic.png',
+      headers,
+    });
+    assert.equal(raw.statusCode, 200);
+    assert.equal(raw.headers['content-type'], 'image/png');
+    assert.ok(Buffer.from(raw.rawPayload).equals(png));
+
+    const save = await env.app.inject({
+      method: 'PUT',
+      url: '/api/sandbox/file',
+      headers,
+      payload: { path: 'docs/hello.txt', content: '新的内容' },
+    });
+    assert.equal(save.statusCode, 200);
+    assert.equal(readFileSync(join(root, 'docs', 'hello.txt'), 'utf8'), '新的内容');
+
+    const mkdir = await env.app.inject({
+      method: 'POST',
+      url: '/api/sandbox/mkdir',
+      headers,
+      payload: { path: 'gallery/2026' },
+    });
+    assert.equal(mkdir.statusCode, 200);
+    assert.ok(statSync(join(root, 'gallery', '2026')).isDirectory());
+
+    const badWrite = await env.app.inject({
+      method: 'PUT',
+      url: '/api/sandbox/file',
+      headers,
+      payload: { path: '../outside.txt', content: 'x' },
+    });
+    assert.equal(badWrite.statusCode, 400);
+    assert.ok(!existsSync(join(dirname(root), 'outside.txt')));
+
+    const del = await env.app.inject({
+      method: 'POST',
+      url: '/api/sandbox/delete',
+      headers,
+      payload: { path: 'docs/hello.txt' },
+    });
+    assert.equal(del.statusCode, 200);
+    assert.ok(!existsSync(join(root, 'docs', 'hello.txt')));
+    const delRoot = await env.app.inject({
+      method: 'POST',
+      url: '/api/sandbox/delete',
+      headers,
+      payload: { path: '.' },
+    });
+    assert.equal(delRoot.statusCode, 400);
   } finally {
     await env.close();
     rmSync(root, { recursive: true, force: true });

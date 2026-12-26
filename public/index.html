@@ -310,405 +310,495 @@
           </div>
         </section>
 
-        <!-- 系统 -->
+        <!-- 系统：按用途分组的设置台，沙箱文件独立成完整工作区 -->
         <section
           id="view-system"
-          class="view"
+          class="view sys-view"
           data-panel="settings"
           role="tabpanel"
           aria-labelledby="tab-system"
           hidden
         >
-          <div class="journal-intro">
-            <h2 class="page-title">系统与运维</h2>
-            <p class="hint">
-              模型渠道、她的手眼与运行状况都在这里——这里的数字只给你看，不进她的界面。
-            </p>
+          <div class="sys-topbar">
+            <div class="journal-intro sys-intro">
+              <h2 class="page-title">系统</h2>
+              <p class="hint" id="system-intro-sub">渠道、她的手、外观与运行状况——这些只给你看。</p>
+            </div>
+            <div class="sys-search-wrap">
+              <input
+                id="system-search"
+                type="search"
+                placeholder="搜索设置（如：密钥、沙箱、备份）…"
+                aria-label="搜索系统设置"
+                autocomplete="off"
+              />
+            </div>
           </div>
-          <div class="settings-columns">
-            <div class="settings-col">
-              <div class="card">
-                <div class="card-head-row">
-                  <h2>主模型渠道</h2>
-                  <div id="primary-channel-pill" class="channel-pill"></div>
-                </div>
-                <div class="grid-2">
-                  <label class="field"
-                    ><span>协议</span>
-                    <div class="dropdown-host" id="primary-format"></div>
-                  </label>
-                  <div class="field-with-action">
-                    <label class="field"
-                      ><span>模型</span><input id="primary-model" type="text"
-                    /></label>
-                    <button class="btn ghost" id="fetch-models" type="button">拉取模型</button>
+          <div class="sys-shell">
+            <nav class="sys-nav" aria-label="系统分区">
+              <button class="sys-nav-item selected" type="button" data-sys="models">
+                <span class="sys-nav-title">模型渠道</span>
+                <span class="sys-nav-sub" id="sys-nav-models-state">主渠道 · 备用</span>
+              </button>
+              <button class="sys-nav-item" type="button" data-sys="sandbox">
+                <span class="sys-nav-title">文件与沙箱</span>
+                <span class="sys-nav-sub" id="sys-nav-sandbox-state">她的文件</span>
+              </button>
+              <button class="sys-nav-item" type="button" data-sys="senses">
+                <span class="sys-nav-title">感官与世界</span>
+                <span class="sys-nav-sub">搜索 · 记忆 · 画笔 · 贴吧 · 通知</span>
+              </button>
+              <button class="sys-nav-item" type="button" data-sys="backup">
+                <span class="sys-nav-title">备份与恢复</span>
+                <span class="sys-nav-sub" id="sys-nav-backup-state">WebDAV</span>
+              </button>
+              <button class="sys-nav-item" type="button" data-sys="status">
+                <span class="sys-nav-title">运行状态</span>
+                <span class="sys-nav-sub" id="sys-nav-status-state">用量与失败记录</span>
+              </button>
+            </nav>
+
+            <div class="sys-content">
+              <!-- 1. 模型渠道 -->
+              <div class="sys-panel selected" data-sys-panel="models">
+                <div class="card">
+                  <div class="card-head-row">
+                    <div>
+                      <h2>主模型渠道</h2>
+                      <p class="hint card-subhint">她思考与说话用的模型。</p>
+                    </div>
+                    <div id="primary-channel-pill" class="channel-pill"></div>
                   </div>
-                </div>
-                <label class="field"><span>地址</span><input id="primary-url" type="text" /></label>
-                <label class="field">
-                  <span>密钥<span id="primary-key-state" class="hint"></span></span>
-                  <input id="primary-key" type="password" autocomplete="new-password" />
-                </label>
-                <label class="field field-check"
-                  ><input id="primary-vision" type="checkbox" class="check" /><span
-                    >视觉（她能看图）</span
-                  ></label
-                >
-                <div class="grid-4">
-                  <label class="field"
-                    ><span>温度<span class="hint">（默认 1）</span></span
-                    ><input id="primary-temp" type="number" min="0" max="2" step="0.1"
-                  /></label>
-                  <label class="field"
-                    ><span>超时 ms</span
-                    ><input id="primary-timeout" type="number" min="1000" max="180000" step="1000"
-                  /></label>
-                  <label class="field"
-                    ><span>输出上限</span
-                    ><input id="primary-max-tokens" type="number" min="128" max="32768" step="128"
-                  /></label>
-                  <label class="field"
-                    ><span>尝试次数<span class="hint">（含备用）</span></span
-                    ><input id="primary-retries" type="number" min="1" max="5" step="1"
-                  /></label>
-                </div>
-                <div class="actions between">
-                  <button class="btn ghost" id="test-llm" type="button">测试模型连通</button>
-                </div>
-              </div>
-              <div class="card">
-                <div class="card-head-row">
-                  <h2>备用渠道</h2>
-                  <div id="fallback-channel-pill" class="channel-pill"></div>
-                </div>
-                <p class="hint card-subhint">
-                  主渠道连续 3 轮失败或凭证失效时接管；主渠道冷却 1 小时。
-                </p>
-                <label class="field field-check"
-                  ><input id="fallback-on" type="checkbox" class="check" /><span
-                    >启用备用渠道</span
-                  ></label
-                >
-                <div id="fallback-fields">
                   <div class="grid-2">
                     <label class="field"
                       ><span>协议</span>
-                      <div class="dropdown-host" id="fallback-format"></div>
+                      <div class="dropdown-host" id="primary-format"></div>
                     </label>
                     <div class="field-with-action">
                       <label class="field"
-                        ><span>模型</span><input id="fallback-model" type="text"
+                        ><span>模型</span><input id="primary-model" type="text"
                       /></label>
-                      <button class="btn ghost" id="fetch-models-fallback" type="button">
-                        拉取模型
-                      </button>
+                      <button class="btn ghost" id="fetch-models" type="button">拉取模型</button>
                     </div>
                   </div>
                   <label class="field"
-                    ><span>地址</span><input id="fallback-url" type="text"
+                    ><span>地址</span><input id="primary-url" type="text"
                   /></label>
                   <label class="field">
-                    <span>密钥<span id="fallback-key-state" class="hint"></span></span>
-                    <input id="fallback-key" type="password" autocomplete="new-password" />
+                    <span>密钥<span id="primary-key-state" class="hint"></span></span>
+                    <input id="primary-key" type="password" autocomplete="new-password" />
                   </label>
                   <label class="field field-check"
-                    ><input id="fallback-vision" type="checkbox" class="check" /><span
+                    ><input id="primary-vision" type="checkbox" class="check" /><span
                       >视觉（她能看图）</span
                     ></label
                   >
-                  <div class="grid-4">
-                    <label class="field"
-                      ><span>温度<span class="hint">（默认 1）</span></span
-                      ><input id="fallback-temp" type="number" min="0" max="2" step="0.1"
-                    /></label>
-                    <label class="field"
-                      ><span>超时 ms</span
-                      ><input
-                        id="fallback-timeout"
-                        type="number"
-                        min="1000"
-                        max="180000"
-                        step="1000"
-                    /></label>
-                    <label class="field"
-                      ><span>输出上限</span
-                      ><input
-                        id="fallback-max-tokens"
-                        type="number"
-                        min="128"
-                        max="32768"
-                        step="128"
-                    /></label>
-                    <label class="field"
-                      ><span>尝试次数</span
-                      ><input id="fallback-retries" type="number" min="1" max="5" step="1"
-                    /></label>
-                  </div>
+                  <details class="advanced-block">
+                    <summary>高级参数（温度 / 超时 / 输出上限 / 重试次数）</summary>
+                    <div class="grid-4">
+                      <label class="field"
+                        ><span>温度<span class="hint">（默认 1）</span></span
+                        ><input id="primary-temp" type="number" min="0" max="2" step="0.1"
+                      /></label>
+                      <label class="field"
+                        ><span>超时 ms</span
+                        ><input
+                          id="primary-timeout"
+                          type="number"
+                          min="1000"
+                          max="180000"
+                          step="1000"
+                      /></label>
+                      <label class="field"
+                        ><span>输出上限</span
+                        ><input
+                          id="primary-max-tokens"
+                          type="number"
+                          min="128"
+                          max="32768"
+                          step="128"
+                      /></label>
+                      <label class="field"
+                        ><span>尝试次数<span class="hint">（含备用）</span></span
+                        ><input id="primary-retries" type="number" min="1" max="5" step="1"
+                      /></label>
+                    </div>
+                  </details>
                   <div class="actions between">
-                    <button class="btn ghost" id="test-llm-fallback" type="button">
-                      测试模型连通
-                    </button>
+                    <button class="btn ghost" id="test-llm" type="button">测试模型连通</button>
                   </div>
                 </div>
-              </div>
-              <div class="card">
-                <h2>她的眼：联网与向量</h2>
-                <label class="field">
-                  <span>Tavily 搜索密钥<span id="web-key-state" class="hint"></span></span>
-                  <input id="web-key" type="password" autocomplete="new-password" />
-                </label>
-                <label class="field field-check"
-                  ><input id="embedding-on" type="checkbox" class="check" /><span
-                    >启用向量搜索</span
-                  ></label
-                >
-                <div id="embedding-fields">
-                  <div class="grid-2">
-                    <label class="field"
-                      ><span>向量模型</span><input id="embedding-model" type="text"
-                    /></label>
-                    <label class="field"
-                      ><span>向量地址（留空复用已存或主渠道地址）</span
-                      ><input id="embedding-url" type="text"
-                    /></label>
+
+                <div class="card">
+                  <div class="card-head-row">
+                    <div>
+                      <h2>备用渠道</h2>
+                      <p class="hint card-subhint">主渠道连续失败或凭证失效时接管。</p>
+                    </div>
+                    <div class="row-inline">
+                      <div id="fallback-channel-pill" class="channel-pill"></div>
+                      <label class="field field-check switch-inline"
+                        ><input id="fallback-on" type="checkbox" class="check" /><span
+                          >启用</span
+                        ></label
+                      >
+                    </div>
                   </div>
-                  <label class="field">
-                    <span>向量密钥<span id="embedding-key-state" class="hint"></span></span>
-                    <input id="embedding-key" type="password" autocomplete="new-password" />
-                  </label>
-                </div>
-                <div class="actions">
-                  <button class="btn ghost" id="test-embedding" type="button">测试向量连通</button>
-                  <p id="embeddings-state" class="hint"></p>
-                </div>
-              </div>
-              <div class="card">
-                <h2>她的画笔：图片生成</h2>
-                <label class="field field-check"
-                  ><input id="image-on" type="checkbox" class="check" /><span
-                    >启用画笔（draw_image，需要同时开启沙箱）</span
-                  ></label
-                >
-                <div id="image-fields">
-                  <label class="field"
-                    ><span>画图引擎</span>
-                    <div class="dropdown-host" id="image-engine"></div>
-                  </label>
-                  <div id="image-gpt-fields">
+                  <div id="fallback-fields">
                     <div class="grid-2">
                       <label class="field"
-                        ><span>画图模型</span><input id="image-model" type="text"
-                      /></label>
-                      <label class="field"
-                        ><span>画图地址（留空复用已存或主渠道地址）</span
-                        ><input id="image-url" type="text"
-                      /></label>
-                    </div>
-                    <label class="field">
-                      <span>画图密钥<span id="image-key-state" class="hint"></span></span>
-                      <input id="image-key" type="password" autocomplete="new-password" />
-                    </label>
-                    <p class="hint">OpenAI 兼容 images 接口（gpt-image、即梦、SD 兼容端点等）。</p>
-                  </div>
-                  <div id="image-nai-fields" hidden>
-                    <div class="grid-2">
-                      <label class="field"
-                        ><span>NAI 模型（默认 4.5-full）</span
-                        ><input id="image-nai-model" type="text"
-                      /></label>
-                      <label class="field"
-                        ><span>NAI 步数（免费上限 28）</span
-                        ><input id="image-nai-steps" type="number" min="1" max="28" value="28"
-                      /></label>
+                        ><span>协议</span>
+                        <div class="dropdown-host" id="fallback-format"></div>
+                      </label>
+                      <div class="field-with-action">
+                        <label class="field"
+                          ><span>模型</span><input id="fallback-model" type="text"
+                        /></label>
+                        <button class="btn ghost" id="fetch-models-fallback" type="button">
+                          拉取模型
+                        </button>
+                      </div>
                     </div>
                     <label class="field"
-                      ><span>NAI 地址</span><input id="image-nai-url" type="text"
+                      ><span>地址</span><input id="fallback-url" type="text"
                     /></label>
                     <label class="field">
-                      <span>NAI 密钥<span id="image-nai-key-state" class="hint"></span></span>
-                      <input id="image-nai-key" type="password" autocomplete="new-password" />
+                      <span>密钥<span id="fallback-key-state" class="hint"></span></span>
+                      <input id="fallback-key" type="password" autocomplete="new-password" />
                     </label>
-                    <p class="hint">
-                      NAI 用英文 danbooru tag 串作画，免费档自动收口（单张/28 步/纯文生图）。
-                    </p>
+                    <label class="field field-check"
+                      ><input id="fallback-vision" type="checkbox" class="check" /><span
+                        >视觉（她能看图）</span
+                      ></label
+                    >
+                    <details class="advanced-block">
+                      <summary>高级参数</summary>
+                      <div class="grid-4">
+                        <label class="field"
+                          ><span>温度<span class="hint">（默认 1）</span></span
+                          ><input id="fallback-temp" type="number" min="0" max="2" step="0.1"
+                        /></label>
+                        <label class="field"
+                          ><span>超时 ms</span
+                          ><input
+                            id="fallback-timeout"
+                            type="number"
+                            min="1000"
+                            max="180000"
+                            step="1000"
+                        /></label>
+                        <label class="field"
+                          ><span>输出上限</span
+                          ><input
+                            id="fallback-max-tokens"
+                            type="number"
+                            min="128"
+                            max="32768"
+                            step="128"
+                        /></label>
+                        <label class="field"
+                          ><span>尝试次数</span
+                          ><input id="fallback-retries" type="number" min="1" max="5" step="1"
+                        /></label>
+                      </div>
+                    </details>
+                    <div class="actions between">
+                      <button class="btn ghost" id="test-llm-fallback" type="button">
+                        测试模型连通
+                      </button>
+                    </div>
                   </div>
+                </div>
+
+                <div class="card">
+                  <h2>渠道健康（近 24 小时）</h2>
+                  <div id="channel-health" class="channel-health"></div>
                 </div>
               </div>
-              <div class="card">
-                <h2>她的声音：通知</h2>
-                <p class="hint">
-                  微信发不出去或她不想在微信里好好说时，换一条路敲你（会响铃，深夜不发）。
-                </p>
-                <label class="field">
-                  <span>通知方式</span>
-                  <div class="dropdown-host" id="notify-channel"></div>
-                </label>
-                <div id="notify-fields">
-                  <label class="field">
-                    <span>配置方式</span>
-                    <span class="hint">当前支持 timelynotify 设备推送（手机 App 接收）</span>
-                  </label>
-                  <label class="field">
-                    <span>Device Key<span id="notify-key-state" class="hint"></span></span>
-                    <input id="notify-key" type="password" autocomplete="new-password" />
-                  </label>
-                  <div class="grid-2">
-                    <label class="field"
-                      ><span>推送地址</span
-                      ><input
-                        id="notify-url"
-                        type="text"
-                        placeholder="https://timelynotify.oicode.cn/push"
-                    /></label>
-                    <label class="field"
-                      ><span>通知标题</span><input id="notify-title" type="text" maxlength="100"
-                    /></label>
-                  </div>
-                </div>
-              </div>
-              <div class="card">
-                <h2>每日备份</h2>
-                <label class="field field-check"
-                  ><input id="webdav-on" type="checkbox" class="check" /><span
-                    >备份到 WebDAV（每天凌晨 4 点）</span
-                  ></label
-                >
-                <div id="webdav-fields">
-                  <div class="grid-2">
-                    <label class="field"
-                      ><span>地址</span
-                      ><input
-                        id="webdav-url"
-                        type="text"
-                        placeholder="https://dav.jianguoyun.com/dav/"
-                    /></label>
-                    <label class="field"
-                      ><span>账号</span><input id="webdav-user" type="text" autocomplete="off"
-                    /></label>
-                  </div>
-                  <label class="field">
-                    <span>密码<span id="webdav-password-state" class="hint"></span></span>
-                    <input id="webdav-password" type="password" autocomplete="new-password" />
-                  </label>
-                  <p class="hint">自动保留最近 30 份，超出自动清理。坚果云、Alist、群晖等均可。</p>
-                  <div class="actions">
-                    <button class="btn ghost" id="backup-now" type="button">立即备份</button>
-                    <p id="backup-state" class="hint"></p>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="settings-col">
-              <div class="card">
-                <h2>她的手：沙箱</h2>
-                <div class="grid-2">
-                  <label class="field field-check"
-                    ><input id="sandbox-on" type="checkbox" class="check" /><span
-                      >启用沙箱</span
-                    ></label
-                  >
-                  <label class="field field-check"
-                    ><input id="sandbox-net" type="checkbox" class="check" /><span
-                      >沙箱联网</span
-                    ></label
-                  >
-                </div>
-                <div class="grid-2">
-                  <label class="field"
-                    ><span>容量上限 MB</span
-                    ><input id="sandbox-size" type="number" min="0" max="65536"
-                  /></label>
-                  <label class="field"
-                    ><span>内存上限 MB</span
-                    ><input id="sandbox-memory" type="number" min="0" max="65536"
-                  /></label>
-                </div>
-                <p id="sandbox-state" class="hint sandbox-meta"></p>
-                <div id="sandbox-toolbar" class="sandbox-toolbar" hidden>
-                  <input
-                    id="sandbox-search"
-                    type="search"
-                    class="sandbox-search"
-                    placeholder="筛选文件名…"
-                    aria-label="筛选沙箱文件名"
-                  />
-                  <div class="sandbox-tools">
+
+              <!-- 2. 文件与沙箱：左边目录树可展开收起，右边预览/编辑 -->
+              <div class="sys-panel" data-sys-panel="sandbox" hidden>
+                <div class="card sandbox-card">
+                  <div class="sandbox-config-bar">
+                    <div class="sandbox-config-toggles">
+                      <label class="field field-check"
+                        ><input id="sandbox-on" type="checkbox" class="check" /><span
+                          >启用沙箱</span
+                        ></label
+                      >
+                      <label class="field field-check"
+                        ><input id="sandbox-net" type="checkbox" class="check" /><span
+                          >允许沙箱联网</span
+                        ></label
+                      >
+                    </div>
                     <button
                       type="button"
-                      id="sandbox-collapse-all"
                       class="btn ghost small"
-                      title="收起所有已展开的目录"
+                      id="sandbox-advanced-toggle"
+                      aria-expanded="false"
                     >
-                      全部收起
+                      容量与内存限制 ▾
                     </button>
-                    <div class="seg" role="group" aria-label="文件排列方式">
-                      <button
-                        type="button"
-                        id="sandbox-mode-list"
-                        class="seg-btn selected"
-                        aria-pressed="true"
-                        title="单列列表"
-                      >
-                        列表
+                  </div>
+                  <div id="sandbox-advanced" class="sandbox-advanced" hidden>
+                    <div class="grid-2">
+                      <label class="field"
+                        ><span>容量上限 MB</span
+                        ><input id="sandbox-size" type="number" min="0" max="65536"
+                      /></label>
+                      <label class="field"
+                        ><span>内存上限 MB</span
+                        ><input id="sandbox-memory" type="number" min="0" max="65536"
+                      /></label>
+                    </div>
+                    <p class="hint">修改容量/联网/启用开关后需点底部「保存」生效。</p>
+                  </div>
+                  <p id="sandbox-state" class="hint sandbox-meta"></p>
+
+                  <div id="sandbox-toolbar" class="sandbox-toolbar" hidden>
+                    <div class="sandbox-breadcrumb" id="sandbox-crumb">
+                      <button type="button" class="crumb-btn" data-crumb=".">全部文件</button>
+                    </div>
+                    <div class="sandbox-toolbar-actions">
+                      <button type="button" class="btn ghost small" id="sandbox-collapse-all">
+                        全部收起
                       </button>
-                      <button
-                        type="button"
-                        id="sandbox-mode-grid"
-                        class="seg-btn"
-                        aria-pressed="false"
-                        title="多列网格"
-                      >
-                        多列
+                      <button type="button" class="btn ghost small" id="sandbox-refresh">
+                        刷新
                       </button>
+                      <button type="button" class="btn ghost small" id="sandbox-new-folder">
+                        新建文件夹
+                      </button>
+                      <button type="button" class="btn ghost small" id="sandbox-new-file">
+                        新建文件
+                      </button>
+                      <button type="button" class="btn ghost small" id="sandbox-upload-btn">
+                        上传文件
+                      </button>
+                      <input id="sandbox-upload-input" type="file" multiple hidden />
+                    </div>
+                  </div>
+
+                  <div class="sandbox-body" id="sandbox-body">
+                    <div class="sandbox-side">
+                      <input
+                        id="sandbox-search"
+                        type="search"
+                        class="sandbox-search"
+                        placeholder="筛选文件名…"
+                        aria-label="筛选沙箱文件名"
+                      />
+                      <div id="sandbox-files" class="sandbox-explorer"></div>
+                    </div>
+                    <div id="sandbox-file-preview" class="sandbox-preview"></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 3. 感官与世界 -->
+              <div class="sys-panel" data-sys-panel="senses" hidden>
+                <div class="card">
+                  <h2>联网搜索与向量记忆</h2>
+                  <label class="field">
+                    <span>Tavily 搜索密钥<span id="web-key-state" class="hint"></span></span>
+                    <input id="web-key" type="password" autocomplete="new-password" />
+                  </label>
+                  <label class="field field-check"
+                    ><input id="embedding-on" type="checkbox" class="check" /><span
+                      >启用向量搜索（语义记忆）</span
+                    ></label
+                  >
+                  <div id="embedding-fields">
+                    <div class="grid-2">
+                      <label class="field"
+                        ><span>向量模型</span><input id="embedding-model" type="text"
+                      /></label>
+                      <label class="field"
+                        ><span>向量地址（留空复用主渠道）</span
+                        ><input id="embedding-url" type="text"
+                      /></label>
+                    </div>
+                    <label class="field">
+                      <span>向量密钥<span id="embedding-key-state" class="hint"></span></span>
+                      <input id="embedding-key" type="password" autocomplete="new-password" />
+                    </label>
+                  </div>
+                  <div class="actions">
+                    <button class="btn ghost" id="test-embedding" type="button">
+                      测试向量连通
+                    </button>
+                    <p id="embeddings-state" class="hint"></p>
+                  </div>
+                </div>
+
+                <div class="card">
+                  <div class="card-head-row">
+                    <h2>她的画笔：图片生成</h2>
+                    <label class="field field-check switch-inline"
+                      ><input id="image-on" type="checkbox" class="check" /><span>启用</span></label
+                    >
+                  </div>
+                  <div id="image-fields">
+                    <label class="field"
+                      ><span>画图引擎</span>
+                      <div class="dropdown-host" id="image-engine"></div>
+                    </label>
+                    <div id="image-gpt-fields">
+                      <div class="grid-2">
+                        <label class="field"
+                          ><span>画图模型</span><input id="image-model" type="text"
+                        /></label>
+                        <label class="field"
+                          ><span>画图地址（留空复用主渠道）</span><input id="image-url" type="text"
+                        /></label>
+                      </div>
+                      <label class="field">
+                        <span>画图密钥<span id="image-key-state" class="hint"></span></span>
+                        <input id="image-key" type="password" autocomplete="new-password" />
+                      </label>
+                    </div>
+                    <div id="image-nai-fields" hidden>
+                      <div class="grid-2">
+                        <label class="field"
+                          ><span>NAI 模型（默认 4.5-full）</span
+                          ><input id="image-nai-model" type="text"
+                        /></label>
+                        <label class="field"
+                          ><span>NAI 步数（免费上限 28）</span
+                          ><input id="image-nai-steps" type="number" min="1" max="28" value="28"
+                        /></label>
+                      </div>
+                      <label class="field"
+                        ><span>NAI 地址</span><input id="image-nai-url" type="text"
+                      /></label>
+                      <label class="field">
+                        <span>NAI 密钥<span id="image-nai-key-state" class="hint"></span></span>
+                        <input id="image-nai-key" type="password" autocomplete="new-password" />
+                      </label>
                     </div>
                   </div>
                 </div>
-                <div id="sandbox-files" class="sandbox-explorer"></div>
-                <div id="sandbox-file-preview" class="sandbox-preview" hidden></div>
-              </div>
-              <div class="card">
-                <h2>她的世界：贴吧（她想逛就逛）</h2>
-                <div class="grid-2">
-                  <label class="field field-check"
-                    ><input id="tieba-on" type="checkbox" class="check" /><span
-                      >开启她的世界</span
-                    ></label
-                  >
+
+                <div class="card">
+                  <div class="card-head-row">
+                    <div>
+                      <h2>她的世界：贴吧</h2>
+                      <p class="hint card-subhint">她想逛就逛；公开回帖默认由你决定。</p>
+                    </div>
+                    <label class="field field-check switch-inline"
+                      ><input id="tieba-on" type="checkbox" class="check" /><span>开启</span></label
+                    >
+                  </div>
                   <label class="field field-check"
                     ><input id="tieba-reply" type="checkbox" class="check" /><span
                       >允许回帖（公开发言）</span
                     ></label
                   >
+                  <label class="field">
+                    <span
+                      >凭证（BDUSS 或整套 Cookie）<span id="tieba-bduss-state" class="hint"></span
+                    ></span>
+                    <input id="tieba-bduss" type="password" autocomplete="new-password" />
+                  </label>
                 </div>
-                <label class="field">
-                  <span
-                    >凭证（BDUSS 或整套 Cookie）<span id="tieba-bduss-state" class="hint"></span
-                  ></span>
-                  <input id="tieba-bduss" type="password" autocomplete="new-password" />
-                </label>
+
+                <div class="card">
+                  <div class="card-head-row">
+                    <div>
+                      <h2>她的声音：手机通知</h2>
+                      <p class="hint card-subhint">微信发不出去时换一条路敲你（深夜不发）。</p>
+                    </div>
+                  </div>
+                  <label class="field">
+                    <span>通知方式</span>
+                    <div class="dropdown-host" id="notify-channel"></div>
+                  </label>
+                  <div id="notify-fields">
+                    <label class="field">
+                      <span>Device Key<span id="notify-key-state" class="hint"></span></span>
+                      <input id="notify-key" type="password" autocomplete="new-password" />
+                    </label>
+                    <div class="grid-2">
+                      <label class="field"
+                        ><span>推送地址</span
+                        ><input
+                          id="notify-url"
+                          type="text"
+                          placeholder="https://timelynotify.oicode.cn/push"
+                      /></label>
+                      <label class="field"
+                        ><span>通知标题</span><input id="notify-title" type="text" maxlength="100"
+                      /></label>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div class="card">
-                <h2>渠道健康（近 24 小时）</h2>
-                <div id="channel-health" class="channel-health"></div>
+
+              <!-- 4. 备份 -->
+              <div class="sys-panel" data-sys-panel="backup" hidden>
+                <div class="card">
+                  <div class="card-head-row">
+                    <div>
+                      <h2>每日备份</h2>
+                      <p class="hint card-subhint">
+                        每天凌晨 4 点自动备份到 WebDAV，保留最近 30 份。
+                      </p>
+                    </div>
+                    <label class="field field-check switch-inline"
+                      ><input id="webdav-on" type="checkbox" class="check" /><span
+                        >启用</span
+                      ></label
+                    >
+                  </div>
+                  <div id="webdav-fields">
+                    <div class="grid-2">
+                      <label class="field"
+                        ><span>地址</span
+                        ><input
+                          id="webdav-url"
+                          type="text"
+                          placeholder="https://dav.jianguoyun.com/dav/"
+                      /></label>
+                      <label class="field"
+                        ><span>账号</span><input id="webdav-user" type="text" autocomplete="off"
+                      /></label>
+                    </div>
+                    <label class="field">
+                      <span>密码<span id="webdav-password-state" class="hint"></span></span>
+                      <input id="webdav-password" type="password" autocomplete="new-password" />
+                    </label>
+                    <p class="hint">支持坚果云、Alist、群晖等标准 WebDAV。</p>
+                    <div class="actions">
+                      <button class="btn ghost" id="backup-now" type="button">立即备份</button>
+                    </div>
+                  </div>
+                  <p id="backup-state" class="hint backup-status-line"></p>
+                </div>
               </div>
-              <div class="card">
-                <h2>用量（近 7 天）</h2>
-                <p id="usage-kpis" class="usage-kpis"></p>
-                <div id="usage-chart" class="usage-chart" aria-label="每日输入 Token 趋势"></div>
-                <div id="usage-grid" class="usage-grid"></div>
-              </div>
-              <div class="card">
-                <h2>运行足迹</h2>
-                <p class="hint card-subhint">
-                  她近 24 小时动手做事的成败与最近失败原因——运维看板，不放在她的内心页。
-                </p>
-                <div id="footprint-panel" class="footprint-panel"></div>
+
+              <!-- 5. 运行状态：删掉工具成功失败统计块，保留有用用量与可折叠失败记录 -->
+              <div class="sys-panel" data-sys-panel="status" hidden>
+                <div class="card">
+                  <h2>模型用量（近 7 天）</h2>
+                  <p id="usage-kpis" class="usage-kpis"></p>
+                  <div id="usage-chart" class="usage-chart" aria-label="每日输入 Token 趋势"></div>
+                  <div id="usage-grid" class="usage-grid"></div>
+                </div>
+                <div class="card">
+                  <h2>失败记录</h2>
+                  <p class="hint card-subhint">
+                    近 24 小时她思考或动手失败的原因。默认收起，点标题展开，点单条看详情。
+                  </p>
+                  <div id="footprint-panel" class="footprint-panel"></div>
+                </div>
               </div>
             </div>
           </div>
-          <div class="system-savebar">
-            <span id="save-system-hint" class="hint">改完渠道、沙箱或其他设置后统一保存</span>
-            <button id="save-system" class="btn primary">保存系统配置</button>
+
+          <div class="system-savebar" id="system-savebar" hidden>
+            <span id="save-system-hint" class="hint">有未保存的修改</span>
+            <button id="save-system" class="btn primary">保存修改</button>
           </div>
         </section>
       </div>

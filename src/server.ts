@@ -701,7 +701,88 @@ ${
     const path = String((request.query as { path?: string } | undefined)?.path || '');
     if (!path) throw new TypeError('缺文件路径');
     const { content, path: rel } = await options.sandbox.read(path);
-    return { path: rel, content: content.slice(0, 40_000), truncated: content.length > 40_000 };
+    return { path: rel, content: content.slice(0, 200_000), truncated: content.length > 200_000 };
+  });
+  // 原图预览与下载：读原始字节而不是 utf8 解码，复用 readFile 的路径与符号链接守卫。
+  const sandboxMime = (p: string): string =>
+    ({
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.gif': 'image/gif',
+      '.webp': 'image/webp',
+      '.svg': 'image/svg+xml',
+      '.avif': 'image/avif',
+      '.mp4': 'video/mp4',
+      '.webm': 'video/webm',
+      '.mp3': 'audio/mpeg',
+      '.wav': 'audio/wav',
+      '.ogg': 'audio/ogg',
+      '.pdf': 'application/pdf',
+      '.json': 'application/json; charset=utf-8',
+      '.html': 'text/html; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.md': 'text/plain; charset=utf-8',
+      '.txt': 'text/plain; charset=utf-8',
+    })[extname(p).toLowerCase()] ?? 'application/octet-stream';
+  app.get('/api/sandbox/raw', async (request, reply) => {
+    if (!options.sandbox) return reply.code(400).send({ error: '沙箱未启用' });
+    const q = request.query as { path?: string; download?: string } | undefined;
+    const path = String(q?.path || '');
+    if (!path) return reply.code(400).send({ error: '缺文件路径' });
+    try {
+      const { bytes, path: rel } = await options.sandbox.readFile(path, 32 * 1024 * 1024);
+      const mime = sandboxMime(rel);
+      // SVG 同源直开可执行脚本：图片预览与下载一律当附件或强制安全类型，防 XSS。
+      const safeMime = mime.startsWith('image/svg') ? 'text/plain; charset=utf-8' : mime;
+      reply.header('content-type', safeMime);
+      reply.header('cache-control', 'private, max-age=15');
+      if (q?.download)
+        reply.header(
+          'content-disposition',
+          `attachment; filename*=UTF-8''${encodeURIComponent(rel.split('/').pop() || 'file')}`,
+        );
+      return reply.send(bytes);
+    } catch (error) {
+      return reply.code(400).send({ error: error instanceof Error ? error.message : '读取失败' });
+    }
+  });
+  app.put('/api/sandbox/file', { bodyLimit: 16 * 1024 * 1024 }, async (request, reply) => {
+    if (!options.sandbox) return reply.code(400).send({ error: '沙箱未启用' });
+    const body = request.body as
+      { path?: unknown; content?: unknown; base64?: unknown } | undefined;
+    const path = String(body?.path ?? '').trim();
+    if (!path) return reply.code(400).send({ error: '缺文件路径' });
+    try {
+      const out =
+        typeof body?.base64 === 'string'
+          ? await options.sandbox.writeBytes(path, Buffer.from(body.base64, 'base64'))
+          : await options.sandbox.write(path, String(body?.content ?? ''));
+      return { ok: true, ...out };
+    } catch (error) {
+      return reply.code(400).send({ error: error instanceof Error ? error.message : '保存失败' });
+    }
+  });
+  app.post('/api/sandbox/delete', async (request, reply) => {
+    if (!options.sandbox) return reply.code(400).send({ error: '沙箱未启用' });
+    const body = request.body as { path?: unknown; recursive?: unknown } | undefined;
+    const path = String(body?.path ?? '').trim();
+    if (!path || path === '.') return reply.code(400).send({ error: '不能删除工作目录本身' });
+    try {
+      return await options.sandbox.delete(path, Boolean(body?.recursive));
+    } catch (error) {
+      return reply.code(400).send({ error: error instanceof Error ? error.message : '删除失败' });
+    }
+  });
+  app.post('/api/sandbox/mkdir', async (request, reply) => {
+    if (!options.sandbox) return reply.code(400).send({ error: '沙箱未启用' });
+    const path = String((request.body as { path?: unknown } | undefined)?.path ?? '').trim();
+    if (!path) return reply.code(400).send({ error: '缺目录名' });
+    try {
+      return { ok: true, ...options.sandbox.mkdir(path) };
+    } catch (error) {
+      return reply.code(400).send({ error: error instanceof Error ? error.message : '新建失败' });
+    }
   });
   app.get('/api/usage', async (request) => {
     const days = Number((request.query as { days?: string } | undefined)?.days ?? 7);

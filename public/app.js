@@ -35,9 +35,10 @@ let authenticated = false,
   footprintSnapshot = '',
   channelHealthSnapshot = '',
   issuesSnapshot = '',
-  sandboxViewMode = localStorage.getItem('sandboxViewMode') === 'grid' ? 'grid' : 'list',
   sandboxQuery = '',
   sandboxSelectedFile = '',
+  sandboxCurrentDir = '.',
+  sysSection = localStorage.getItem('sysSection') || 'models',
   pollTimer = 0,
   pollTick = null,
   pollVisibleBound = false,
@@ -82,6 +83,10 @@ function clearSessionUi() {
   configCache = null;
   fillPersonaForm.done = false;
   fillSystemForm.done = false;
+  markSystemClean();
+  sandboxPreviewData = null;
+  sandboxSelectedFile = '';
+  sandboxExplorerInitialized = false;
   sandboxTree.clear();
   sandboxTreeInflight.clear();
   stopLoginWatch();
@@ -409,7 +414,8 @@ async function refreshStatus() {
     } catch (error) {
       console.error('renderChannelHealth failed', error);
     }
-    renderFootprint(status).catch((error) => console.error('renderFootprint failed', error));
+    if (sysSection === 'status')
+      renderFootprint(status).catch((error) => console.error('renderFootprint failed', error));
   }
 }
 
@@ -1201,6 +1207,7 @@ $('save-system').onclick = () =>
     // 填充让密钥状态行等反映新配置。
     fillSystemForm.done = false;
     await refreshSystem();
+    markSystemClean();
     show('系统配置已保存');
   });
 
@@ -1407,47 +1414,14 @@ function renderChannelHealth(status) {
   );
 }
 
-async function renderFootprint(status) {
+async function renderFootprint() {
   const box = $('footprint-panel');
   if (!box) return;
-  const health = status.health;
   const events = await api('/api/events?kinds=failure&limit=60').catch(() => []);
-  const sig = JSON.stringify([events.map((e) => e.id + e.content), health?.tools, health?.turns]);
-  if (sig === footprintSnapshot) return;
-  // 工具统计与思考轮只在首次（或内容变化）时建一次骨架，失败列表单独局部刷新，
-  // 这样用户展开的失败条目与正在输入的筛选框不会被 4 秒轮询打断。
-  const buildSig = JSON.stringify([health?.tools, health?.turns]);
-  if (box.dataset.buildSig !== buildSig || !box.querySelector('#failure-list')) {
-    box.dataset.buildSig = buildSig;
-    box.replaceChildren();
-    const turns = health?.turns ?? [];
-    if (turns.length) {
-      const totalT = turns.reduce((s, t) => s + Number(t.n || 0), 0);
-      const failedT = turns
-        .filter((t) => t.state === 'failed')
-        .reduce((s, t) => s + Number(t.n || 0), 0);
-      box.append(el('p', `近 24h 思考轮：共 ${totalT} 拍 · 失败 ${failedT} 拍`, 'usage-kpis'));
-    }
-    if (health?.tools?.length) {
-      const tgrid = el('div', undefined, 'tool-stats');
-      for (const t of health.tools.slice(0, 10)) {
-        const item = el('div', undefined, 'tool-stat');
-        const total = t.ok + t.failed;
-        const pct = total ? Math.round((t.ok / total) * 100) : 100;
-        item.append(
-          el('span', t.tool, 'tool-name'),
-          el('span', `成功 ${t.ok} · 失败 ${t.failed}`, 'tool-nums'),
-        );
-        const bar = el('div', undefined, 'tool-bar');
-        const ok = el('div', undefined, 'tool-bar-ok');
-        ok.style.width = `${pct}%`;
-        bar.append(ok);
-        item.append(bar);
-        tgrid.append(item);
-      }
-      box.append(tgrid);
-    }
-    box.append(buildFailureSection());
+  const sig = JSON.stringify(events.map((e) => e.id + e.content));
+  if (sig !== footprintSnapshot || !box.querySelector('#failure-list')) {
+    footprintSnapshot = sig;
+    box.replaceChildren(buildFailureSection());
   }
   failureState.events = events;
   renderFailureList();
@@ -1572,84 +1546,134 @@ function renderFailureList() {
 // ---------- 沙箱文件浏览器：可收（折叠树）+ 列（列表/多列）+ 筛选 ----------
 
 const sandboxChildPath = (dir, name) => (dir === '.' ? name : `${dir}/${name}`);
+const sandboxParentDir = (path) => {
+  const idx = path.lastIndexOf('/');
+  return idx < 0 ? '.' : path.slice(0, idx);
+};
+const IMAGE_EXTS = /\.(png|jpe?g|gif|webp|avif|bmp|ico)$/i;
+const MEDIA_EXTS = /\.(mp3|wav|ogg|mp4|webm)$/i;
+
 function fetchSandboxDir(path, force = false) {
   if (!force && sandboxTree.has(path)) return Promise.resolve(sandboxTree.get(path));
   if (sandboxTreeInflight.has(path)) return sandboxTreeInflight.get(path);
   const req = api(`/api/sandbox/files?path=${enc(path)}`)
     .then((data) => {
-      sandboxTree.set(path, { entries: data.entries || [], truncated: Boolean(data.truncated) });
+      sandboxTree.set(path, {
+        entries: data.entries || [],
+        truncated: Boolean(data.truncated),
+      });
       return sandboxTree.get(path);
     })
     .finally(() => sandboxTreeInflight.delete(path));
   sandboxTreeInflight.set(path, req);
   return req;
 }
-function updateSandboxModeButtons() {
-  for (const [id, mode] of [
-    ['sandbox-mode-list', 'list'],
-    ['sandbox-mode-grid', 'grid'],
-  ]) {
-    const btn = $(id);
-    btn.classList.toggle('selected', sandboxViewMode === mode);
-    btn.setAttribute('aria-pressed', String(sandboxViewMode === mode));
-  }
+
+function saveExpandedNow() {
+  treeExpanded.add('.');
+  saveSandboxExpanded(treeExpanded);
 }
+
 async function toggleSandboxDir(path, forceOpen) {
   const open = forceOpen ?? !treeExpanded.has(path);
   if (open) {
     treeExpanded.add(path);
-    saveSandboxExpanded(treeExpanded);
+    saveExpandedNow();
     renderSandboxTree();
     try {
       await fetchSandboxDir(path, false);
     } catch (error) {
       treeExpanded.delete(path);
-      saveSandboxExpanded(treeExpanded);
+      saveExpandedNow();
       show(error?.message || String(error), true);
     }
   } else {
     treeExpanded.delete(path);
-    saveSandboxExpanded(treeExpanded);
+    saveExpandedNow();
   }
   renderSandboxTree();
 }
-async function previewSandboxFile(fullPath) {
-  await perform(async () => {
-    const data = await api(`/api/sandbox/file?path=${enc(fullPath)}`);
-    sandboxSelectedFile = fullPath;
-    const box = $('sandbox-file-preview');
-    box.hidden = false;
-    const head = el('div', undefined, 'sandbox-preview-head');
-    head.append(
-      el('span', data.path, 'sandbox-path'),
-      Object.assign(el('button', '收起预览', 'btn ghost small'), {
-        type: 'button',
-        onclick: () => {
-          box.hidden = true;
-          sandboxSelectedFile = '';
-          renderSandboxTree();
-        },
-      }),
-    );
-    if (data.truncated) head.append(el('span', '仅预览前 40 KB', 'hint'));
-    box.replaceChildren(head, el('pre', data.content, 'sandbox-preview-body'));
-    renderSandboxTree();
-  });
+
+async function selectSandboxDir(path, expand = true) {
+  if (sandboxPreviewData?.dirty && path !== sandboxSelectedFile) {
+    const ok = window.confirm('当前文件有未保存修改，切换目录会保留右侧编辑，确定继续吗？');
+    if (!ok) return;
+  }
+  sandboxCurrentDir = path;
+  if (expand && path !== '.') {
+    let cur = path;
+    while (cur && cur !== '.') {
+      treeExpanded.add(cur);
+      const parent = sandboxParentDir(cur);
+      cur = parent === cur ? '.' : parent;
+    }
+    treeExpanded.add('.');
+    saveExpandedNow();
+    // 逐层懒加载展开路径，保证面包屑点过去就能看到子目录。
+    const segs = path.split('/');
+    let prefix = '';
+    for (const seg of segs) {
+      prefix = prefix ? `${prefix}/${seg}` : seg;
+      await fetchSandboxDir(prefix, false).catch(() => {});
+    }
+  } else {
+    await fetchSandboxDir(path, true).catch(() => {});
+  }
+  renderSandboxCrumb();
+  renderSandboxTree();
+  renderSandboxPlaceholder();
 }
 
-/** 渲染文件树/多列网格：只在可见内容快照变化时重建 DOM，绝不碰搜索框焦点。 */
+function renderSandboxCrumb() {
+  const box = $('sandbox-crumb');
+  if (!box) return;
+  box.replaceChildren();
+  const addCrumb = (label, path) => {
+    const btn = el('button', label, 'crumb-btn' + (path === sandboxCurrentDir ? ' current' : ''));
+    btn.type = 'button';
+    btn.dataset.crumb = path;
+    btn.onclick = () => selectSandboxDir(path);
+    box.append(btn);
+  };
+  addCrumb('工作目录', '.');
+  if (sandboxCurrentDir && sandboxCurrentDir !== '.') {
+    let prefix = '';
+    for (const seg of sandboxCurrentDir.split('/')) {
+      prefix = prefix ? `${prefix}/${seg}` : seg;
+      box.append(el('span', '/', 'crumb-sep'));
+      addCrumb(seg, prefix);
+    }
+  }
+}
+
+function makeSandboxIcon(kind, name = '') {
+  const span = el('span', undefined, `file-glyph ${kind}`);
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  const path = document.createElementNS(ns, 'path');
+  let d = 'M6 3h8l4 4v14H6zM14 3v4h4';
+  if (kind === 'dir') d = 'M3 6h6l2 2h10v11H3z';
+  else if (IMAGE_EXTS.test(name)) d = 'M4 4h16v16H4zM4 16l5-5 4 4 3-3 4 4';
+  path.setAttribute('d', d);
+  svg.append(path);
+  span.append(svg);
+  return span;
+}
+
+/** 目录树：文件夹前有 ▸/▾ 箭头——点一下就地展开/收起子项，文件夹名点击作为当前目录。 */
 function renderSandboxTree() {
   const rootNode = $('sandbox-files');
   if (!rootNode) return;
-  updateSandboxModeButtons();
   const query = sandboxQuery.trim().toLowerCase();
-
   const snapshot = JSON.stringify([
     [...sandboxTree.entries()],
-    [...treeExpanded],
+    [...treeExpanded].sort(),
     query,
-    sandboxViewMode,
     sandboxSelectedFile,
+    sandboxCurrentDir,
     rootNode.dataset.enabled === '1',
   ]);
   if (snapshot === rootNode.dataset.sig) return;
@@ -1657,31 +1681,7 @@ function renderSandboxTree() {
   rootNode.replaceChildren();
   if (rootNode.dataset.enabled !== '1') return;
 
-  const makeIcon = (kind) => {
-    const span = el('span', undefined, `file-glyph ${kind}`);
-    const ns = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    const path = document.createElementNS(ns, 'path');
-    path.setAttribute(
-      'd',
-      kind === 'dir' ? 'M3 6h6l2 2h10v11H3z' : 'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h4',
-    );
-    svg.append(path);
-    span.append(svg);
-    return span;
-  };
-  const openPreviewBtn = (name) => {
-    const btn = el('button', '预览', 'btn ghost small');
-    btn.type = 'button';
-    btn.onclick = (e) => {
-      e.stopPropagation();
-      previewSandboxFile(name);
-    };
-    return btn;
-  };
-
-  // 搜索态：在已加载的目录里匹配名字/路径，平铺显示路径前缀。
+  // 搜索模式：在已加载目录中匹配并平铺路径，方便直接点文件。
   if (query) {
     const matches = [];
     for (const [dir, data] of sandboxTree.entries()) {
@@ -1694,214 +1694,710 @@ function renderSandboxTree() {
     matches.sort((a, b) =>
       a.item.kind === b.item.kind ? a.full.localeCompare(b.full) : a.item.kind === 'dir' ? -1 : 1,
     );
-    const info = el('div', undefined, 'sandbox-list-head');
-    info.append(
-      el('span', `筛选「${sandboxQuery.trim()}」· 命中 ${matches.length} 项（已加载的目录范围）`),
+    rootNode.append(
+      el('p', `命中 ${matches.length} 项（在已展开的目录中）`, 'sandbox-search-count'),
     );
-    rootNode.append(info);
     if (!matches.length) {
-      rootNode.append(
-        el('p', '已展开加载的目录里没有匹配的文件。先展开对应文件夹再筛。', 'sandbox-empty-hint'),
-      );
+      rootNode.append(el('p', '已加载目录里没找到。先展开对应文件夹再筛。', 'sandbox-empty-hint'));
       return;
     }
-    const listWrap = el('div', undefined, sandboxViewMode === 'grid' ? 'file-grid' : 'file-list');
     for (const { full, dir, item } of matches.slice(0, 200)) {
-      if (sandboxViewMode === 'grid') {
-        const cell = el(
-          'div',
-          undefined,
-          'file-cell' + (full === sandboxSelectedFile ? ' selected' : ''),
-        );
-        cell.append(
-          makeIcon(item.kind),
-          el('div', item.name, 'file-cell-name'),
-          el('div', dir, 'file-cell-sub'),
-        );
-        if (item.kind === 'dir') {
-          const btn = el('button', treeExpanded.has(full) ? '收起' : '展开', 'btn ghost small');
-          btn.type = 'button';
-          btn.onclick = () => toggleSandboxDir(full);
-          cell.append(btn);
-        } else if (item.kind === 'file') {
-          cell.append(openPreviewBtn(full));
-        }
-        listWrap.append(cell);
-      } else {
-        const row = el(
-          'div',
-          undefined,
-          'file-row' + (full === sandboxSelectedFile ? ' selected' : ''),
-        );
-        const left = el('button', undefined, 'file-main');
-        left.type = 'button';
-        left.append(makeIcon(item.kind), el('span', full, 'file-name'));
-        left.onclick = () => {
-          if (item.kind === 'dir') toggleSandboxDir(full);
-          else if (item.kind === 'file') previewSandboxFile(full);
-        };
-        row.append(left, el('span', item.size ? formatBytes(item.size) : '', 'file-size'));
-        listWrap.append(row);
-      }
-    }
-    rootNode.append(listWrap);
-    return;
-  }
-
-  // 多列模式：把「列根目录」下的内容铺成多列卡片；列根随折叠树根目录走（默认根目录）。
-  if (sandboxViewMode === 'grid') {
-    const info = el('div', undefined, 'sandbox-list-head');
-    info.append(el('span', '多列视图：展示根目录；切回「列表」可展开任意子目录树'));
-    rootNode.append(info);
-    const wrap = el('div', undefined, 'file-grid');
-    const rootData = sandboxTree.get('.') ?? { entries: [] };
-    for (const item of rootData.entries) {
-      const full = item.name;
-      const cell = el(
+      const row = el(
         'div',
         undefined,
-        'file-cell' + (full === sandboxSelectedFile ? ' selected' : ''),
+        'tree-item file-leaf' + (full === sandboxSelectedFile ? ' selected' : ''),
       );
-      cell.append(makeIcon(item.kind), el('div', item.name, 'file-cell-name'));
-      cell.append(
-        el('div', item.kind === 'dir' ? '文件夹' : formatBytes(item.size || 0), 'file-cell-sub'),
-      );
-      if (item.kind === 'dir') {
-        const btn = el('button', treeExpanded.has(full) ? '收起' : '展开子项', 'btn ghost small');
-        btn.type = 'button';
-        btn.onclick = () => toggleSandboxDir(full);
-        cell.append(btn);
-        if (treeExpanded.has(full) && sandboxTree.get(full)) {
-          const kids = sandboxTree
-            .get(full)
-            .entries.slice(0, 6)
-            .map((k) => k.name)
-            .join('、');
-          if (kids) cell.append(el('p', kids, 'file-cell-children'));
+      const btn = el('button', undefined, 'tree-label');
+      btn.type = 'button';
+      btn.title = full;
+      btn.append(makeSandboxIcon(item.kind, item.name), el('span', item.name, 'file-name'));
+      btn.onclick = () => {
+        sandboxCurrentDir = dir === '.' ? '.' : dir;
+        if (item.kind === 'dir') {
+          selectSandboxDir(full);
+        } else {
+          renderSandboxCrumb();
+          openSandboxFile(full);
         }
-      } else if (item.kind === 'file') {
-        cell.append(openPreviewBtn(full));
-      }
-      wrap.append(cell);
+      };
+      row.append(btn, el('span', dir === '.' ? '' : dir, 'tree-subpath'));
+      rootNode.append(row);
     }
-    if (!rootData.entries.length) wrap.append(el('p', '目录是空的。', 'sandbox-empty-hint'));
-    rootNode.append(wrap);
     return;
   }
 
-  // 列表模式 = 可折叠目录树：点箭头或目录名展开/收起，懒加载子目录。
   const renderLevel = (dir, depth) => {
     const frag = document.createDocumentFragment();
     const data = sandboxTree.get(dir);
-    if (!data) {
-      frag.append(el('p', '读取中…', 'sandbox-empty-hint'));
-      return frag;
-    }
+    if (!data) return frag;
     for (const item of data.entries) {
       const full = sandboxChildPath(dir, item.name);
       if (item.kind === 'dir') {
         const open = treeExpanded.has(full);
-        const row = el('div', undefined, 'file-row dir-row');
-        const chevron = el('button', open ? '▾' : '▸', 'tree-chevron');
-        chevron.type = 'button';
-        chevron.title = open ? '收起目录' : '展开目录';
-        chevron.setAttribute('aria-expanded', String(open));
-        chevron.style.marginLeft = `${depth * 16}px`;
-        chevron.onclick = () => toggleSandboxDir(full);
-        const main = el('button', undefined, 'file-main');
+        const row = el(
+          'div',
+          undefined,
+          'tree-item dir-item' +
+            (sandboxCurrentDir === full ? ' current-dir' : '') +
+            (open ? ' open' : ''),
+        );
+        row.style.paddingLeft = `${depth * 14 + 4}px`;
+        const chev = el('button', open ? '▾' : '▸', 'tree-chevron');
+        chev.type = 'button';
+        chev.title = open ? '收起文件夹' : '展开文件夹';
+        chev.setAttribute('aria-expanded', String(open));
+        chev.setAttribute('aria-label', (open ? '收起 ' : '展开 ') + item.name);
+        chev.onclick = (e) => {
+          e.stopPropagation();
+          toggleSandboxDir(full);
+        };
+        const main = el('button', undefined, 'tree-label');
         main.type = 'button';
-        main.append(makeIcon('dir'), el('span', item.name, 'file-name'));
-        main.onclick = () => toggleSandboxDir(full);
-        row.append(chevron, main);
+        main.title = full;
+        main.append(makeSandboxIcon('dir'), el('span', item.name, 'file-name'));
+        main.onclick = () => {
+          if (!open) toggleSandboxDir(full, true);
+          else selectSandboxDir(full, false);
+          sandboxCurrentDir = full;
+          renderSandboxCrumb();
+          renderSandboxTree();
+          renderSandboxPlaceholder();
+        };
+        row.append(chev, main);
         frag.append(row);
         if (open) frag.append(renderLevel(full, depth + 1));
       } else {
         const row = el(
           'div',
           undefined,
-          'file-row' + (full === sandboxSelectedFile ? ' selected' : ''),
+          'tree-item file-leaf' + (full === sandboxSelectedFile ? ' selected' : ''),
         );
-        const main = el('button', undefined, 'file-main');
+        row.style.paddingLeft = `${depth * 14 + 26}px`;
+        const main = el('button', undefined, 'tree-label');
         main.type = 'button';
-        main.style.paddingLeft = `${depth * 16 + 32}px`;
-        main.append(makeIcon(item.kind), el('span', item.name, 'file-name'));
-        main.onclick = () => (item.kind === 'file' ? previewSandboxFile(full) : null);
-        row.append(main, el('span', item.size ? formatBytes(item.size) : '', 'file-size'));
+        main.title = full;
+        main.append(makeSandboxIcon(item.kind, item.name), el('span', item.name, 'file-name'));
+        main.onclick = () => {
+          sandboxCurrentDir = dir;
+          renderSandboxCrumb();
+          openSandboxFile(full);
+        };
+        row.append(main);
+        if (item.kind === 'file' && item.size)
+          row.append(el('span', formatBytes(item.size), 'file-size'));
         frag.append(row);
       }
     }
-    if (!data.entries.length && dir === '.')
-      frag.append(el('p', '目录是空的。', 'sandbox-empty-hint'));
-    if (data.truncated) frag.append(el('p', '条目较多，仅显示前一部分。', 'sandbox-empty-hint'));
     return frag;
   };
-  rootNode.append(renderLevel('.', 0));
+
+  const rootData = sandboxTree.get('.');
+  const rootWrap = el('div', undefined, 'tree-root-row');
+  const rootBtn = el('button', '工作目录', 'tree-root-btn');
+  rootBtn.type = 'button';
+  rootBtn.onclick = () => selectSandboxDir('.', false);
+  rootWrap.append(makeSandboxIcon('dir'), rootBtn);
+  rootNode.append(rootWrap);
+  if (rootData) {
+    rootNode.append(renderLevel('.', 0));
+    if (rootData.truncated)
+      rootNode.append(el('p', '目录超过 200 项，仅显示前 200 项。', 'sandbox-empty-hint'));
+  } else {
+    rootNode.append(el('p', '读取中…', 'sandbox-empty-hint'));
+  }
 }
 
-$('sandbox-mode-list').onclick = () => {
-  sandboxViewMode = 'list';
-  try {
-    localStorage.setItem('sandboxViewMode', 'list');
-  } catch {}
+function confirmDialog(title, placeholder, initialValue = '') {
+  return new Promise((resolve) => {
+    const overlay = el('div', undefined, 'modal-mask');
+    const box = el('div', undefined, 'modal-card');
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    const input = el('input', undefined, 'modal-input');
+    input.type = 'text';
+    input.placeholder = placeholder;
+    input.value = initialValue;
+    const done = (val) => {
+      overlay.remove();
+      document.removeEventListener('keydown', onKey, true);
+      resolve(val);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        done(null);
+      } else if (e.key === 'Enter' && input.value.trim()) {
+        e.preventDefault();
+        done(input.value.trim());
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    const cancel = el('button', '取消', 'btn ghost');
+    cancel.type = 'button';
+    cancel.onclick = () => done(null);
+    const ok = el('button', '确定', 'btn primary');
+    ok.type = 'button';
+    ok.onclick = () => input.value.trim() && done(input.value.trim());
+    const actions = el('div', undefined, 'actions modal-actions');
+    actions.append(cancel, ok);
+    box.append(el('h3', title, 'modal-title'), input, actions);
+    overlay.append(box);
+    overlay.onclick = (e) => {
+      if (e.target === overlay) done(null);
+    };
+    document.body.append(overlay);
+    input.focus();
+    input.select();
+  });
+}
+
+function cleanRelativeName(name) {
+  const cleaned = name
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/^(\.\/)+/, '')
+    .replace(/\/+$/, '');
+  if (!cleaned || cleaned === '.' || cleaned.split('/').includes('..'))
+    throw new Error('名字不合法，不要包含 ..');
+  return cleaned;
+}
+
+async function afterSandboxMutate(changedDir) {
+  await fetchSandboxDir('.', true).catch(() => {});
+  const dirsToReload = new Set([changedDir || '.', '.']);
+  for (const d of treeExpanded) if (dirsToReload.has(d) || changedDir === '.') dirsToReload.add(d);
+  await Promise.all([...dirsToReload].map((d) => fetchSandboxDir(d, true).catch(() => {})));
+  renderSandboxCrumb();
   renderSandboxTree();
-};
-$('sandbox-mode-grid').onclick = () => {
-  sandboxViewMode = 'grid';
+}
+
+async function createSandboxFolder() {
+  const name = await confirmDialog(
+    `在 ${sandboxCurrentDir === '.' ? '工作目录' : sandboxCurrentDir} 下新建文件夹`,
+    '文件夹名称，如 notes 或 2026/旅行',
+  );
+  if (!name) return;
   try {
-    localStorage.setItem('sandboxViewMode', 'grid');
-  } catch {}
-  renderSandboxTree();
-};
+    const rel = cleanRelativeName(name);
+    const full =
+      sandboxCurrentDir === '.' && !rel.startsWith('.')
+        ? rel
+        : sandboxChildPath(sandboxCurrentDir, rel);
+    await api('/api/sandbox/mkdir', { method: 'POST', body: { path: full } });
+    const parent = sandboxParentDir(full);
+    treeExpanded.add(parent === full ? '.' : parent);
+    saveExpandedNow();
+    await afterSandboxMutate(sandboxParentDir(full));
+    show('文件夹已建好');
+  } catch (error) {
+    show(error?.message || '新建失败', true);
+  }
+}
+
+async function createSandboxFile() {
+  const name = await confirmDialog(
+    `在 ${sandboxCurrentDir === '.' ? '工作目录' : sandboxCurrentDir} 下新建文件`,
+    '文件名，如 note.md',
+    'untitled.txt',
+  );
+  if (!name) return;
+  try {
+    const rel = cleanRelativeName(name);
+    const full =
+      sandboxCurrentDir === '.' && !rel.includes('/')
+        ? rel
+        : sandboxChildPath(sandboxCurrentDir, rel);
+    await api('/api/sandbox/file', { method: 'PUT', body: { path: full, content: '' } });
+    sandboxCurrentDir = sandboxParentDir(full);
+    treeExpanded.add(sandboxCurrentDir);
+    saveExpandedNow();
+    await afterSandboxMutate(sandboxCurrentDir);
+    await openSandboxFile(full);
+    show('文件已创建');
+  } catch (error) {
+    show(error?.message || '创建失败', true);
+  }
+}
+
+async function uploadSandboxFiles(fileList) {
+  const files = [...(fileList || [])];
+  if (!files.length) return;
+  let okCount = 0;
+  for (const file of files) {
+    try {
+      const relName = cleanRelativeName(file.name);
+      const full =
+        sandboxCurrentDir === '.' ? relName : sandboxChildPath(sandboxCurrentDir, relName);
+      const bytes = await file.arrayBuffer();
+      let binary = '';
+      const chunk = 0x8000;
+      const u8 = new Uint8Array(bytes);
+      for (let i = 0; i < u8.length; i += chunk)
+        binary += String.fromCharCode(...u8.subarray(i, i + chunk));
+      await api('/api/sandbox/file', {
+        method: 'PUT',
+        body: { path: full, base64: btoa(binary) },
+      });
+      okCount++;
+    } catch (error) {
+      show(`${file.name} 上传失败：${error?.message || error}`, true);
+    }
+  }
+  await afterSandboxMutate(sandboxCurrentDir);
+  if (okCount)
+    show(
+      `已上传 ${okCount} 个文件到 ${sandboxCurrentDir === '.' ? '工作目录' : sandboxCurrentDir}`,
+    );
+}
+
+let sandboxPreviewData = null;
+
+function isDirtySandboxEditor() {
+  return Boolean(sandboxPreviewData?.dirty);
+}
+
+async function openSandboxFile(fullPath) {
+  if (isDirtySandboxEditor()) {
+    const saveFirst = window.confirm(
+      '当前文件有未保存的修改。点「确定」先保存再打开，点「取消」放弃修改打开新文件。',
+    );
+    if (saveFirst) await saveSandboxEditor();
+  }
+  await perform(async () => {
+    const isImage = IMAGE_EXTS.test(fullPath);
+    const isMedia = MEDIA_EXTS.test(fullPath);
+    if (isImage || isMedia) {
+      sandboxSelectedFile = fullPath;
+      sandboxPreviewData = { path: fullPath, kind: isImage ? 'image' : 'media', dirty: false };
+      renderSandboxFilePane();
+    } else {
+      const data = await api(`/api/sandbox/file?path=${enc(fullPath)}`);
+      sandboxSelectedFile = fullPath;
+      sandboxPreviewData = {
+        path: fullPath,
+        kind: 'text',
+        content: data.content,
+        original: data.content,
+        truncated: data.truncated,
+        dirty: false,
+        editing: false,
+      };
+      renderSandboxFilePane();
+    }
+    renderSandboxTree();
+  });
+}
+
+function downloadSandboxFile(fullPath) {
+  const a = document.createElement('a');
+  a.href = `/api/sandbox/raw?path=${enc(fullPath)}&download=1`;
+  a.download = fullPath.split('/').pop() || 'file';
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
+async function saveSandboxEditor() {
+  if (!sandboxPreviewData || sandboxPreviewData.kind !== 'text') return;
+  const editor = $('sandbox-editor');
+  const value = editor ? editor.value : sandboxPreviewData.content;
+  await api('/api/sandbox/file', {
+    method: 'PUT',
+    body: { path: sandboxPreviewData.path, content: value },
+  });
+  sandboxPreviewData.content = value;
+  sandboxPreviewData.original = value;
+  sandboxPreviewData.dirty = false;
+  await afterSandboxMutate(sandboxParentDir(sandboxPreviewData.path));
+  renderSandboxFilePane();
+  show('已保存');
+}
+
+function renderSandboxPlaceholder() {
+  const box = $('sandbox-file-preview');
+  if (!box || sandboxSelectedFile) return;
+  box.replaceChildren();
+  const emptyWrap = el('div', undefined, 'sandbox-empty-pane');
+  emptyWrap.append(
+    el('p', '点左边文件即可预览和编辑；点文件夹左侧箭头可展开/收起。', 'hint'),
+    el(
+      'p',
+      `当前目录：${sandboxCurrentDir === '.' ? '工作目录' : sandboxCurrentDir}`,
+      'sandbox-path',
+    ),
+  );
+  const actions = el('div', undefined, 'actions');
+  const nf = el('button', '在此新建文件', 'btn ghost small');
+  nf.type = 'button';
+  nf.onclick = () => createSandboxFile();
+  const nd = el('button', '新建文件夹', 'btn ghost small');
+  nd.type = 'button';
+  nd.onclick = () => createSandboxFolder();
+  actions.append(nf, nd);
+  emptyWrap.append(actions);
+  box.append(emptyWrap);
+}
+
+function renderSandboxFilePane() {
+  const box = $('sandbox-file-preview');
+  const data = sandboxPreviewData;
+  if (!box || !data) {
+    if (box) box.replaceChildren();
+    renderSandboxPlaceholder();
+    return;
+  }
+  box.replaceChildren();
+  box.dataset.filePath = data.path;
+  const head = el('div', undefined, 'sandbox-preview-head');
+  head.append(el('span', data.path, 'sandbox-path'));
+
+  const btnBar = el('div', undefined, 'sandbox-preview-actions');
+  const downloadBtn = el('button', '下载', 'btn ghost small');
+  downloadBtn.type = 'button';
+  downloadBtn.onclick = () => downloadSandboxFile(data.path);
+  btnBar.append(downloadBtn);
+
+  const delBtn = confirmButton('删除', '再点一次确认删除', async () => {
+    try {
+      await api('/api/sandbox/delete', {
+        method: 'POST',
+        body: { path: data.path, recursive: false },
+      });
+      sandboxSelectedFile = '';
+      sandboxPreviewData = null;
+      await afterSandboxMutate(sandboxParentDir(data.path));
+      renderSandboxFilePane();
+      show('已删除');
+    } catch (error) {
+      show(error?.message || '删除失败（目录非空时后端会拒绝）', true);
+    }
+  });
+  btnBar.append(delBtn);
+
+  if (data.kind === 'text') {
+    const editBtn = el('button', data.editing ? '取消编辑' : '编辑', 'btn ghost small');
+    editBtn.type = 'button';
+    editBtn.onclick = () => {
+      data.editing = !data.editing;
+      data.content = $('sandbox-editor') ? $('sandbox-editor').value : data.content;
+      data.dirty = false;
+      renderSandboxFilePane();
+    };
+    const saveBtn = el('button', '保存', 'btn primary small');
+    saveBtn.type = 'button';
+    saveBtn.disabled = !data.dirty && !data.editing;
+    saveBtn.id = 'sandbox-save-file';
+    saveBtn.onclick = () =>
+      perform(async () => {
+        await saveSandboxEditor();
+      }, saveBtn);
+    btnBar.prepend(saveBtn);
+    if (!data.editing) btnBar.prepend(editBtn);
+    else head.append(el('span', data.dirty ? '未保存' : '编辑中', 'sandbox-dirty-tag'));
+  }
+  head.append(btnBar);
+  box.append(head);
+
+  if (data.kind === 'image') {
+    const wrap = el('div', undefined, 'sandbox-image-wrap');
+    const img = el('img', undefined, 'sandbox-image');
+    img.src = `/api/sandbox/raw?path=${enc(data.path)}&t=${Date.now()}`;
+    img.alt = data.path;
+    wrap.append(img);
+    box.append(wrap);
+    return;
+  }
+  if (data.kind === 'media') {
+    const tag = `\\.${data.path.split('.').pop()}`.match(/mp4|webm/) ? 'video' : 'audio';
+    const media = document.createElement(tag);
+    media.controls = true;
+    media.className = 'sandbox-media';
+    media.src = `/api/sandbox/raw?path=${enc(data.path)}`;
+    box.append(media);
+    return;
+  }
+  if (data.truncated)
+    box.append(el('p', '文件较长，仅显示前 20 万字符（下载可看完整文件）。', 'hint'));
+  if (data.editing) {
+    const editor = el('textarea', undefined, 'sandbox-editor');
+    editor.id = 'sandbox-editor';
+    editor.value = data.content;
+    editor.spellcheck = false;
+    editor.oninput = () => {
+      data.content = editor.value;
+      data.dirty = editor.value !== data.original;
+      const saveBtn = $('sandbox-save-file');
+      if (saveBtn) saveBtn.disabled = !data.dirty;
+      const tag = box.querySelector('.sandbox-dirty-tag');
+      if (tag) tag.textContent = data.dirty ? '未保存' : '已同步';
+    };
+    editor.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveSandboxEditor().catch((err) => show(err?.message || '保存失败', true));
+      }
+    });
+    box.append(editor);
+  } else {
+    box.append(el('pre', data.content || '（空文件）', 'sandbox-preview-body'));
+  }
+}
+
 $('sandbox-collapse-all').onclick = () => {
   treeExpanded.clear();
   treeExpanded.add('.');
-  saveSandboxExpanded(treeExpanded);
+  saveExpandedNow();
   renderSandboxTree();
+};
+$('sandbox-refresh').onclick = async () => {
+  sandboxTree.clear();
+  await fetchSandboxDir('.', true).catch(() => {});
+  for (const dir of treeExpanded) if (dir !== '.') await fetchSandboxDir(dir, true).catch(() => {});
+  if (sandboxSelectedFile && !sandboxPreviewData?.dirty) {
+    await openSandboxFile(sandboxSelectedFile);
+    return;
+  }
+  renderSandboxCrumb();
+  renderSandboxTree();
+  show('文件列表已刷新');
+};
+$('sandbox-new-folder').onclick = () => createSandboxFolder();
+$('sandbox-new-file').onclick = () => createSandboxFile();
+$('sandbox-upload-btn').onclick = () => $('sandbox-upload-input').click();
+$('sandbox-upload-input').onchange = async (e) => {
+  const files = e.target.files;
+  e.target.value = '';
+  await uploadSandboxFiles(files);
+};
+$('sandbox-advanced-toggle').onclick = () => {
+  const panel = $('sandbox-advanced');
+  panel.hidden = !panel.hidden;
+  $('sandbox-advanced-toggle').setAttribute('aria-expanded', String(!panel.hidden));
+  $('sandbox-advanced-toggle').textContent = panel.hidden ? '容量与内存限制 ▾' : '收起容量限制 ▴';
 };
 $('sandbox-search').oninput = (event) => {
   sandboxQuery = event.target.value;
   renderSandboxTree();
 };
+
+// 拖文件进文件管理器直接上传到当前目录。
+const sandboxCard = document.querySelector('.sandbox-card');
+if (sandboxCard) {
+  sandboxCard.addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types?.includes('Files')) {
+      e.preventDefault();
+      sandboxCard.classList.add('drag-over');
+    }
+  });
+  sandboxCard.addEventListener('dragleave', () => sandboxCard.classList.remove('drag-over'));
+  sandboxCard.addEventListener('drop', (e) => {
+    sandboxCard.classList.remove('drag-over');
+    if (e.dataTransfer?.files?.length) {
+      e.preventDefault();
+      uploadSandboxFiles(e.dataTransfer.files);
+    }
+  });
+}
+
+let sandboxExplorerEnabled = false;
+let sandboxExplorerInitialized = false;
 async function refreshSandboxExplorer(sandbox) {
   const enabled = Boolean(sandbox?.enabled);
   const rootNode = $('sandbox-files');
-  $('sandbox-toolbar').hidden = !enabled;
-  if (rootNode.dataset.enabled !== String(enabled ? '1' : '0')) {
+  const toolbar = $('sandbox-toolbar');
+  toolbar.hidden = !enabled;
+  $('sandbox-body').classList.toggle('disabled', !enabled);
+  if (sandboxExplorerEnabled !== enabled) {
+    sandboxExplorerEnabled = enabled;
     rootNode.dataset.enabled = enabled ? '1' : '0';
     rootNode.dataset.sig = '';
-    rootNode.replaceChildren();
     if (!enabled) {
-      rootNode.append(el('p', '未启用沙箱——她没有自己的窝与文件。', 'empty'));
+      rootNode.replaceChildren(
+        el('p', '未启用沙箱——勾选上方「启用沙箱」并保存。', 'sandbox-empty-hint'),
+      );
+      $('sandbox-file-preview').replaceChildren(el('p', '沙箱未启用。', 'sandbox-empty-hint'));
       return;
     }
   }
   if (!enabled) return;
-  // 根目录必拉；其余已展开且已缓存的目录只在手动操作时拉新，避免每 4 秒打一串目录请求。
-  await fetchSandboxDir('.', true).catch(() => {});
+  if (!sandboxExplorerInitialized) {
+    sandboxExplorerInitialized = true;
+    await fetchSandboxDir('.', true).catch(() => {});
+    renderSandboxCrumb();
+    renderSandboxPlaceholder();
+  }
   renderSandboxTree();
 }
+// ---------- 系统设置台：左侧分区导航 + 顶部搜索 + 未保存提醒 ----------
+
+const SYS_SECTION_LABELS = {
+  models: '模型渠道',
+  sandbox: '文件与沙箱',
+  senses: '感官与世界',
+  backup: '备份与恢复',
+  status: '运行状态',
+};
+
+function setSystemSection(name) {
+  if (!SYS_SECTION_LABELS[name]) name = 'models';
+  sysSection = name;
+  try {
+    localStorage.setItem('sysSection', name);
+  } catch {}
+  for (const item of document.querySelectorAll('.sys-nav-item'))
+    item.classList.toggle('selected', item.dataset.sys === name);
+  for (const panel of document.querySelectorAll('[data-sys-panel]')) {
+    const match = panel.dataset.sysPanel === name;
+    panel.hidden = !match;
+    panel.classList.toggle('selected', match);
+  }
+  const sub = $('system-intro-sub');
+  if (sub)
+    sub.textContent =
+      name === 'sandbox'
+        ? '点文件夹左侧箭头展开/收起，点文件右侧直接预览、编辑和保存。'
+        : `${SYS_SECTION_LABELS[name]} · 改完设置点底部「保存修改」一次生效。`;
+  if (name === 'status') {
+    footprintSnapshot = '';
+    renderFootprint().catch((e) => console.error('renderFootprint failed', e));
+  }
+}
+
+for (const item of document.querySelectorAll('.sys-nav-item'))
+  item.onclick = () => {
+    $('system-search').value = '';
+    clearSystemSearchFilter();
+    setSystemSection(item.dataset.sys);
+  };
+
+function clearSystemSearchFilter() {
+  for (const field of document.querySelectorAll('#view-system .sys-search-hit'))
+    field.classList.remove('sys-search-hit');
+}
+
+$('system-search').addEventListener('input', (e) => {
+  const q = e.target.value.trim().toLowerCase();
+  clearSystemSearchFilter();
+  if (!q) {
+    setSystemSection(sysSection);
+    return;
+  }
+  let firstPanel = null;
+  let firstField = null;
+  let hits = 0;
+  for (const panel of document.querySelectorAll('[data-sys-panel]')) {
+    if (panel.dataset.sysPanel === 'sandbox' || panel.dataset.sysPanel === 'status') continue;
+    for (const field of panel.querySelectorAll('.field')) {
+      // 只跳过自己所在字段组被折叠隐藏的项（整个面板本来就是 hidden 切换的，不能按面板判隐藏）。
+      let group = field.parentElement;
+      let groupHidden = false;
+      while (group && group !== panel) {
+        if (group.hidden) {
+          groupHidden = true;
+          break;
+        }
+        group = group.parentElement;
+      }
+      if (groupHidden) continue;
+      const text = field.textContent.toLowerCase();
+      const input = field.querySelector('input, textarea');
+      if (
+        text.includes(q) ||
+        String(input?.placeholder || '')
+          .toLowerCase()
+          .includes(q)
+      ) {
+        hits++;
+        field.classList.add('sys-search-hit');
+        if (!firstPanel) {
+          firstPanel = panel.dataset.sysPanel;
+          firstField = input || field;
+        }
+        let node = field.parentElement;
+        while (node && node !== panel) {
+          if (node.tagName === 'DETAILS') node.open = true;
+          node = node.parentElement;
+        }
+      }
+    }
+  }
+  const sub = $('system-intro-sub');
+  if (firstPanel) {
+    setSystemSection(firstPanel);
+    if (sub) sub.textContent = `搜索「${q}」：找到 ${hits} 项相关设置（清空搜索框返回）`;
+    if (firstField && firstField.focus) setTimeout(() => firstField.focus(), 0);
+  } else if (sub) {
+    sub.textContent = `没有找到与「${q}」相关的设置项。`;
+  }
+});
+
+// 未保存追踪：用户改动设置控件时亮出吸底保存条；保存成功或重进页面后复位。
+function markSystemClean() {
+  const bar = $('system-savebar');
+  if (bar) bar.hidden = true;
+}
+for (const panel of document.querySelectorAll('[data-sys-panel]')) {
+  panel.addEventListener('input', (e) => {
+    if (e.target.id === 'sandbox-search' || e.target.id === 'sandbox-editor') return;
+    $('system-savebar').hidden = false;
+  });
+  panel.addEventListener('change', (e) => {
+    if (e.target.id !== 'sandbox-search') $('system-savebar').hidden = false;
+  });
+}
+for (const dd of [primaryFormat, fallbackFormat, imageEngine, notifyChannel]) {
+  let handler = null;
+  Object.defineProperty(dd, 'onchange', {
+    configurable: true,
+    get: () => handler,
+    set: (fn) => {
+      handler = () => {
+        if (fn) fn();
+        if ($('system-savebar')) $('system-savebar').hidden = false;
+      };
+    },
+  });
+}
+
+if (!SYS_SECTION_LABELS[sysSection]) sysSection = 'models';
 
 async function refreshSystem() {
   const config = configCache ?? (await api('/api/config'));
   configCache = config;
+  const wasDone = fillSystemForm.done;
   fillSystemForm(config);
+  if (!wasDone) {
+    setSystemSection(sysSection);
+    markSystemClean();
+  }
   renderBackupState(await api('/api/backup').catch(() => null));
+  const backupText = $('backup-state')?.textContent || '';
+  $('sys-nav-backup-state').textContent = !config.webdav
+    ? '未开启 WebDAV'
+    : backupText.startsWith('上次备份')
+      ? '已备份 · ' + backupText.slice(5, 15)
+      : '已开启 WebDAV';
   const sandbox = await api('/api/sandbox').catch(() => null);
   if (sandbox) {
     const state = sandbox.enabled
-      ? `${
-          {
-            'persistent-workshop': '常驻容器（她的窝）',
-            none: '未就绪',
-          }[sandbox.level] ?? sandbox.level
-        } · ${sandbox.network} · ${sandbox.usage.files} 个文件 · ${(sandbox.usage.bytes / 1024 / 1024).toFixed(1)} MB`
-      : '未启用';
+      ? `${sandbox.usage.files} 个文件 · ${(sandbox.usage.bytes / 1024 / 1024).toFixed(1)} MB · ${sandbox.network}`
+      : '沙箱未启用（勾选「启用沙箱」并保存后，她才能跑命令）';
     if (state !== sandboxMetaSnapshot) {
       sandboxMetaSnapshot = state;
       $('sandbox-state').textContent = state;
     }
+    $('sys-nav-sandbox-state').textContent = sandbox.enabled
+      ? `${sandbox.usage.files} 个文件`
+      : '未启用';
     await refreshSandboxExplorer(sandbox);
   }
+  if (sysSection === 'senses') {
+    const embeddings = await api('/api/embeddings').catch(() => null);
+    $('embeddings-state').textContent = embeddings?.model
+      ? `语义召回：${embeddings.model}，待补向量 ${embeddings.pending} 条`
+      : '语义召回未启用——词面召回在工作。';
+  }
+  if (sysSection !== 'status') return;
   const usage = await api('/api/usage?days=7');
   const usageSig = JSON.stringify(usage);
   if (usageSig !== usageSnapshot) {
@@ -1961,10 +2457,6 @@ async function refreshSystem() {
       grid.append(usageDayLine('合计', grand, true));
     }
   }
-  const embeddings = await api('/api/embeddings').catch(() => null);
-  $('embeddings-state').textContent = embeddings?.model
-    ? `语义召回：${embeddings.model}，待补向量 ${embeddings.pending} 条（每 5 分钟自动滴灌）`
-    : '语义召回未启用——词面（bigram）召回在工作。';
 }
 
 // ---------- 抽屉渲染 ----------
