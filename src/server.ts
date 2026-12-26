@@ -11,7 +11,18 @@ import { Runtime } from './runtime/runtime.js';
 import { WechatBridge } from './wechat/bridge.js';
 import { Stickers } from './stickers.js';
 import { Sandbox } from './sandbox.js';
-import { renderFeelings } from './domain/heart.js';
+import { feltIntensity, renderFeelings } from './domain/heart.js';
+
+const MOOD_HALF_LIFE_MIN: Record<string, number> = {
+  pout: 16,
+  angry: 12,
+  hurt: 18,
+  jealous: 12,
+  shy: 4,
+  happy: 32,
+  excited: 14,
+  down: 42,
+};
 import { dayKeyOf, inSleepMinutes, minutesOfDay, sleepWindow } from './domain/rhythm.js';
 import { PLACE_LABEL, type WorldSim } from './domain/world.js';
 import { chatLine } from './domain/people.js';
@@ -580,12 +591,23 @@ ${
       self: options.journal.self(),
       // 心里的情绪（她看到的那几句原文）：空 = 平静。
       feelings: renderFeelings(activeFeelings, now),
-      mood: activeFeelings.map((item) => ({
-        kind: item.kind,
-        intensity: item.intensity,
-        because: item.because ?? '',
-        leftMin: Math.max(0, Math.round((item.until - now) / 60_000)),
-      })),
+      mood: activeFeelings.map((item) => {
+        const decayed = feltIntensity(item, now);
+        // 按当前半衰期估算「淡下一档」还要多久，不再画死一个从没动过的假倒计时。
+        const halfLifeMin = MOOD_HALF_LIFE_MIN[item.kind] ?? 20;
+        const nextStepMin =
+          decayed > 0.62
+            ? Math.ceil(halfLifeMin * Math.log2(decayed / 0.62))
+            : decayed > 0.32
+              ? Math.ceil(halfLifeMin * Math.log2(decayed / 0.32))
+              : Math.ceil(halfLifeMin * Math.log2(decayed / 0.16));
+        return {
+          kind: item.kind,
+          intensity: Math.round(decayed * 100) / 100,
+          because: item.because ?? '',
+          leftMin: Math.max(1, Math.min(Math.round((item.until - now) / 60_000), nextStepMin)),
+        };
+      }),
       jobs: options.journal.jobs(),
       wechat: options.bridge.status(),
       worriesSummary: {

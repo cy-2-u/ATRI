@@ -2,7 +2,7 @@ import type { Message, RequestOptions } from '../model/types.js';
 import { Mind, type Thought } from '../domain/mind.js';
 import { Journal, type Bubble, type Turn } from '../storage/journal.js';
 import { evolveSelf } from '../domain/state.js';
-import { feel } from '../domain/heart.js';
+import { calmFeelings, feel } from '../domain/heart.js';
 import { instant as instantOf } from '../domain/rhythm.js';
 import { Wakeup, type TimerClock } from './wakeup.js';
 
@@ -420,19 +420,12 @@ export class Runtime {
         'self',
         evolveSelf(this.journal.self(), now, { kind: 'pursuit', value: thought.pursuit }),
       );
-    // 情绪留到该散的时候：calm 清空，新的负面情绪顶替旧的。
-    if (thought.calm) this.journal.setFeelings(peer, []);
-    else if (thought.feel)
-      this.journal.setFeelings(
-        peer,
-        feel(
-          this.journal.feelings(peer),
-          thought.feel.kind,
-          thought.feel.intensity,
-          thought.feel.because,
-          now,
-        ),
-      );
+    // 情绪按半衰期自己往下淡；calm 只平息负面的气与低落，不抹掉刚冒出来的开心。
+    let active = this.journal.feelings(peer);
+    if (thought.calm) active = calmFeelings(active, now);
+    if (thought.feel)
+      active = feel(active, thought.feel.kind, thought.feel.intensity, thought.feel.because, now);
+    this.journal.setFeelings(peer, active);
     if (thought.settled) this.journal.settle(peer, thought.settled);
   }
 

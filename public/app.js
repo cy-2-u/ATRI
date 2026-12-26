@@ -567,13 +567,19 @@ function renderSelfChips(status, config) {
     for (const m of moods) {
       const row = el('div', undefined, `mood-row mood-${m.kind}`);
       const head = el('div', undefined, 'mood-head');
+      const level = m.intensity ?? 0.5;
+      const feelStage = level >= 0.62 ? '正浓' : level >= 0.32 ? '淡了些' : '剩一点尾巴';
       head.append(
         el('span', MOOD_LABELS[m.kind] ?? m.kind, 'mood-name'),
-        el('span', m.leftMin > 0 ? `再过 ${m.leftMin} 分钟淡一点` : '快散了', 'mood-left'),
+        el(
+          'span',
+          m.leftMin > 0 ? `${feelStage} · 约 ${m.leftMin} 分钟后更淡` : '快散了',
+          'mood-left',
+        ),
       );
       const bar = el('div', undefined, 'mood-bar');
       const fill = el('div', undefined, 'mood-fill');
-      fill.style.width = `${Math.max(12, Math.round((m.intensity ?? 0.5) * 100))}%`;
+      fill.style.width = `${Math.max(8, Math.round(level * 100))}%`;
       bar.append(fill);
       row.append(head, bar);
       if (m.because) row.append(el('p', m.because, 'mood-because'));

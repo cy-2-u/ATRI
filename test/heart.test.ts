@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  calmFeelings,
   feel,
+  feltIntensity,
   heart,
   isFeelingKind,
   liveFeelings,
@@ -10,7 +12,6 @@ import {
   stickerHints,
   sulking,
   WECHAT_QUOTA,
-  type Feeling,
   type HeartFacts,
 } from '../src/domain/heart.js';
 
@@ -105,84 +106,100 @@ test('平台的墙只是事实：额度用光她知道，墙不替她做决定',
   assert.ok(heart(morning).urge < 0.4, '醒来一小时：还没到想他的份上');
 });
 
-test('情绪：冲着他的负面互相顶替，别的同时留，最多两种，到点自己散', () => {
+test('情绪：主情绪唯一，淡淡开心只冲淡低落、够强的开心才顶替且带余韵', () => {
   const t0 = 1_000_000;
-  let active = feel([], 'angry', 0.9, '他说我烦', t0);
-  assert.deepEqual(active, [
-    { kind: 'angry', intensity: 0.9, because: '他说我烦', since: t0, until: t0 + 30 * MINUTE },
-  ]);
-  // 强度夹到 0–1；开心可以和生气并存（不是冲着他的）。
-  active = feel(active, 'happy', 2, undefined, t0);
-  assert.equal(active[1]!.intensity, 1);
-  assert.equal('because' in active[1]!, false);
-  // 气着气着转成委屈：顶掉生气，不是叠一层。
-  active = feel(active, 'hurt', 0.5, '他没道歉', t0);
-  assert.deepEqual(
-    active.map((item) => item.kind),
-    ['happy', 'hurt'],
+  // 线上的反例：低落 0.8，被他夸了两遍开心 0.5——不能再变成两个相反情绪并排挂着。
+  let active = feel([], 'down', 0.8, '五个多钟头没回，画也改不动了', t0);
+  active = feel(active, 'happy', 0.5, '夸了两遍好看', t0 + 10 * MINUTE);
+  assert.equal(active.length, 1);
+  assert.equal(active[0]!.kind, 'down', '淡淡开心不足以压过余怒/低落时仍低落为主');
+  // 数值真的被削了，不是只在 because 里嘴上说「散了一半」。
+  assert.ok(
+    feltIntensity(active[0]!, t0 + 10 * MINUTE) < 0.5 &&
+      feltIntensity(active[0]!, t0 + 10 * MINUTE) > 0.35,
+    `开心应真实冲淡低落（淡了近半但还在），当前强度 ${feltIntensity(active[0]!, t0 + 10 * MINUTE)}`,
   );
-  // 第三种进来：最早的让位。
-  active = feel(active, 'shy', 0.3, undefined, t0);
-  assert.deepEqual(
-    active.map((item) => item.kind),
-    ['hurt', 'shy'],
+  assert.equal(
+    active[0]!.because,
+    '五个多钟头没回，画也改不动了',
+    '被冲淡时不沿用新情绪的不实描述',
   );
-  // 同类再宣布 = 还是这一件：刷新强度与缘由、计时重算，不裂成两件。
-  active = feel(active, 'shy', 0.6, '被他夸了', t0 + MINUTE);
-  assert.deepEqual(
-    active.map((item) => item.kind),
-    ['hurt', 'shy'],
+
+  // 强度够大的开心压过来：换成开心为主，但旧低落拽掉一截（开心打折扣）。
+  const cheered = feel(active, 'happy', 0.95, '他认真哄了我', t0 + 31 * MINUTE);
+  assert.equal(cheered.length, 1);
+  assert.equal(cheered[0]!.kind, 'happy');
+  assert.ok(
+    cheered[0]!.intensity < 0.95 && cheered[0]!.intensity > 0.5,
+    '刚缓过来的人开心是打折的',
   );
-  assert.equal(active[1]!.intensity, 0.6);
-  assert.equal(active[1]!.since, t0 + MINUTE);
-  // 在气头上的人不想主动找他；开心不算。
-  assert.equal(sulking(active), 0.5);
-  assert.equal(sulking([active[1]!]), 0);
-  assert.equal(sulking([]), 0);
-  // 到点自己散：害羞在 t0+1 被重申刷新过，t0+11 散；委屈四十五分钟。
-  assert.deepEqual(
-    liveFeelings(active, t0 + 10 * MINUTE).map((item) => item.kind),
-    ['hurt', 'shy'],
+  assert.equal(cheered[0]!.because, '他认真哄了我');
+  assert.ok(sulking(cheered, t0 + 31 * MINUTE) === 0, '开心不再触发在气头上');
+
+  // 冲着他的负面同族转化：赌气/委屈互相顶替，还是一股劲。
+  const pout = feel(
+    feel([], 'pout', 0.7, '被晾了半天', t0),
+    'hurt',
+    0.5,
+    '他没道歉',
+    t0 + 2 * MINUTE,
+  );
+  assert.equal(pout.length, 1);
+  assert.equal(pout[0]!.kind, 'hurt');
+  assert.ok(pout[0]!.intensity >= 0.5, '同族转化保留残余劲');
+  assert.equal(sulking(pout, t0 + 2 * MINUTE) > 0.3, true);
+  assert.equal(sulking(pout, t0 + 90 * MINUTE), 0, '气劲随时间消退，sulking 用实时强度而非初始值');
+
+  // 强度夹到 0–1，旧库遗留两条时也只按此刻强度留一条。
+  const legacy = liveFeelings(
+    [
+      { kind: 'down', intensity: 0.9, since: t0, until: t0 + 120 * MINUTE },
+      { kind: 'happy', intensity: 0.4, since: t0, until: t0 + 90 * MINUTE },
+    ],
+    t0 + MINUTE,
   );
   assert.deepEqual(
-    liveFeelings(active, t0 + 11 * MINUTE).map((item) => item.kind),
-    ['hurt'],
+    legacy.map((item) => item.kind),
+    ['down'],
   );
-  assert.deepEqual(liveFeelings(active, t0 + 46 * MINUTE), []);
   assert.equal(isFeelingKind('pout'), true);
   assert.equal(isFeelingKind('rage'), false);
   assert.equal(isFeelingKind(undefined), false);
-  // 回归：低落（不冲着他）连着两拍宣布，心里只留一件——不然她的话里
-  // 「你有点低落」会重复渲染两行，各算各的钟。
-  const downed = feel(
-    feel([], 'down', 0.5, '连着两轮主动都没回音', t0),
-    'down',
-    0.7,
-    '画也提不起劲',
-    t0 + 20 * MINUTE,
-  );
-  assert.equal(downed.length, 1);
-  assert.equal(downed[0]!.kind, 'down');
-  assert.equal(downed[0]!.intensity, 0.7);
-  assert.equal(downed[0]!.since, t0 + 20 * MINUTE);
-  assert.equal(downed[0]!.because, '画也提不起劲');
 });
 
-test('情绪说给她听：她的原话、已经多久、还要多久；贴切的表情顺手点两个', () => {
+test('情绪连续半衰期衰减：进度条真的在变淡，淡到阈值自然散，硬期限兜底', () => {
   const t0 = 1_000_000;
-  const active = feel(feel([], 'pout', 0.7, '被晾了半天', t0), 'happy', 0.5, undefined, t0);
-  assert.deepEqual(renderFeelings(active, t0 + 5 * MINUTE), [
-    '你在跟他赌气（被晾了半天），已经 5 分钟了，通常再过 35 分钟左右就散',
-    '你心情很好，已经 5 分钟了，通常再过 85 分钟左右就散',
-  ]);
+  let active = feel([], 'down', 0.7, '画也提不起劲', t0);
+  const at20 = feltIntensity(active[0]!, t0 + 20 * MINUTE);
+  assert.ok(at20 < 0.7 && at20 > 0.35, `20 分钟后应介于原强度与一半之间：${at20}`);
+  // 同类再宣布：在余波上叠加而不是重置回满格。
+  active = feel(active, 'down', 0.4, '还是画不动', t0 + 20 * MINUTE);
+  assert.equal(active.length, 1);
+  assert.equal(active[0]!.since, t0 + 20 * MINUTE);
+  assert.equal(active[0]!.because, '还是画不动');
+  // 害羞半衰期 4 分钟：淡到察觉不到自然消散（远早于 14 分钟硬期限）。
+  const shy = feel([], 'shy', 0.5, undefined, t0);
+  assert.equal(liveFeelings(shy, t0 + 5 * MINUTE).length, 1);
+  assert.equal(liveFeelings(shy, t0 + 8 * MINUTE).length, 0);
+  // 给模型看的描述报当前档位，不报一个静态不变的死期。
+  const lines = renderFeelings(active, t0 + 40 * MINUTE);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /强度随时间自己往下走/);
+  assert.doesNotMatch(lines[0]!, /再过 \d+ 分钟.*就散/);
+});
+
+test('哄好了：calm 只平息负面、保留开心，且可同拍叠加新情绪', () => {
+  const t0 = 1_000_000;
+  const down = feel([], 'down', 0.8, '被晾了半天', t0);
+  assert.deepEqual(calmFeelings(down, t0 + 10 * MINUTE), []);
+  const happy = feel([], 'happy', 0.7, '他夸我了', t0 + 5 * MINUTE);
+  assert.equal(calmFeelings(happy, t0 + 10 * MINUTE).length, 1);
   assert.deepEqual(renderFeelings([], t0), []);
   const catalog = [
     { slug: 'cry1', tags: ['委屈', '流泪'] },
     { slug: 'smile2', tags: ['开心', '笑'] },
   ];
-  assert.deepEqual(stickerHints(active, catalog), ['cry1', 'smile2']);
-  const jealous: Feeling[] = feel([], 'jealous', 0.5, undefined, t0);
-  assert.deepEqual(stickerHints(jealous, catalog), ['cry1']);
+  assert.deepEqual(stickerHints(happy, catalog), ['smile2']);
   assert.deepEqual(stickerHints([], catalog), []);
-  assert.deepEqual(stickerHints(active, []), [], '目录里没有贴切的就不硬凑');
+  assert.deepEqual(stickerHints(happy, []), [], '目录里没有贴切的就不硬凑');
 });

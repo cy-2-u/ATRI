@@ -79,10 +79,13 @@ export function renderHeart(h: Heart, f: HeartFacts): string[] {
   return lines;
 }
 
-/** 心里留得住的情绪。负面的几种都是冲着"他"的：同一时间只留最新的一种。 */
+/** 心里的情绪：任何时刻只留一股占上风的主情绪——人可以五味杂陈，
+ *  但此刻支配自己的只有一种劲头；相反的感受相互消耗，而不是并排挂着。 */
 export type FeelingKind =
   'pout' | 'angry' | 'hurt' | 'jealous' | 'shy' | 'happy' | 'excited' | 'down';
 
+/** intensity 是基准强度（since 那一刻的强度）；此刻真实强度用 feltIntensity
+ *  按半衰期实时衰减计算——绝不在落库前把衰减值写回而保留旧 since（会二次衰减）。 */
 export interface Feeling {
   kind: FeelingKind;
   intensity: number;
@@ -91,24 +94,53 @@ export interface Feeling {
   until: number;
 }
 
-const FEELINGS: Record<FeelingKind, { label: string; minutes: number; atHim: boolean }> = {
-  pout: { label: '在跟他赌气', minutes: 40, atHim: true },
-  angry: { label: '有点生气', minutes: 30, atHim: true },
-  hurt: { label: '有点委屈', minutes: 45, atHim: true },
-  jealous: { label: '有点吃醋', minutes: 30, atHim: true },
-  shy: { label: '又羞又嘴硬', minutes: 10, atHim: false },
-  happy: { label: '心情很好', minutes: 90, atHim: false },
-  excited: { label: '特别兴奋', minutes: 40, atHim: false },
-  down: { label: '有点低落', minutes: 120, atHim: false },
+const FEELINGS: Record<
+  FeelingKind,
+  { label: string; minutes: number; halfLifeMin: number; atHim: boolean; positive: boolean }
+> = {
+  pout: { label: '在跟他赌气', minutes: 50, halfLifeMin: 16, atHim: true, positive: false },
+  angry: { label: '有点生气', minutes: 40, halfLifeMin: 12, atHim: true, positive: false },
+  hurt: { label: '有点委屈', minutes: 55, halfLifeMin: 18, atHim: true, positive: false },
+  jealous: { label: '有点吃醋', minutes: 40, halfLifeMin: 12, atHim: true, positive: false },
+  shy: { label: '又羞又嘴硬', minutes: 14, halfLifeMin: 4, atHim: false, positive: true },
+  happy: { label: '心情很好', minutes: 90, halfLifeMin: 32, atHim: false, positive: true },
+  excited: { label: '特别兴奋', minutes: 45, halfLifeMin: 14, atHim: false, positive: true },
+  // 低落的惯性最大：没那么容易散，但被人哄时会真的松下来。
+  down: { label: '有点低落', minutes: 110, halfLifeMin: 42, atHim: false, positive: false },
 };
+
+/** 淡到这个强度以下人已经察觉不到了，自然散掉。 */
+const FADE_FLOOR = 0.16;
 
 export const isFeelingKind = (value: unknown): value is FeelingKind =>
   typeof value === 'string' && Object.hasOwn(FEELINGS, value);
 
-/** 新的情绪落进心里：同类再宣布 = 「这会儿还是这样」——刷新强度与缘由、
- *  计时重算，不裂成两件（低落着又宣布低落，还是同一场低落）；冲着他的
- *  负面情绪互相顶替（气着气着转成委屈是一件事），不同种类并存，最多
- *  同时留两种，旧的先散。 */
+/** 此刻的真实强度：指数半衰期衰减，不等到死期才突然归零。 */
+export function feltIntensity(item: Feeling, now: number): number {
+  const elapsed = Math.max(0, now - item.since);
+  const decay = 0.5 ** (elapsed / (FEELINGS[item.kind].halfLifeMin * 60_000));
+  return clamp(item.intensity * decay);
+}
+
+const withIntensity = (
+  kind: FeelingKind,
+  level: number,
+  because: string | undefined,
+  now: number,
+): Feeling => ({
+  kind,
+  intensity: clamp(level),
+  ...(because ? { because } : {}),
+  since: now,
+  until: now + FEELINGS[kind].minutes * 60_000,
+});
+
+/** 新的情绪落进心里（主情绪唯一）：
+ *  - 同类重申：还是同一件事，在余波上叠加而不是机械覆盖，缘由更新（没给新缘由留旧的）。
+ *  - 同族转化（赌气↔生气↔委屈↔吃醋、开心↔兴奋）：一股情绪变了形，留一部分残余劲。
+ *  - 相反情绪相冲（正面 vs 负面）：新情绪更强 → 顶替为主，但旧情绪拽掉新情绪的一截；
+ *    新情绪不够强 → 不换主情绪，只把旧情绪的强度真的削掉一截（淡淡开心只是让低落松了一点，
+ *    不会变成「心情很好」和低落的并列，也不会让模型编「散了一半」而数值不变）。 */
 export function feel(
   active: Feeling[],
   kind: FeelingKind,
@@ -116,37 +148,72 @@ export function feel(
   because: string | undefined,
   now: number,
 ): Feeling[] {
+  const current = liveFeelings(active, now)[0];
+  const next = clamp(intensity);
   const spec = FEELINGS[kind];
-  const kept = active.filter(
-    (item) => item.kind !== kind && !(spec.atHim && FEELINGS[item.kind].atHim),
-  );
-  return [
-    ...kept,
-    {
-      kind,
-      intensity: clamp(intensity),
-      ...(because ? { because } : {}),
-      since: now,
-      until: now + spec.minutes * 60_000,
-    },
-  ].slice(-2);
+  if (!current) return [withIntensity(kind, next, because, now)];
+
+  const cur = feltIntensity(current, now);
+  const curSpec = FEELINGS[current.kind];
+  if (kind === current.kind) {
+    const blended = Math.max(cur, next) + 0.15 * Math.min(cur, next);
+    return [withIntensity(kind, blended, because || current.because, now)];
+  }
+  if (curSpec.atHim && spec.atHim)
+    return [
+      withIntensity(kind, Math.min(1, Math.max(next, cur * 0.55)), because || current.because, now),
+    ];
+  if (curSpec.positive && spec.positive)
+    return [
+      withIntensity(kind, Math.min(1, Math.max(next, cur * 0.7)), because || current.because, now),
+    ];
+
+  // 相反情绪：要么新情绪压过来（打折扣），要么只冲淡旧情绪。
+  if (next >= cur * 0.85)
+    return [withIntensity(kind, next * (1 - 0.25 * cur), because || undefined, now)];
+  const softened = cur * (1 - 0.6 * next);
+  return [withIntensity(current.kind, softened, current.because, now)];
 }
 
-/** 还在心里的情绪：过期的当场散掉。 */
+/** 哄好了：只平息负面的气/委屈/低落，刚冒出来的开心与羞涩保留。 */
+export function calmFeelings(active: Feeling[], now: number): Feeling[] {
+  return liveFeelings(active, now).filter((item) => FEELINGS[item.kind].positive);
+}
+
+/** 还在心里的情绪：过了硬期限或已淡到察觉不到的当场散掉（项本身保持基准强度不变）。 */
 export function liveFeelings(active: Feeling[], now: number): Feeling[] {
-  return active.filter((item) => item.until > now);
+  const alive = active.filter((item) => item.until > now && feltIntensity(item, now) >= FADE_FLOOR);
+  // 兼容旧库里最多两条的遗留：按此刻真实强度只留最占上风的一条。
+  if (alive.length <= 1) return alive;
+  return [
+    alive.reduce((best, item) =>
+      feltIntensity(item, now) > feltIntensity(best, now) ? item : best,
+    ),
+  ];
 }
 
-/** 冲着他的负面情绪此刻的强度：在气头上的人不想主动找他。 */
-export const sulking = (active: Feeling[]): number =>
-  Math.max(0, ...active.filter((item) => FEELINGS[item.kind].atHim).map((item) => item.intensity));
+/** 冲着他的负面情绪此刻的强度：在气头上的人不想主动找他，气劲随时间真实消退。 */
+export const sulking = (active: Feeling[], now = Date.now()): number =>
+  Math.max(
+    0,
+    ...liveFeelings(active, now)
+      .filter((item) => FEELINGS[item.kind].atHim)
+      .map((item) => feltIntensity(item, now)),
+  );
+
+/** 此刻强度的口语档位（给材料和界面共用同一套感知）。 */
+function weightLabel(level: number): string {
+  if (level >= 0.62) return '这会儿还很浓';
+  if (level >= 0.32) return '已经淡了一些';
+  return '只剩一点尾巴';
+}
 
 export function renderFeelings(active: Feeling[], now: number): string[] {
-  return active.map((item) => {
+  return liveFeelings(active, now).map((item) => {
+    const level = feltIntensity(item, now);
     const minutes = Math.max(1, Math.round((now - item.since) / 60_000));
-    const left = Math.round((item.until - now) / 60_000);
-    const why = item.because ? `（${item.because}）` : '';
-    return `你${FEELINGS[item.kind].label}${why}，已经 ${minutes} 分钟了，通常再过 ${left} 分钟左右就散`;
+    const why = item.because ? `，起因是${item.because}` : '';
+    return `你此刻${FEELINGS[item.kind].label}${why}（已持续 ${minutes} 分钟，${weightLabel(level)}，强度随时间自己往下走）`;
   });
 }
 

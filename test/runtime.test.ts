@@ -689,7 +689,12 @@ test('情绪留到该散的时候、说出口的心事了结、周期心事说�
                   feel: { kind: 'happy', intensity: 0.6, because: '要见面了' },
                   settled,
                 }
-              : { action: 'speak', parts: [{ type: 'text', text: '好吧' }], calm: true },
+              : {
+                  action: 'speak',
+                  parts: [{ type: 'text', text: '好吧' }],
+                  calm: true,
+                  feel: { kind: 'down', intensity: 0.7, because: '他语气淡淡的' },
+                },
           ),
         },
         usage: { input: 1, output: 1, cached: 0 },
@@ -719,12 +724,15 @@ test('情绪留到该散的时候、说出口的心事了结、周期心事说�
     assert.equal(left[0]!.content, '每天监督他背单词');
     assert.ok(left[0]!.dueAt! > now, '续到下一期，不依赖她再调任何工具');
     assert.equal(env.journal.nextDue('peer'), left[0]!.dueAt);
-    // 他把她哄好了：calm 清空心里的情绪。
+    // calm 平掉负面的同时冒出来的新情绪不能被吞掉（曾因 if/else 互斥丢掉 feel）。
     env.runtime.receive('peer', 'k2', '怎么了');
     await until(
       () => env.journal.events('peer').filter((event) => event.kind === 'said').length >= 2,
     );
-    assert.deepEqual(env.journal.feelings('peer'), []);
+    assert.deepEqual(
+      env.journal.feelings('peer').map((item) => [item.kind, item.because]),
+      [['down', '他语气淡淡的']],
+    );
   } finally {
     await env.close();
   }

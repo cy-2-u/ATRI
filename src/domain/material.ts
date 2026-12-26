@@ -485,7 +485,7 @@ export class LifeMaterial {
           ? journal.outreachSince(peer, received[0]!.created_at, lastReceivedAt).turns
           : 0,
       left: this.left(outreach.bubbles),
-      sulking: sulking(feelings),
+      sulking: sulking(feelings, now),
     };
     return { facts, heart: judgeHeart(facts), feelings };
   }

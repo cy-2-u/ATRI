@@ -332,9 +332,9 @@ test('心里的情绪带她的原话浮回来：到点散掉，冲着他的负�
       ).body;
     const body = await bodyOf();
     assert.ok(body.includes('被晾了半天有点委屈'));
-    assert.match(body, /已经 10 分钟了，通常再过 30 分钟左右就散/);
-    // 赌气的期限（40 分钟）过了：散了，读的时候顺手清账。
-    now += 31 * 60_000;
+    assert.match(body, /已持续 10 分钟/);
+    // 赌气的硬期限（50 分钟）到了：散了，读的时候顺手清账。
+    now += 41 * 60_000;
     assert.ok(!(await bodyOf()).includes('被晾了半天'));
     assert.deepEqual(journal.feelings('peer'), []);
     // 新的负面顶替旧的：气着气着转成委屈是一件事，不是两件。
