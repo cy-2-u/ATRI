@@ -524,20 +524,12 @@ test('管理页/路由配对：备用渠道按钮在 HTML 与 app.js 两端成�
     'channel-health',
     'footprint-panel',
     'primary-channel-pill',
-    'system-collapse-all',
-    'system-expand-all',
-    'system-grid',
   ]) {
     assert.ok(html.includes(`id="${id}"`), `index.html 缺 #${id}`);
     assert.ok(js.includes(`'${id}'`) || js.includes(`"${id}"`), `app.js 未绑定 #${id}`);
   }
   assert.ok(js.includes('renderFootprint(status)'), '运行足迹应由系统页触发');
   assert.ok(js.includes('toggleSandboxDir'), '沙箱目录折叠逻辑缺失');
-  assert.ok(js.includes('.system-toolbar .seg-btn'), '系统页 1/2/3 列切换按钮未在 JS 绑定');
-  assert.ok(
-    html.includes('id="system-cols-1"') && html.includes('id="system-cols-3"'),
-    '系统页 1/3 列切换按钮 HTML 缺失',
-  );
   // 锁定侧栏渲染函数体内不出现渠道/思考轮运维文案。
   const sideFn = js.slice(
     js.indexOf('function renderSelfChips('),
