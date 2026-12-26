@@ -12,7 +12,9 @@ import { WechatBridge } from './wechat/bridge.js';
 import { Stickers } from './stickers.js';
 import { Sandbox } from './sandbox.js';
 import { renderFeelings } from './domain/heart.js';
-import { dayKeyOf } from './domain/rhythm.js';
+import { dayKeyOf, inSleepMinutes, minutesOfDay, sleepWindow } from './domain/rhythm.js';
+import { PLACE_LABEL, type WorldSim } from './domain/world.js';
+import { chatLine } from './domain/people.js';
 import { REPLY_PER_DAY } from './tieba.js';
 import { causeCode } from './net.js';
 import type { Wall } from './wall.js';
@@ -56,6 +58,8 @@ export interface ServerOptions {
   wall?: Wall;
   /** WebDAV 每日备份：管理页透出状态与"立即备份"。 */
   backup?: WebDavBackup;
+  /** 她的世界（宿舍/课表/身边的人）：只读给对话侧栏「她此刻」渲染生活感。 */
+  world?: WorldSim;
   /** 拉取模型列表用的 fetch（测试注入，生产走全局 fetch）。 */
   modelFetch?: typeof fetch;
   secureCookie?: boolean;
@@ -72,6 +76,79 @@ const MIME: Record<string, string> = {
   '.json': 'application/json',
   '.ico': 'image/x-icon',
 };
+
+/** 把经历渲染成一句生活片段（只留做成了的事，工具名与查询不出现）。 */
+function lifeDeed(event: { kind: string; content: string }): string | undefined {
+  if (event.kind !== 'experienced') return undefined;
+  try {
+    const parsed = JSON.parse(event.content) as { tool?: string; result?: Record<string, unknown> };
+    const r = parsed.result ?? {};
+    const short = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : '');
+    switch (parsed.tool) {
+      case 'draw_image':
+        return '画了一张画';
+      case 'publish':
+        return '发了一条朋友圈';
+      case 'write_journal':
+        return '写了一篇日记';
+      case 'web_search':
+        return `上网搜了「${
+          short(
+            Array.isArray(r.results) ? (r.results as { title?: unknown }[])[0]?.title : '',
+            20,
+          ) || '点东西'
+        }」`;
+      case 'open_page':
+        return '读了一篇网页';
+      case 'tieba_reply':
+      case 'tieba_sign':
+      case 'tieba_like':
+        return '去贴吧逛了逛';
+      case 'write_file':
+        return short(r.path, 40) ? `写了个文件 ${short(r.path, 40)}` : undefined;
+      default:
+        return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+function lifeSnapshot(now: number, tz: string, options: ServerOptions, peer: string) {
+  const config = options.settings.get();
+  const win = sleepWindow(dayKeyOf(now, tz), config.sleepStart, config.sleepEnd, 0);
+  const sleeping =
+    win.startMin !== win.endMin && inSleepMinutes(minutesOfDay(now, tz), win.startMin, win.endMin);
+  const presence = options.world?.presence(now, tz);
+  const block = options.world?.block(now, tz);
+  const deeds: { text: string; at: number }[] = [];
+  for (const event of options.journal.experiences(peer, 40)) {
+    const text = lifeDeed(event);
+    if (text) deeds.push({ text, at: event.created_at });
+  }
+  const friendLines = options.journal
+    .eventsBetween(peer, ['social'], now - 24 * 3_600_000, now + 1, 30)
+    .map((row) => chatLine(row))
+    .filter((line): line is NonNullable<typeof line> => Boolean(line) && line!.dir === 'in')
+    .slice(-3)
+    .reverse()
+    .map((line) => ({ who: line.who, text: line.text.slice(0, 40), at: line.at }));
+  const worries = options.journal.worries(peer);
+  return {
+    sleeping,
+    place: block?.place ?? (presence ? PLACE_LABEL[presence.place] : ''),
+    schedule: block?.schedule ?? '',
+    nearby: presence?.people.map((p) => p.name) ?? [],
+    closeness: options.journal.self().closeness,
+    recent: deeds.slice(-3).reverse(),
+    friendLines,
+    unsaid: worries
+      .filter((w) => w.unsaid)
+      .slice(-2)
+      .reverse()
+      .map((w) => w.content.slice(0, 80)),
+  };
+}
 
 export function createServer(options: ServerOptions) {
   if (options.password.length < 12) throw new Error('管理密码至少十二个字符');
@@ -501,6 +578,8 @@ ${
         likeCooldownUntil: Number(options.journal.setting<number>('tieba:like-cooldown', 0)),
       },
       health: options.journal.healthStats(peer),
+      // 「她此刻」侧栏的生活视图：只给生活事实，不带渠道/Token/工具统计等运维指标。
+      life: lifeSnapshot(now, tz, options, peer),
     };
   });
 

@@ -587,6 +587,7 @@ const app = createServer({
   assetsRoot: join(root, 'assets', 'stickers'),
   customStickersRoot: join(dataDir, 'custom'),
   wall,
+  world,
 });
 
 const port = Number(process.env.ATRI_PORT || 3000);

@@ -513,6 +513,30 @@ test('管理页/路由配对：备用渠道按钮在 HTML 与 app.js 两端成�
     assert.ok(html.includes(`id="${id}"`), `index.html 缺 #${id}（通知字段丢失）`);
     assert.ok(js.includes(`'${id}'`) || js.includes(`"${id}"`), `app.js 未绑定 #${id}`);
   }
+  // 界面职责分离：她的内心只剩日记/记忆/心事，侧栏不渲染渠道成功率与思考轮；
+  // 运行足迹与渠道健康只在系统页渲染；沙箱具备「收」（折叠/一键收起）与「列」（列表/多列）。
+  assert.ok(!html.includes('data-journal="footprint"'), '内心页不应再出现运行足迹页签');
+  for (const id of [
+    'sandbox-search',
+    'sandbox-collapse-all',
+    'sandbox-mode-list',
+    'sandbox-mode-grid',
+    'channel-health',
+    'footprint-panel',
+    'primary-channel-pill',
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `index.html 缺 #${id}`);
+    assert.ok(js.includes(`'${id}'`) || js.includes(`"${id}"`), `app.js 未绑定 #${id}`);
+  }
+  assert.ok(js.includes('renderFootprint(status)'), '运行足迹应由系统页触发');
+  assert.ok(js.includes('toggleSandboxDir'), '沙箱目录折叠逻辑缺失');
+  // 锁定侧栏渲染函数体内不出现渠道/思考轮运维文案。
+  const sideFn = js.slice(
+    js.indexOf('function renderSelfChips('),
+    js.indexOf('async function refreshChat('),
+  );
+  for (const jargon of ['成功率', '渠道', '思考轮', '贴吧', 'channel', 'health'])
+    assert.ok(!sideFn.includes(jargon), `她的侧栏不应出现「${jargon}」`);
 });
 
 test('表情上传：单路由放宽 body 上限，3MB 图 base64 不再被全局 256KB 拦成 413', async () => {
@@ -604,6 +628,13 @@ test('运行足迹与状态总览：/api/status 带心绪/牵挂/贴吧额度/24
     assert.equal(body.health.channel.primaryFailed, 1);
     const rf = body.health.tools.find((t: { tool: string }) => t.tool === 'read_file');
     assert.deepEqual(rf, { tool: 'read_file', ok: 1, failed: 1 });
+    // 「她此刻」生活视图：有生活字段，绝不夹带渠道/用量/工具成功率等运维指标。
+    assert.equal(typeof body.life.sleeping, 'boolean');
+    assert.equal(typeof body.life.place, 'string');
+    assert.ok(Array.isArray(body.life.recent));
+    assert.ok(Array.isArray(body.life.unsaid));
+    for (const forbidden of ['channel', 'usage', 'tools', 'turns', 'tieba'])
+      assert.equal(forbidden in body.life, false, `life 视图不得包含 ${forbidden}`);
 
     const file = await env.app.inject({
       url: '/api/sandbox/file?path=note.txt',

@@ -5,6 +5,23 @@ const enc = encodeURIComponent;
 /** 周期心事的说法（与材料里一致）。 */
 const RECURRING = { day: '每天', week: '每周', month: '每月', year: '每年' };
 
+const loadSandboxExpanded = () => {
+  try {
+    const raw = JSON.parse(localStorage.getItem('sandboxExpanded') ?? '["."]');
+    const set = new Set(Array.isArray(raw) ? raw.filter((p) => typeof p === 'string') : []);
+    set.add('.');
+    return set;
+  } catch {
+    return new Set(['.']);
+  }
+};
+const saveSandboxExpanded = (set) => {
+  try {
+    localStorage.setItem('sandboxExpanded', JSON.stringify([...set]));
+  } catch {
+    /* 隐身模式写不进就只在内存里记 */
+  }
+};
 let authenticated = false,
   currentTab = 'chat',
   journalSub = 'diary',
@@ -13,16 +30,23 @@ let authenticated = false,
   chatSnapshot = '',
   journalSnapshot = '',
   stickersSnapshot = '',
-  sandboxSnapshot = '',
+  sandboxMetaSnapshot = '',
   usageSnapshot = '',
+  footprintSnapshot = '',
+  channelHealthSnapshot = '',
   issuesSnapshot = '',
-  sandboxFilesOpen = false,
-  sandboxPath = '.',
+  sandboxViewMode = localStorage.getItem('sandboxViewMode') === 'grid' ? 'grid' : 'list',
+  sandboxQuery = '',
+  sandboxSelectedFile = '',
   pollTimer = 0,
   pollTick = null,
   pollVisibleBound = false,
   loginWatch = 0,
   loginWatchToken = 0;
+/** 沙箱目录树缓存：path -> { entries, truncated }；treeExpanded 存展开的目录相对路径。 */
+const sandboxTree = new Map();
+const sandboxTreeInflight = new Map();
+const treeExpanded = loadSandboxExpanded();
 /** 最近一次 /api/deliveries 结果：打开抽屉时据此写已读指纹。 */
 let lastIssues = [];
 
@@ -58,6 +82,8 @@ function clearSessionUi() {
   configCache = null;
   fillPersonaForm.done = false;
   fillSystemForm.done = false;
+  sandboxTree.clear();
+  sandboxTreeInflight.clear();
   stopLoginWatch();
   clearInterval(pollTimer);
   pollTimer = 0;
@@ -241,7 +267,14 @@ function selectTab(name) {
   }
   for (const view of document.querySelectorAll('#views .view'))
     view.hidden = view.id !== `view-${name}`;
-  chatSnapshot = journalSnapshot = stickersSnapshot = sandboxSnapshot = usageSnapshot = '';
+  chatSnapshot =
+    journalSnapshot =
+    stickersSnapshot =
+    sandboxMetaSnapshot =
+    usageSnapshot =
+    footprintSnapshot =
+    channelHealthSnapshot =
+      '';
   refreshCurrent();
 }
 for (const sub of document.querySelectorAll('#view-journal .subtab')) {
@@ -329,12 +362,10 @@ async function refreshPersona() {
   configCache = config;
   if (!fillPersonaForm.done) fillPersonaForm(config);
 }
-let lastStatus = null;
 async function refreshStatus() {
   const seq = ++statusSeq;
   const status = await api('/api/status');
   if (seq !== statusSeq) return;
-  lastStatus = status;
   // 人设全文不该每 4 秒拖一遍：config 走缓存，保存配置时置空重拉。
   const config = configCache ?? (await api('/api/config'));
   configCache = config;
@@ -366,6 +397,11 @@ async function refreshStatus() {
   count.textContent = String(unseen.length);
   // 她此刻（对话页侧栏）
   if (currentTab === 'chat') renderSelfChips(status, config);
+  // 运维面板：渠道健康、运行足迹只出现在系统页，不碰她的界面。
+  if (currentTab === 'system') {
+    renderChannelHealth(status);
+    renderFootprint(status).catch(() => {});
+  }
 }
 
 /** 已读指纹读取：损坏/不支持（隐身模式配额）时退化为全未读，红点多亮
@@ -396,168 +432,132 @@ function markIssuesSeen() {
   }
 }
 
+/** 「她此刻」只放她的生活：心绪、在做的事、在哪、最近做过什么、挂念谁。
+ *  渠道成功率、Token、思考轮、工具成败这类运维指标一律不进这里。 */
 function renderSelfChips(status, config) {
   const chips = $('self-chips');
   const self = status.self ?? {};
-  const feelings = status.feelings ?? [];
-  const jobs = status.jobs ?? [];
-  const channel = status.channel ?? {};
-  const hch = status.health?.channel ?? {
-    primaryOk: 0,
-    primaryFailed: 0,
-    fallbackOk: 0,
-    fallbackFailed: 0,
-  };
-  const totalCalls = hch.primaryOk + hch.primaryFailed + hch.fallbackOk + hch.fallbackFailed;
-  const primaryAttempts = hch.primaryOk + hch.primaryFailed;
-  const primaryRate = primaryAttempts ? Math.round((hch.primaryOk / primaryAttempts) * 100) : null;
-  const fallbackShare = totalCalls
-    ? Math.round(((hch.fallbackOk + hch.fallbackFailed) / totalCalls) * 100)
-    : 0;
-  const jobName = { chat: '回复', beat: '心跳', diary: '日记', tidy: '整理' };
-  const MOOD_LABELS = {
-    pout: '赌气',
-    angry: '生气',
-    hurt: '委屈',
-    jealous: '吃醋',
-    shy: '害羞',
-    happy: '开心',
-    excited: '兴奋',
-    down: '低落',
-  };
-  const parts = [
-    { label: '正在做', value: self.activity || '悠闲地待着' },
-    { label: '在追', value: self.pursuit || '—' },
-  ];
+  const life = status.life ?? {};
+  const moods = status.mood ?? [];
+  const ws = status.worriesSummary ?? { total: 0 };
   const sig = JSON.stringify({
-    parts,
-    m: status.mood,
-    w: status.worriesSummary,
-    t: status.tieba,
-    h: status.health?.turns,
-    ch: channel,
-    j: jobs,
-    hs: hch,
-    f: feelings.length,
+    a: self.activity,
+    p: self.pursuit,
+    m: moods,
+    w: ws,
+    l: life,
   });
+  const subEl = $('chat-head-sub');
+  if (subEl) {
+    const bits = [life.place, life.sleeping ? '睡着中' : '醒着'].filter(Boolean);
+    subEl.textContent = bits.join(' · ');
+  }
+  const stateEl = $('chat-head-state');
+  if (stateEl) {
+    const MOOD_LABELS = {
+      pout: '闹点小别扭',
+      angry: '有点生气',
+      hurt: '有点委屈',
+      jealous: '有点吃醋',
+      shy: '脸有点红',
+      happy: '心情很好',
+      excited: '很兴奋',
+      down: '有点低落',
+    };
+    stateEl.textContent = life.sleeping
+      ? '睡着啦'
+      : moods[0]
+        ? MOOD_LABELS[moods[0].kind] || '此刻'
+        : '很平静';
+    stateEl.classList.toggle('resting', Boolean(life.sleeping));
+  }
   if (chips.dataset.sig === sig) return;
   chips.dataset.sig = sig;
   chips.replaceChildren();
 
-  const moods = status.mood ?? [];
+  // 心绪：没有挂着的心情时也给一句安静的人间话，而不是空面板。
+  const moodCard = el('div', undefined, 'her-card');
+  moodCard.append(el('span', '心里', 'her-card-label'));
   if (moods.length) {
-    const card = el('div', undefined, 'mood-board');
     for (const m of moods) {
       const row = el('div', undefined, `mood-row mood-${m.kind}`);
       const head = el('div', undefined, 'mood-head');
       head.append(
         el('span', MOOD_LABELS[m.kind] ?? m.kind, 'mood-name'),
-        el(
-          'span',
-          `余温 ${Math.round((m.intensity ?? 0) * 100)}% · 约 ${m.leftMin} 分钟后散`,
-          'mood-left',
-        ),
+        el('span', m.leftMin > 0 ? `再过 ${m.leftMin} 分钟淡一点` : '快散了', 'mood-left'),
       );
       const bar = el('div', undefined, 'mood-bar');
       const fill = el('div', undefined, 'mood-fill');
-      fill.style.width = `${Math.max(8, Math.round((m.intensity ?? 0.5) * 100))}%`;
+      fill.style.width = `${Math.max(12, Math.round((m.intensity ?? 0.5) * 100))}%`;
       bar.append(fill);
       row.append(head, bar);
       if (m.because) row.append(el('p', m.because, 'mood-because'));
-      card.append(row);
+      moodCard.append(row);
     }
+  } else {
+    moodCard.append(
+      el('p', life.sleeping ? '呼吸匀匀地睡着，梦里在整理今天。' : '心里挺平静的。', 'her-prose'),
+    );
+  }
+  chips.append(moodCard);
+
+  // 正在过：做的事、在追的东西、在哪里上课/没课。
+  const doingCard = el('div', undefined, 'her-card');
+  doingCard.append(
+    el('span', life.sleeping ? '作息' : '正在过', 'her-card-label'),
+    el(
+      'p',
+      life.sleeping ? '这会儿在她的睡眠时间里。' : self.activity || '悠闲地待着，没赶什么事。',
+      'her-prose',
+    ),
+  );
+  if (!life.sleeping && self.pursuit)
+    doingCard.append(el('p', `最近在追：${self.pursuit}`, 'her-subline'));
+  const whereBits = [life.place, life.schedule].filter(Boolean);
+  if (whereBits.length) doingCard.append(el('p', whereBits.join(' · '), 'her-subline'));
+  if (life.nearby?.length)
+    doingCard.append(el('p', `身边有：${life.nearby.slice(0, 4).join('、')}`, 'her-subline'));
+  chips.append(doingCard);
+
+  // 挂念：快到点的约定与还没说出口的话。
+  const worriesText = life.unsaid ?? [];
+  const nextDue = ws.nextDueAt;
+  if (ws.total || worriesText.length) {
+    const card = el('div', undefined, 'her-card');
+    card.append(el('span', '挂念', 'her-card-label'));
+    if (nextDue !== undefined)
+      card.append(
+        el(
+          'p',
+          nextDue <= Date.now()
+            ? '有件事到了时间，惦记着要跟你说。'
+            : `惦记着 ${hmTime(nextDue)} 的约定`,
+          'her-prose',
+        ),
+      );
+    for (const text of worriesText.slice(0, 2)) card.append(el('p', `「${text}」`, 'her-quote'));
     chips.append(card);
   }
 
-  for (const { label, value } of parts) {
-    const chip = el('div', undefined, 'status-chip');
-    chip.append(
-      el('span', label, 'status-chip-label'),
-      el('span', String(value), 'status-chip-value'),
-    );
-    chips.append(chip);
-  }
-
-  const ws = status.worriesSummary;
-  if (ws && ws.total) {
-    const wcard = el('div', undefined, 'status-chip worry-chip');
-    const nextText =
-      ws.nextDueAt !== undefined
-        ? ws.nextDueAt <= Date.now()
-          ? '有约定已到时间，等她开口'
-          : `下个约定 ${hmTime(ws.nextDueAt)}（${Math.max(1, Math.round((ws.nextDueAt - Date.now()) / 60000))} 分钟后）`
-        : '暂无定时约定';
-    wcard.append(
-      el('span', `牵挂 ${ws.total} 件`, 'status-chip-label'),
-      el('span', nextText, 'status-chip-value'),
-    );
-    chips.append(wcard);
-  }
-
-  const cards = [
-    {
-      label: '心跳与节律',
-      value: config.heartbeat ? `开 · 黏人度 ${Math.round((self.closeness ?? 0.5) * 100)}` : '关',
-      sub: jobs.length
-        ? jobs.map((job) => `${jobName[job.kind] ?? job.kind} ${hmTime(job.due_at)}`).join(' · ')
-        : '队列空',
-    },
-    {
-      label: '渠道（近 24h）',
-      value:
-        channel.cooldownUntil > Date.now()
-          ? `主渠道冷却至 ${hmTime(channel.cooldownUntil)}`
-          : channel.failures
-            ? `主渠道连错 ${channel.failures} 次`
-            : primaryRate !== null
-              ? `主渠道成功率 ${primaryRate}% · 备用承接 ${fallbackShare}%`
-              : '正常',
-      sub: channel.cooldownUntil > Date.now() && channel.lastError ? channel.lastError : undefined,
-      ok: !channel.failures && channel.cooldownUntil <= Date.now(),
-    },
-  ];
-  for (const { label, value, sub, ok } of cards) {
-    const chip = el('div', undefined, 'status-chip' + (ok === false ? ' status-chip-warn' : ''));
-    chip.append(
-      el('span', label, 'status-chip-label'),
-      el('span', String(value), 'status-chip-value'),
-    );
-    if (sub) chip.append(el('span', String(sub), 'status-chip-sub'));
-    chips.append(chip);
-  }
-
-  const tb = status.tieba;
-  if (tb) {
-    const card = el('div', undefined, 'status-chip');
-    card.append(
-      el('span', '贴吧日常', 'status-chip-label'),
-      el(
-        'span',
-        `今日回帖 ${tb.posted}/${tb.quota}${tb.posted >= tb.quota ? '（已用满）' : ''}`,
-        'status-chip-value',
-      ),
-    );
-    if (tb.likeCooldownUntil > Date.now())
-      card.append(el('span', '点赞接口冷却中', 'status-chip-sub'));
+  // 刚刚的生活：做过的小事 + 身边的人找过她的话。
+  const recent = life.recent ?? [];
+  const friends = life.friendLines ?? [];
+  if (recent.length || friends.length) {
+    const card = el('div', undefined, 'her-card');
+    card.append(el('span', '刚刚的生活', 'her-card-label'));
+    for (const item of recent.slice(0, 2))
+      card.append(el('p', `${item.text}（${hmTime(item.at)}）`, 'her-subline'));
+    for (const f of friends.slice(0, 2))
+      card.append(el('p', `${f.who}找她说话：「${f.text}」`, 'her-quote'));
     chips.append(card);
   }
 
-  const turns = status.health?.turns ?? [];
-  if (turns.length) {
-    const totalT = turns.reduce((s, t) => s + Number(t.n || 0), 0);
-    const doneT = turns
-      .filter((t) => t.state === 'done' || t.state === 'ready')
-      .reduce((s, t) => s + Number(t.n || 0), 0);
-    const failedT = turns
-      .filter((t) => t.state === 'failed')
-      .reduce((s, t) => s + Number(t.n || 0), 0);
-    const chip = el('div', undefined, 'status-chip');
-    chip.append(
-      el('span', '近 24h 思考轮', 'status-chip-label'),
-      el('span', `${totalT} 拍 · 完成 ${doneT} · 失败 ${failedT}`, 'status-chip-value'),
-    );
-    chips.append(chip);
-  }
+  const rhythm = el(
+    'p',
+    `夜里 ${minutesToHM(config.sleepStart ?? 60)} 睡 · ${minutesToHM(config.sleepEnd ?? 420)} 醒`,
+    'her-footnote',
+  );
+  chips.append(rhythm);
 }
 
 async function refreshChat() {
@@ -657,12 +657,6 @@ async function refreshJournal() {
       const worries = await api('/api/worries');
       return worries;
     }
-    if (journalSub === 'footprint') {
-      // 状态卡由并行跑的 refreshStatus 已拉过：复用最近一份，不再重复请求。
-      if (!lastStatus) refreshStatus().catch(() => {});
-      const events = await api('/api/events?kinds=failure&limit=80');
-      return { events, status: lastStatus };
-    }
   };
   if (journalSub === 'thoughts') {
     const worries = await load();
@@ -724,54 +718,6 @@ async function refreshJournal() {
         grid.append(card);
       }
       list.append(grid);
-    }
-    return;
-  }
-  if (journalSub === 'footprint') {
-    const { events, status } = await load();
-    const health = status?.health;
-    const sigF =
-      'footprint:' + JSON.stringify([events.map((e) => e.id + e.content), health?.tools]);
-    if (sigF === journalSnapshot) return;
-    journalSnapshot = sigF;
-    const list = $('journal-list');
-    list.replaceChildren();
-    if (health?.tools?.length) {
-      list.append(el('h3', '近 24 小时她的手与脚（工具执行）', 'journal-section-title'));
-      const tgrid = el('div', undefined, 'tool-stats');
-      for (const t of health.tools.slice(0, 8)) {
-        const item = el('div', undefined, 'tool-stat');
-        const total = t.ok + t.failed;
-        const pct = total ? Math.round((t.ok / total) * 100) : 100;
-        item.append(
-          el('span', t.tool, 'tool-name'),
-          el('span', `成功 ${t.ok} · 失败 ${t.failed}`, 'tool-nums'),
-        );
-        const bar = el('div', undefined, 'tool-bar');
-        const ok = el('div', undefined, 'tool-bar-ok');
-        ok.style.width = `${pct}%`;
-        bar.append(ok);
-        item.append(bar);
-        tgrid.append(item);
-      }
-      list.append(tgrid);
-    }
-    list.append(el('h3', `最近失败记录（${events.length}）`, 'journal-section-title'));
-    if (!events.length) return empty(list, '最近没有失败记录——她过得很顺。');
-    for (const e of events.sort((a, b) => b.created_at - a.created_at).slice(0, 40)) {
-      let text = e.content;
-      try {
-        const p = JSON.parse(e.content);
-        text = p.error || p.message || JSON.stringify(p);
-      } catch {
-        /* 原文 */
-      }
-      const row = el('div', undefined, 'row entry failure-entry');
-      row.append(
-        el('div', timeText(e.created_at), 'entry-time'),
-        el('div', String(text).slice(0, 360), 'entry-body'),
-      );
-      list.append(row);
     }
     return;
   }
@@ -1384,80 +1330,464 @@ function renderModelSuggestions() {
   }
 }
 
+// ---------- 运维看板：渠道健康与运行足迹（只在系统页渲染） ----------
+
+function channelStateText(c) {
+  const now = Date.now();
+  if (!c) return { text: '未启用', cls: 'idle' };
+  if (c.cooldownUntil > now) return { text: `冷却至 ${hmTime(c.cooldownUntil)}`, cls: 'cool' };
+  if (c.failures) return { text: `连错 ${c.failures} 次`, cls: 'warn' };
+  return { text: '正常', cls: 'ok' };
+}
+function renderChannelHealth(status) {
+  const c = status.channel ?? {};
+  const hch = status.health?.channel ?? {
+    primaryOk: 0,
+    primaryFailed: 0,
+    fallbackOk: 0,
+    fallbackFailed: 0,
+  };
+  const sig = JSON.stringify({ c, hch });
+  if (sig === channelHealthSnapshot) return;
+  channelHealthSnapshot = sig;
+
+  // 配置卡标题旁的实时状态灯：改配置的地方一眼看见渠道死活。
+  const pState = channelStateText(c);
+  $('primary-channel-pill').replaceChildren(
+    Object.assign(el('span', undefined, `channel-dot ${pState.cls}`), {}),
+    el('span', pState.text, 'channel-pill-text'),
+  );
+  const hasFb = hch.fallbackOk + hch.fallbackFailed > 0 || Boolean(configCache?.fallback);
+  $('fallback-channel-pill').replaceChildren(
+    Object.assign(el('span', undefined, `channel-dot ${hasFb ? 'ok' : 'idle'}`), {}),
+    el('span', hasFb ? '已启用' : '未启用', 'channel-pill-text'),
+  );
+
+  const box = $('channel-health');
+  box.replaceChildren();
+  const makeRow = (title, st, ok, failed, lastError) => {
+    const attempts = ok + failed;
+    const rate = attempts ? Math.round((ok / attempts) * 100) : null;
+    const card = el('div', undefined, 'channel-health-card');
+    const head = el('div', undefined, 'channel-health-head');
+    head.append(el('strong', title), el('span', st.text, `channel-state-tag ${st.cls}`));
+    card.append(
+      head,
+      el(
+        'p',
+        rate !== null
+          ? `成功率 ${rate}%（成功 ${ok} · 失败 ${failed}）`
+          : '近 24 小时还没有请求记录',
+        'channel-health-nums',
+      ),
+    );
+    if (st.cls === 'cool' && lastError) card.append(el('p', lastError, 'channel-health-err'));
+    return card;
+  };
+  box.append(
+    makeRow('主渠道', pState, hch.primaryOk, hch.primaryFailed, c.lastError),
+    makeRow(
+      '备用承接',
+      c.cooldownUntil > Date.now()
+        ? channelStateText({ failures: 0, cooldownUntil: 0 })
+        : { text: '待命', cls: 'idle' },
+      hch.fallbackOk,
+      hch.fallbackFailed,
+    ),
+  );
+}
+
+async function renderFootprint(status) {
+  const box = $('footprint-panel');
+  if (!box) return;
+  const health = status.health;
+  const events = await api('/api/events?kinds=failure&limit=60').catch(() => []);
+  const sig = JSON.stringify([events.map((e) => e.id + e.content), health?.tools, health?.turns]);
+  if (sig === footprintSnapshot) return;
+  footprintSnapshot = sig;
+  box.replaceChildren();
+
+  const turns = health?.turns ?? [];
+  if (turns.length) {
+    const totalT = turns.reduce((s, t) => s + Number(t.n || 0), 0);
+    const failedT = turns
+      .filter((t) => t.state === 'failed')
+      .reduce((s, t) => s + Number(t.n || 0), 0);
+    box.append(el('p', `近 24h 思考轮：共 ${totalT} 拍 · 失败 ${failedT} 拍`, 'usage-kpis'));
+  }
+  if (health?.tools?.length) {
+    const tgrid = el('div', undefined, 'tool-stats');
+    for (const t of health.tools.slice(0, 10)) {
+      const item = el('div', undefined, 'tool-stat');
+      const total = t.ok + t.failed;
+      const pct = total ? Math.round((t.ok / total) * 100) : 100;
+      item.append(
+        el('span', t.tool, 'tool-name'),
+        el('span', `成功 ${t.ok} · 失败 ${t.failed}`, 'tool-nums'),
+      );
+      const bar = el('div', undefined, 'tool-bar');
+      const ok = el('div', undefined, 'tool-bar-ok');
+      ok.style.width = `${pct}%`;
+      bar.append(ok);
+      item.append(bar);
+      tgrid.append(item);
+    }
+    box.append(tgrid);
+  }
+  box.append(el('h3', `最近失败记录（${events.length}）`, 'journal-section-title'));
+  if (!events.length) {
+    box.append(el('p', '最近没有失败记录。', 'sandbox-empty-hint'));
+    return;
+  }
+  for (const e of events.sort((a, b) => b.created_at - a.created_at).slice(0, 20)) {
+    let text = e.content;
+    try {
+      const p = JSON.parse(e.content);
+      text = p.error || p.message || JSON.stringify(p);
+    } catch {
+      /* 原文 */
+    }
+    const row = el('div', undefined, 'failure-entry');
+    row.append(
+      el('div', timeText(e.created_at), 'entry-time'),
+      el('div', String(text).slice(0, 300), 'failure-text'),
+    );
+    box.append(row);
+  }
+}
+
+// ---------- 沙箱文件浏览器：可收（折叠树）+ 列（列表/多列）+ 筛选 ----------
+
+const sandboxChildPath = (dir, name) => (dir === '.' ? name : `${dir}/${name}`);
+function fetchSandboxDir(path, force = false) {
+  if (!force && sandboxTree.has(path)) return Promise.resolve(sandboxTree.get(path));
+  if (sandboxTreeInflight.has(path)) return sandboxTreeInflight.get(path);
+  const req = api(`/api/sandbox/files?path=${enc(path)}`)
+    .then((data) => {
+      sandboxTree.set(path, { entries: data.entries || [], truncated: Boolean(data.truncated) });
+      return sandboxTree.get(path);
+    })
+    .finally(() => sandboxTreeInflight.delete(path));
+  sandboxTreeInflight.set(path, req);
+  return req;
+}
+function updateSandboxModeButtons() {
+  for (const [id, mode] of [
+    ['sandbox-mode-list', 'list'],
+    ['sandbox-mode-grid', 'grid'],
+  ]) {
+    const btn = $(id);
+    btn.classList.toggle('selected', sandboxViewMode === mode);
+    btn.setAttribute('aria-pressed', String(sandboxViewMode === mode));
+  }
+}
+async function toggleSandboxDir(path, forceOpen) {
+  const open = forceOpen ?? !treeExpanded.has(path);
+  if (open) {
+    treeExpanded.add(path);
+    saveSandboxExpanded(treeExpanded);
+    renderSandboxTree();
+    try {
+      await fetchSandboxDir(path, false);
+    } catch (error) {
+      treeExpanded.delete(path);
+      saveSandboxExpanded(treeExpanded);
+      show(error?.message || String(error), true);
+    }
+  } else {
+    treeExpanded.delete(path);
+    saveSandboxExpanded(treeExpanded);
+  }
+  renderSandboxTree();
+}
+async function previewSandboxFile(fullPath) {
+  await perform(async () => {
+    const data = await api(`/api/sandbox/file?path=${enc(fullPath)}`);
+    sandboxSelectedFile = fullPath;
+    const box = $('sandbox-file-preview');
+    box.hidden = false;
+    const head = el('div', undefined, 'sandbox-preview-head');
+    head.append(
+      el('span', data.path, 'sandbox-path'),
+      Object.assign(el('button', '收起预览', 'btn ghost small'), {
+        type: 'button',
+        onclick: () => {
+          box.hidden = true;
+          sandboxSelectedFile = '';
+          renderSandboxTree();
+        },
+      }),
+    );
+    if (data.truncated) head.append(el('span', '仅预览前 40 KB', 'hint'));
+    box.replaceChildren(head, el('pre', data.content, 'sandbox-preview-body'));
+    renderSandboxTree();
+  });
+}
+
+/** 渲染文件树/多列网格：只在可见内容快照变化时重建 DOM，绝不碰搜索框焦点。 */
+function renderSandboxTree() {
+  const rootNode = $('sandbox-files');
+  if (!rootNode) return;
+  updateSandboxModeButtons();
+  const query = sandboxQuery.trim().toLowerCase();
+
+  const snapshot = JSON.stringify([
+    [...sandboxTree.entries()],
+    [...treeExpanded],
+    query,
+    sandboxViewMode,
+    sandboxSelectedFile,
+    rootNode.dataset.enabled === '1',
+  ]);
+  if (snapshot === rootNode.dataset.sig) return;
+  rootNode.dataset.sig = snapshot;
+  rootNode.replaceChildren();
+  if (rootNode.dataset.enabled !== '1') return;
+
+  const makeIcon = (kind) => {
+    const span = el('span', undefined, `file-glyph ${kind}`);
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute(
+      'd',
+      kind === 'dir' ? 'M3 6h6l2 2h10v11H3z' : 'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h4',
+    );
+    svg.append(path);
+    span.append(svg);
+    return span;
+  };
+  const openPreviewBtn = (name) => {
+    const btn = el('button', '预览', 'btn ghost small');
+    btn.type = 'button';
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      previewSandboxFile(name);
+    };
+    return btn;
+  };
+
+  // 搜索态：在已加载的目录里匹配名字/路径，平铺显示路径前缀。
+  if (query) {
+    const matches = [];
+    for (const [dir, data] of sandboxTree.entries()) {
+      for (const item of data.entries) {
+        const full = sandboxChildPath(dir, item.name);
+        if (item.name.toLowerCase().includes(query) || full.toLowerCase().includes(query))
+          matches.push({ full, dir, item });
+      }
+    }
+    matches.sort((a, b) =>
+      a.item.kind === b.item.kind ? a.full.localeCompare(b.full) : a.item.kind === 'dir' ? -1 : 1,
+    );
+    const info = el('div', undefined, 'sandbox-list-head');
+    info.append(
+      el('span', `筛选「${sandboxQuery.trim()}」· 命中 ${matches.length} 项（已加载的目录范围）`),
+    );
+    rootNode.append(info);
+    if (!matches.length) {
+      rootNode.append(
+        el('p', '已展开加载的目录里没有匹配的文件。先展开对应文件夹再筛。', 'sandbox-empty-hint'),
+      );
+      return;
+    }
+    const listWrap = el('div', undefined, sandboxViewMode === 'grid' ? 'file-grid' : 'file-list');
+    for (const { full, dir, item } of matches.slice(0, 200)) {
+      if (sandboxViewMode === 'grid') {
+        const cell = el(
+          'div',
+          undefined,
+          'file-cell' + (full === sandboxSelectedFile ? ' selected' : ''),
+        );
+        cell.append(
+          makeIcon(item.kind),
+          el('div', item.name, 'file-cell-name'),
+          el('div', dir, 'file-cell-sub'),
+        );
+        if (item.kind === 'dir') {
+          const btn = el('button', treeExpanded.has(full) ? '收起' : '展开', 'btn ghost small');
+          btn.type = 'button';
+          btn.onclick = () => toggleSandboxDir(full);
+          cell.append(btn);
+        } else if (item.kind === 'file') {
+          cell.append(openPreviewBtn(full));
+        }
+        listWrap.append(cell);
+      } else {
+        const row = el(
+          'div',
+          undefined,
+          'file-row' + (full === sandboxSelectedFile ? ' selected' : ''),
+        );
+        const left = el('button', undefined, 'file-main');
+        left.type = 'button';
+        left.append(makeIcon(item.kind), el('span', full, 'file-name'));
+        left.onclick = () => {
+          if (item.kind === 'dir') toggleSandboxDir(full);
+          else if (item.kind === 'file') previewSandboxFile(full);
+        };
+        row.append(left, el('span', item.size ? formatBytes(item.size) : '', 'file-size'));
+        listWrap.append(row);
+      }
+    }
+    rootNode.append(listWrap);
+    return;
+  }
+
+  // 多列模式：把「列根目录」下的内容铺成多列卡片；列根随折叠树根目录走（默认根目录）。
+  if (sandboxViewMode === 'grid') {
+    const info = el('div', undefined, 'sandbox-list-head');
+    info.append(el('span', '多列视图：展示根目录；切回「列表」可展开任意子目录树'));
+    rootNode.append(info);
+    const wrap = el('div', undefined, 'file-grid');
+    const rootData = sandboxTree.get('.') ?? { entries: [] };
+    for (const item of rootData.entries) {
+      const full = item.name;
+      const cell = el(
+        'div',
+        undefined,
+        'file-cell' + (full === sandboxSelectedFile ? ' selected' : ''),
+      );
+      cell.append(makeIcon(item.kind), el('div', item.name, 'file-cell-name'));
+      cell.append(
+        el('div', item.kind === 'dir' ? '文件夹' : formatBytes(item.size || 0), 'file-cell-sub'),
+      );
+      if (item.kind === 'dir') {
+        const btn = el('button', treeExpanded.has(full) ? '收起' : '展开子项', 'btn ghost small');
+        btn.type = 'button';
+        btn.onclick = () => toggleSandboxDir(full);
+        cell.append(btn);
+        if (treeExpanded.has(full) && sandboxTree.get(full)) {
+          const kids = sandboxTree
+            .get(full)
+            .entries.slice(0, 6)
+            .map((k) => k.name)
+            .join('、');
+          if (kids) cell.append(el('p', kids, 'file-cell-children'));
+        }
+      } else if (item.kind === 'file') {
+        cell.append(openPreviewBtn(full));
+      }
+      wrap.append(cell);
+    }
+    if (!rootData.entries.length) wrap.append(el('p', '目录是空的。', 'sandbox-empty-hint'));
+    rootNode.append(wrap);
+    return;
+  }
+
+  // 列表模式 = 可折叠目录树：点箭头或目录名展开/收起，懒加载子目录。
+  const renderLevel = (dir, depth) => {
+    const frag = document.createDocumentFragment();
+    const data = sandboxTree.get(dir);
+    if (!data) {
+      frag.append(el('p', '读取中…', 'sandbox-empty-hint'));
+      return frag;
+    }
+    for (const item of data.entries) {
+      const full = sandboxChildPath(dir, item.name);
+      if (item.kind === 'dir') {
+        const open = treeExpanded.has(full);
+        const row = el('div', undefined, 'file-row dir-row');
+        const chevron = el('button', open ? '▾' : '▸', 'tree-chevron');
+        chevron.type = 'button';
+        chevron.title = open ? '收起目录' : '展开目录';
+        chevron.setAttribute('aria-expanded', String(open));
+        chevron.style.marginLeft = `${depth * 16}px`;
+        chevron.onclick = () => toggleSandboxDir(full);
+        const main = el('button', undefined, 'file-main');
+        main.type = 'button';
+        main.append(makeIcon('dir'), el('span', item.name, 'file-name'));
+        main.onclick = () => toggleSandboxDir(full);
+        row.append(chevron, main);
+        frag.append(row);
+        if (open) frag.append(renderLevel(full, depth + 1));
+      } else {
+        const row = el(
+          'div',
+          undefined,
+          'file-row' + (full === sandboxSelectedFile ? ' selected' : ''),
+        );
+        const main = el('button', undefined, 'file-main');
+        main.type = 'button';
+        main.style.paddingLeft = `${depth * 16 + 32}px`;
+        main.append(makeIcon(item.kind), el('span', item.name, 'file-name'));
+        main.onclick = () => (item.kind === 'file' ? previewSandboxFile(full) : null);
+        row.append(main, el('span', item.size ? formatBytes(item.size) : '', 'file-size'));
+        frag.append(row);
+      }
+    }
+    if (!data.entries.length && dir === '.')
+      frag.append(el('p', '目录是空的。', 'sandbox-empty-hint'));
+    if (data.truncated) frag.append(el('p', '条目较多，仅显示前一部分。', 'sandbox-empty-hint'));
+    return frag;
+  };
+  rootNode.append(renderLevel('.', 0));
+}
+
+$('sandbox-mode-list').onclick = () => {
+  sandboxViewMode = 'list';
+  try {
+    localStorage.setItem('sandboxViewMode', 'list');
+  } catch {}
+  renderSandboxTree();
+};
+$('sandbox-mode-grid').onclick = () => {
+  sandboxViewMode = 'grid';
+  try {
+    localStorage.setItem('sandboxViewMode', 'grid');
+  } catch {}
+  renderSandboxTree();
+};
+$('sandbox-collapse-all').onclick = () => {
+  treeExpanded.clear();
+  treeExpanded.add('.');
+  saveSandboxExpanded(treeExpanded);
+  renderSandboxTree();
+};
+$('sandbox-search').oninput = (event) => {
+  sandboxQuery = event.target.value;
+  renderSandboxTree();
+};
+async function refreshSandboxExplorer(sandbox) {
+  const enabled = Boolean(sandbox?.enabled);
+  const rootNode = $('sandbox-files');
+  $('sandbox-toolbar').hidden = !enabled;
+  if (rootNode.dataset.enabled !== String(enabled ? '1' : '0')) {
+    rootNode.dataset.enabled = enabled ? '1' : '0';
+    rootNode.dataset.sig = '';
+    rootNode.replaceChildren();
+    if (!enabled) {
+      rootNode.append(el('p', '未启用沙箱——她没有自己的窝与文件。', 'empty'));
+      return;
+    }
+  }
+  if (!enabled) return;
+  // 根目录必拉；其余已展开且已缓存的目录只在手动操作时拉新，避免每 4 秒打一串目录请求。
+  await fetchSandboxDir('.', true).catch(() => {});
+  renderSandboxTree();
+}
+
 async function refreshSystem() {
   const config = configCache ?? (await api('/api/config'));
   configCache = config;
   fillSystemForm(config);
   renderBackupState(await api('/api/backup').catch(() => null));
-  // 沙箱实况与文件
   const sandbox = await api('/api/sandbox').catch(() => null);
   if (sandbox) {
     const state = sandbox.enabled
       ? `${
           {
-            'persistent-workshop': '她的窝（常驻容器）',
-            none: '没配她的窝——她跑不了命令',
+            'persistent-workshop': '常驻容器（她的窝）',
+            none: '未就绪',
           }[sandbox.level] ?? sandbox.level
-        } · ${sandbox.network} · ${sandbox.usage.files} 个文件 · 已用 ${(sandbox.usage.bytes / 1024 / 1024).toFixed(1)} MB / ${sandbox.sizeLimit ? (sandbox.sizeLimit / 1024 / 1024).toFixed(0) + ' MB' : '不限'}`
-      : '未启用——她没有手，做不了需要动手的事。';
-    const sig = state + JSON.stringify(config.sandbox) + ':' + sandboxPath;
-    if (sig !== sandboxSnapshot) {
-      sandboxSnapshot = sig;
+        } · ${sandbox.network} · ${sandbox.usage.files} 个文件 · ${(sandbox.usage.bytes / 1024 / 1024).toFixed(1)} MB`
+      : '未启用';
+    if (state !== sandboxMetaSnapshot) {
+      sandboxMetaSnapshot = state;
       $('sandbox-state').textContent = state;
-      const files = sandbox.enabled
-        ? await api(`/api/sandbox/files?path=${enc(sandboxPath)}`).catch(() => null)
-        : null;
-      const list = $('sandbox-files');
-      list.replaceChildren();
-      if (files) {
-        const crumb = el('div', undefined, 'sandbox-crumb');
-        crumb.append(
-          el('span', `📂 ${files.path || '.'}`, 'sandbox-path'),
-          sandboxPath !== '.'
-            ? Object.assign(el('button', '上一级', 'btn ghost small'), {
-                type: 'button',
-                onclick: () => {
-                  const p = sandboxPath.replace(/\/[^/]+$/, '');
-                  sandboxPath = p && p !== sandboxPath ? p : '.';
-                  sandboxSnapshot = '';
-                  refreshSystem();
-                },
-              })
-            : '',
-        );
-        list.append(crumb);
-        if (!files.entries.length) list.append(el('p', '这个目录是空的。', 'hint'));
-        for (const file of files.entries.slice(0, 30)) {
-          const row = el('button', undefined, 'sandbox-file-row');
-          row.type = 'button';
-          row.append(
-            el('span', file.kind === 'dir' ? `📁 ${file.name}` : `📄 ${file.name}`),
-            el('span', file.size ? formatBytes(file.size) : '', 'entry-time'),
-          );
-          row.onclick = async () => {
-            if (file.kind === 'dir') {
-              sandboxPath = sandboxPath === '.' ? file.name : `${sandboxPath}/${file.name}`;
-              $('sandbox-file-preview').hidden = true;
-              sandboxSnapshot = '';
-              await refreshSystem();
-            } else {
-              await perform(async () => {
-                const data = await api(
-                  `/api/sandbox/file?path=${enc((sandboxPath === '.' ? '' : sandboxPath + '/') + file.name)}`,
-                );
-                const box = $('sandbox-file-preview');
-                box.hidden = false;
-                box.replaceChildren(
-                  el('div', data.path, 'sandbox-path'),
-                  el('pre', data.content, 'sandbox-preview-body'),
-                );
-              });
-            }
-          };
-          list.append(row);
-        }
-      }
     }
+    await refreshSandboxExplorer(sandbox);
   }
   const usage = await api('/api/usage?days=7');
   const usageSig = JSON.stringify(usage);

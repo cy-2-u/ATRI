@@ -161,11 +161,16 @@
         >
           <div class="chat-main">
             <div id="chat-head" class="chat-head">
-              <span id="chat-head-name" class="chat-head-name">她</span>
+              <img class="chat-head-avatar" src="/atri.webp" alt="" />
+              <div class="chat-head-info">
+                <span id="chat-head-name" class="chat-head-name">亚托莉</span>
+                <span id="chat-head-sub" class="chat-head-sub"></span>
+              </div>
+              <span id="chat-head-state" class="her-state-pill">此刻</span>
             </div>
             <div id="chat-messages" class="messages" aria-live="polite"></div>
           </div>
-          <aside id="chat-side" class="chat-side">
+          <aside id="chat-side" class="chat-side" aria-label="她此刻">
             <p class="side-title">她此刻</p>
             <div id="self-chips" class="stack"></div>
           </aside>
@@ -180,6 +185,10 @@
           aria-labelledby="tab-journal"
           hidden
         >
+          <div class="journal-intro">
+            <h2 class="page-title">她的内心</h2>
+            <p class="hint">她写下的、记住的与挂念着的——只属于她一个人的精神生活。</p>
+          </div>
           <div class="subtabs" role="tablist" aria-label="内心分区">
             <button class="subtab selected" data-journal="diary" role="tab" aria-selected="true">
               日记
@@ -189,9 +198,6 @@
             </button>
             <button class="subtab" data-journal="thoughts" role="tab" aria-selected="false">
               心事 · 约定
-            </button>
-            <button class="subtab" data-journal="footprint" role="tab" aria-selected="false">
-              运行足迹
             </button>
           </div>
           <div id="journal-list" class="journal-list"></div>
@@ -313,10 +319,19 @@
           aria-labelledby="tab-system"
           hidden
         >
+          <div class="journal-intro">
+            <h2 class="page-title">系统与运维</h2>
+            <p class="hint">
+              模型渠道、她的手眼与运行状况都在这里——这里的数字只给你看，不进她的界面。
+            </p>
+          </div>
           <div class="settings-columns">
             <div class="settings-col">
               <div class="card">
-                <h2>主模型渠道</h2>
+                <div class="card-head-row">
+                  <h2>主模型渠道</h2>
+                  <div id="primary-channel-pill" class="channel-pill"></div>
+                </div>
                 <div class="grid-2">
                   <label class="field"
                     ><span>协议</span>
@@ -362,7 +377,13 @@
                 </div>
               </div>
               <div class="card">
-                <h2>备用渠道（主渠道连续 3 轮失败冷却 1 小时后接管）</h2>
+                <div class="card-head-row">
+                  <h2>备用渠道</h2>
+                  <div id="fallback-channel-pill" class="channel-pill"></div>
+                </div>
+                <p class="hint card-subhint">
+                  主渠道连续 3 轮失败或凭证失效时接管；主渠道冷却 1 小时。
+                </p>
                 <label class="field field-check"
                   ><input id="fallback-on" type="checkbox" class="check" /><span
                     >启用备用渠道</span
@@ -447,7 +468,8 @@
                       ><span>向量模型</span><input id="embedding-model" type="text"
                     /></label>
                     <label class="field"
-                      ><span>向量地址（留空复用主渠道）</span><input id="embedding-url" type="text"
+                      ><span>向量地址（留空复用已存或主渠道地址）</span
+                      ><input id="embedding-url" type="text"
                     /></label>
                   </div>
                   <label class="field">
@@ -478,7 +500,8 @@
                         ><span>画图模型</span><input id="image-model" type="text"
                       /></label>
                       <label class="field"
-                        ><span>画图地址（留空复用主渠道）</span><input id="image-url" type="text"
+                        ><span>画图地址（留空复用已存或主渠道地址）</span
+                        ><input id="image-url" type="text"
                       /></label>
                     </div>
                     <label class="field">
@@ -600,8 +623,47 @@
                     ><input id="sandbox-memory" type="number" min="0" max="65536"
                   /></label>
                 </div>
-                <p id="sandbox-state" class="hint"></p>
-                <div id="sandbox-files" class="recent-list sandbox-explorer"></div>
+                <p id="sandbox-state" class="hint sandbox-meta"></p>
+                <div id="sandbox-toolbar" class="sandbox-toolbar" hidden>
+                  <input
+                    id="sandbox-search"
+                    type="search"
+                    class="sandbox-search"
+                    placeholder="筛选文件名…"
+                    aria-label="筛选沙箱文件名"
+                  />
+                  <div class="sandbox-tools">
+                    <button
+                      type="button"
+                      id="sandbox-collapse-all"
+                      class="btn ghost small"
+                      title="收起所有已展开的目录"
+                    >
+                      全部收起
+                    </button>
+                    <div class="seg" role="group" aria-label="文件排列方式">
+                      <button
+                        type="button"
+                        id="sandbox-mode-list"
+                        class="seg-btn selected"
+                        aria-pressed="true"
+                        title="单列列表"
+                      >
+                        列表
+                      </button>
+                      <button
+                        type="button"
+                        id="sandbox-mode-grid"
+                        class="seg-btn"
+                        aria-pressed="false"
+                        title="多列网格"
+                      >
+                        多列
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div id="sandbox-files" class="sandbox-explorer"></div>
                 <div id="sandbox-file-preview" class="sandbox-preview" hidden></div>
               </div>
               <div class="card">
@@ -626,13 +688,27 @@
                 </label>
               </div>
               <div class="card">
-                <h2>用量与渠道（近 7 天）</h2>
+                <h2>渠道健康（近 24 小时）</h2>
+                <div id="channel-health" class="channel-health"></div>
+              </div>
+              <div class="card">
+                <h2>用量（近 7 天）</h2>
                 <p id="usage-kpis" class="usage-kpis"></p>
                 <div id="usage-chart" class="usage-chart" aria-label="每日输入 Token 趋势"></div>
                 <div id="usage-grid" class="usage-grid"></div>
               </div>
-              <button id="save-system" class="btn primary block">保存系统配置</button>
+              <div class="card">
+                <h2>运行足迹</h2>
+                <p class="hint card-subhint">
+                  她近 24 小时动手做事的成败与最近失败原因——运维看板，不放在她的内心页。
+                </p>
+                <div id="footprint-panel" class="footprint-panel"></div>
+              </div>
             </div>
+          </div>
+          <div class="system-savebar">
+            <span id="save-system-hint" class="hint">改完渠道、沙箱或其他设置后统一保存</span>
+            <button id="save-system" class="btn primary">保存系统配置</button>
           </div>
         </section>
       </div>
