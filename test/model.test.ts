@@ -69,7 +69,7 @@ test('三次尝试：主渠道两次失败后第三次正好走备用，连续�
   assert.deepEqual(env.router.status(), { failures: 0, cooldownUntil: 0, probing: false });
 });
 
-test('备用只打一发：双渠道都失败时总尝试仍是三次，且报错带两边原因', async () => {
+test('主渠道耗满两发后：备用接第三发，报错同时带两边原因', async () => {
   const calls: string[] = [];
   const env = setup(async (config) => {
     calls.push(config.model);
@@ -219,15 +219,42 @@ test('主渠道能力或预算不匹配可走备用，不污染故障计数', as
   assert.equal(env.router.status().failures, 0);
 });
 
-test('HTTP 401 不重试，仍可备用', async () => {
+test('HTTP 401 不重试立即熔断：一发即冷却 1h、备用接过省下的重试预算，换 Key 后立刻恢复', async () => {
   const calls: string[] = [];
+  let primaryGood = false;
+  let fallbackFirstFail = true;
   const env = setup(async (config) => {
     calls.push(config.model);
-    if (config.model === 'primary') throw new RequestError('unauthorized', 'http', 401);
-    return completion();
+    if (config.model === 'primary') {
+      if (!primaryGood) throw new RequestError('Invalid token', 'http', 401);
+      return completion();
+    }
+    if (fallbackFirstFail) {
+      fallbackFirstFail = false;
+      throw new RequestError('备用瞬时抖动', 'transport');
+    }
+    return { ...completion(), message: { role: 'assistant', content: 'from fallback' } };
   });
+  // 主渠道第 1 发就 401（只耗 1 发）→ 立即熔断 1h，备用承接剩余预算可重试 1 次。
+  const first = await env.router.complete(messages, [], env.options());
+  assert.equal(first.channel, 'fallback');
+  assert.deepEqual(calls, ['primary', 'fallback', 'fallback']);
+  assert.ok(env.router.status().cooldownUntil > 0);
+  assert.match(env.router.status().lastError ?? '', /Invalid token/);
+
+  // 冷却期内不再白打主渠道，备用按自己的重试次数直接扛。
+  calls.length = 0;
   await env.router.complete(messages, [], env.options());
-  assert.deepEqual(calls, ['primary', 'fallback']);
+  assert.deepEqual(calls, ['fallback']);
+
+  // 用户在管理页换了 Key：配置指纹变化立即重置熔断，不傻等 1 小时。
+  primaryGood = true;
+  env.routes.primary.apiKey = 'new-key';
+  calls.length = 0;
+  const recovered = await env.router.complete(messages, [], env.options());
+  assert.equal(recovered.channel, 'primary');
+  assert.deepEqual(calls, ['primary']);
+  assert.equal(env.router.status().lastError, undefined);
 });
 
 test('主渠道接近截止仍给备用保留一次请求时间', async () => {

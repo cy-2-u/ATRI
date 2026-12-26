@@ -329,10 +329,12 @@ async function refreshPersona() {
   configCache = config;
   if (!fillPersonaForm.done) fillPersonaForm(config);
 }
+let lastStatus = null;
 async function refreshStatus() {
   const seq = ++statusSeq;
   const status = await api('/api/status');
   if (seq !== statusSeq) return;
+  lastStatus = status;
   // 人设全文不该每 4 秒拖一遍：config 走缓存，保存配置时置空重拉。
   const config = configCache ?? (await api('/api/config'));
   configCache = config;
@@ -510,6 +512,7 @@ function renderSelfChips(status, config) {
             : primaryRate !== null
               ? `主渠道成功率 ${primaryRate}% · 备用承接 ${fallbackShare}%`
               : '正常',
+      sub: channel.cooldownUntil > Date.now() && channel.lastError ? channel.lastError : undefined,
       ok: !channel.failures && channel.cooldownUntil <= Date.now(),
     },
   ];
@@ -655,11 +658,10 @@ async function refreshJournal() {
       return worries;
     }
     if (journalSub === 'footprint') {
-      const [events, status] = await Promise.all([
-        api('/api/events?kinds=failure&limit=80'),
-        api('/api/status').catch(() => null),
-      ]);
-      return { events, status };
+      // 状态卡由并行跑的 refreshStatus 已拉过：复用最近一份，不再重复请求。
+      if (!lastStatus) refreshStatus().catch(() => {});
+      const events = await api('/api/events?kinds=failure&limit=80');
+      return { events, status: lastStatus };
     }
   };
   if (journalSub === 'thoughts') {

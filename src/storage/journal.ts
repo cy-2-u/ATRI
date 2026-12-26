@@ -154,6 +154,18 @@ function worryMentioned(content: string, speech: string): boolean {
  *  与情绪回来；逐字背得越久越像背聊天记录，每一拍也越贵。 */
 export const HISTORY_LIMIT = 56;
 
+export interface HealthStats {
+  since: number;
+  channel: {
+    primaryOk: number;
+    primaryFailed: number;
+    fallbackOk: number;
+    fallbackFailed: number;
+  };
+  turns: { state: string; n: number }[];
+  tools: { tool: string; ok: number; failed: number }[];
+}
+
 /** 工具回执进上下文（mind.ts）与落账（receipt）共用的上限，按序列化后的
  *  字符数计。run_command 的 stdout 可达 256KB，原样回注会把上下文瞬间
  *  撑爆；完整的那份也没有任何读者（材料只取摘要），却会跟着每一次构建
@@ -1094,19 +1106,23 @@ export class Journal {
     return matched;
   }
 
-  /** 近 24h 运行质量：渠道主/备分流与失败占比、轮次成功率、工具执行成败、
-   *  以及下一个约定时刻——供管理页「她此刻」健康面板与用量看板。 */
-  healthStats(peer: string): {
-    since: number;
-    channel: {
-      primaryOk: number;
-      primaryFailed: number;
-      fallbackOk: number;
-      fallbackFailed: number;
-    };
-    turns: { state: string; n: number }[];
-    tools: { tool: string; ok: number; failed: number }[];
-  } {
+  private healthCache?: { at: number; peer: string; value: HealthStats };
+
+  /** 近 24h 运行质量：渠道主/备分流与失败占比、轮次状态分布、工具执行成败。
+   *  管理页每 4 秒轮询一次，结果缓存 20 秒避免反复解析最近上千条工具回执。 */
+  healthStats(peer: string): HealthStats {
+    if (
+      this.healthCache &&
+      this.healthCache.peer === peer &&
+      this.now() - this.healthCache.at < 20_000
+    )
+      return this.healthCache.value;
+    const value = this.computeHealthStats(peer);
+    this.healthCache = { at: this.now(), peer, value };
+    return value;
+  }
+
+  private computeHealthStats(peer: string) {
     const now = this.now();
     const since = now - 24 * 3_600_000;
     const usage = this.statement(
@@ -1123,9 +1139,12 @@ export class Journal {
     const turns = this.statement(
       'SELECT state, count(*) n FROM kernel_turns WHERE created_at >= ? GROUP BY state',
     ).all(since) as unknown as { state: string; n: number }[];
-    const toolRows = this.statement(
-      "SELECT content, kind FROM kernel_events WHERE peer=? AND kind IN ('experienced','attempted') AND created_at >= ? LIMIT 1500",
-    ).all(peer, since) as unknown as { content: string; kind: string }[];
+    // 按 seq 倒序取最近 1500 条（写反成 LIMIT 会取到 24h 内最早的一批）。
+    const toolRows = (
+      this.statement(
+        "SELECT content, kind FROM kernel_events WHERE peer=? AND kind IN ('experienced','attempted') AND created_at >= ? ORDER BY seq DESC LIMIT 1500",
+      ).all(peer, since) as unknown as { content: string; kind: string }[]
+    ).reverse();
     const toolMap = new Map<string, { ok: number; failed: number }>();
     for (const row of toolRows) {
       try {
