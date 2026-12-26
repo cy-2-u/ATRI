@@ -200,7 +200,7 @@
               心事 · 约定
             </button>
           </div>
-          <div id="journal-list" class="journal-list"></div>
+          <div id="journal-list" class="journal-list" aria-live="polite"></div>
         </section>
 
         <!-- 人设 -->
@@ -334,14 +334,6 @@
                   autocomplete="off"
                 />
               </div>
-              <button
-                id="save-system"
-                class="btn primary"
-                type="button"
-                title="保存系统配置（Ctrl+S）"
-              >
-                保存修改
-              </button>
             </div>
           </div>
           <div class="sys-shell">
@@ -366,6 +358,17 @@
                 <span class="sys-nav-title">运行状态</span>
                 <span class="sys-nav-sub" id="sys-nav-status-state">用量与失败记录</span>
               </button>
+              <div class="sys-nav-save">
+                <button
+                  id="save-system"
+                  class="btn primary"
+                  type="button"
+                  title="保存全部系统配置（Ctrl+S）"
+                >
+                  保存修改
+                </button>
+                <span id="save-system-state" class="sys-save-state">全部已保存 · Ctrl+S</span>
+              </div>
             </nav>
 
             <div class="sys-content">

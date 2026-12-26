@@ -343,8 +343,7 @@ for (const sub of document.querySelectorAll('#view-journal .subtab')) {
       item.classList.toggle('selected', selected);
       item.setAttribute('aria-selected', String(selected));
     }
-    journalSnapshot = '';
-    refreshCurrent();
+    refreshJournal().catch((error) => show(error?.message || String(error), true));
   };
 }
 
@@ -701,12 +700,18 @@ function entryDate(at) {
   }).format(new Date(at));
 }
 
-async function refreshJournal() {
-  const load = async () => {
-    if (journalSub === 'diary') {
-      // 各分区只拉自己那类事件（后端 kinds 过滤）——别让一次切换拖全量。
+// 内心分区缓存：切过的分页连同构建好的 DOM 一起留在内存里，再切回去零等待直接挂载；
+// 同时后台预取其余两个分区并轮询静默刷新，首次切换也尽量不等接口。
+const journalCache = new Map();
+const journalInflight = new Map();
+let journalSeq = 0;
+let journalPrefetched = false;
+
+function fetchJournalData(sub) {
+  if (journalInflight.has(sub)) return journalInflight.get(sub);
+  const p = (async () => {
+    if (sub === 'diary') {
       const events = await api('/api/events?kinds=diary');
-      // 日记从新到旧：夜里的她最先想被读到的是昨天的自己。
       return events
         .sort((a, b) => b.created_at - a.created_at)
         .map((e) => {
@@ -733,7 +738,7 @@ async function refreshJournal() {
           };
         });
     }
-    if (journalSub === 'memories') {
+    if (sub === 'memories') {
       const memories = await api('/api/memories');
       return memories
         .filter((m) => m.status === 'active')
@@ -745,19 +750,20 @@ async function refreshJournal() {
           badge: m.detail < 0.5 ? '细节已模糊' : '',
         }));
     }
-    if (journalSub === 'thoughts') {
-      const worries = await api('/api/worries');
-      return worries;
+    return api('/api/worries');
+  })().finally(() => journalInflight.delete(sub));
+  journalInflight.set(sub, p);
+  return p;
+}
+
+function buildJournalNodes(sub, data) {
+  const nodes = [];
+  if (sub === 'thoughts') {
+    const worries = data;
+    if (!worries.length) {
+      empty({ replaceChildren: (n) => nodes.push(n) }, '她此刻没有挂着的心事或约定。');
+      return { sig: 'thoughts:' + JSON.stringify(worries), nodes };
     }
-  };
-  if (journalSub === 'thoughts') {
-    const worries = await load();
-    const sigW = 'thoughts:' + JSON.stringify(worries);
-    if (sigW === journalSnapshot) return;
-    journalSnapshot = sigW;
-    const list = $('journal-list');
-    list.replaceChildren();
-    if (!worries.length) return empty(list, '她此刻没有挂着的心事或约定。');
     const timed = worries.filter((w) => w.dueAt).sort((a, b) => a.dueAt - b.dueAt);
     const plain = worries.filter((w) => !w.dueAt).sort((a, b) => b.at - a.at);
     const fmtLeft = (due) => {
@@ -774,7 +780,7 @@ async function refreshJournal() {
       return diff >= 0 ? `${text}后` : `已到 ${text}`;
     };
     if (timed.length) {
-      list.append(el('h3', `约定与到点牵挂（${timed.length}）`, 'journal-section-title'));
+      nodes.push(el('h3', `约定与到点牵挂（${timed.length}）`, 'journal-section-title'));
       const rail = el('div', undefined, 'promise-rail');
       for (const w of timed) {
         const overdue = w.dueAt <= Date.now();
@@ -796,10 +802,10 @@ async function refreshJournal() {
         );
         rail.append(card);
       }
-      list.append(rail);
+      nodes.push(rail);
     }
     if (plain.length) {
-      list.append(el('h3', `心里没说出口的话（${plain.length}）`, 'journal-section-title'));
+      nodes.push(el('h3', `心里没说出口的话（${plain.length}）`, 'journal-section-title'));
       const grid = el('div', undefined, 'muse-grid');
       for (const w of plain) {
         const card = el('div', undefined, 'muse-card');
@@ -809,27 +815,22 @@ async function refreshJournal() {
         );
         grid.append(card);
       }
-      list.append(grid);
+      nodes.push(grid);
     }
-    return;
+    return { sig: 'thoughts:' + JSON.stringify(worries), nodes };
   }
-  const items = await load();
-  const sig2 =
-    journalSub + ':' + JSON.stringify(items.map((i) => [i.id, i.title, i.body, i.badge]));
-  if (sig2 === journalSnapshot) return;
-  journalSnapshot = sig2;
-  const list = $('journal-list');
-  list.replaceChildren();
-  if (!items.length)
-    empty(
-      list,
-      {
-        diary: '夜深时她会自己写日记。',
-        memories: '还没有记下的东西。',
-        thoughts: '她此刻没有挂着的心事或约定。',
-      }[journalSub],
+  if (!data.length)
+    nodes.push(
+      el(
+        'p',
+        {
+          diary: '夜深时她会自己写日记。',
+          memories: '还没有记下的东西。',
+        }[sub],
+        'empty',
+      ),
     );
-  for (const item of items) {
+  for (const item of data) {
     const entry = el('div', undefined, 'row entry');
     const head = el('div', undefined, 'entry-date');
     head.append(el('span', item.title));
@@ -839,8 +840,53 @@ async function refreshJournal() {
       el('div', item.body, 'entry-body'),
       el('div', timeText(item.at), 'entry-time'),
     );
-    list.append(entry);
+    nodes.push(entry);
   }
+  const sig = sub + ':' + JSON.stringify(data.map((i) => [i.id, i.title, i.body, i.badge]));
+  return { sig, nodes };
+}
+
+function prefetchJournalSubs() {
+  if (journalPrefetched) return;
+  journalPrefetched = true;
+  for (const sub of ['memories', 'thoughts']) {
+    setTimeout(() => {
+      fetchJournalData(sub)
+        .then((data) => {
+          if (!journalCache.has(sub))
+            journalCache.set(sub, { ...buildJournalNodes(sub, data), renderedAt: Date.now() });
+        })
+        .catch(() => {});
+    }, 600);
+  }
+}
+
+async function refreshJournal() {
+  prefetchJournalSubs();
+  const sub = journalSub;
+  const list = $('journal-list');
+  const seq = ++journalSeq;
+  journalSnapshot = sub;
+  const cached = journalCache.get(sub);
+  // 有缓存立即上屏（切页秒开）；首次访问该分页先清掉上一页内容并给明确加载反馈。
+  if (cached) list.replaceChildren(...cached.nodes);
+  else list.replaceChildren(el('p', '正在翻这一页…', 'empty journal-loading'));
+  let data;
+  try {
+    data = await fetchJournalData(sub);
+  } catch (error) {
+    if (!cached && seq === journalSeq && journalSub === sub)
+      empty(list, `读取失败：${error?.message || error}（4 秒后自动重试）`);
+    return;
+  }
+  const built = buildJournalNodes(sub, data);
+  const prev = journalCache.get(sub);
+  const next = { ...built, renderedAt: Date.now() };
+  journalCache.set(sub, next);
+  if (seq !== journalSeq || journalSub !== sub || currentTab !== 'journal') return;
+  const staleCountdown = sub === 'thoughts' && Date.now() - (prev?.renderedAt || 0) > 30_000;
+  if (!cached || (prev && prev.sig !== built.sig) || staleCountdown)
+    list.replaceChildren(...built.nodes);
 }
 
 async function refreshStickers() {
@@ -2345,8 +2391,12 @@ function setSystemSection(name) {
   if (sub)
     sub.textContent =
       name === 'sandbox'
-        ? '点文件夹左侧箭头展开/收起，点文件右侧直接预览、编辑和保存。'
-        : `${SYS_SECTION_LABELS[name]} · 改完设置点底部「保存修改」一次生效。`;
+        ? '点文件夹或左侧箭头展开/收起，点文件右侧直接预览、编辑和保存。'
+        : name === 'status'
+          ? '运行状态 · 这一页只看运行情况，无需保存。'
+          : `${SYS_SECTION_LABELS[name]} · 改完点左侧下方「保存修改」或按 Ctrl+S 一次生效。`;
+  const saveWrap = document.querySelector('.sys-nav-save');
+  if (saveWrap) saveWrap.hidden = name === 'status';
   if (name === 'status') {
     footprintSnapshot = '';
     renderFootprint().catch((e) => console.error('renderFootprint failed', e));
@@ -2421,7 +2471,7 @@ $('system-search').addEventListener('input', (e) => {
   }
 });
 
-// 未保存追踪：顶部「保存修改」常驻可见，改动后高亮并亮出吸底保存条。
+// 未保存追踪：「保存修改」常驻在左侧分区导航底部，改动后高亮并亮出吸底保存条。
 const systemDirtyIds = new Set();
 const SYSTEM_NON_CONFIG_IDS = new Set(['sandbox-search', 'sandbox-editor', 'system-search']);
 function markSystemDirty(id) {
@@ -2432,12 +2482,22 @@ function markSystemDirty(id) {
   const hint = $('save-system-hint');
   if (hint) hint.textContent = count ? `有 ${count} 处未保存的修改` : '有未保存的修改';
   $('save-system')?.classList.toggle('attention', count > 0);
+  const state = $('save-system-state');
+  if (state) {
+    state.textContent = count ? `${count} 处未保存` : '全部已保存 · Ctrl+S';
+    state.classList.toggle('dirty', count > 0);
+  }
 }
 function markSystemClean() {
   systemDirtyIds.clear();
   const bar = $('system-savebar');
   if (bar) bar.hidden = true;
   $('save-system')?.classList.remove('attention');
+  const state = $('save-system-state');
+  if (state) {
+    state.textContent = '全部已保存 · Ctrl+S';
+    state.classList.remove('dirty');
+  }
 }
 for (const panel of document.querySelectorAll('[data-sys-panel]')) {
   panel.addEventListener('input', (e) => {

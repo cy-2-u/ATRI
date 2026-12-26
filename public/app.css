@@ -2555,6 +2555,38 @@ input.check,
   min-width: 0;
 }
 
+.sys-nav-save {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 10px 6px 4px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.sys-nav-save[hidden] {
+  display: none !important;
+}
+
+.sys-nav-save #save-system {
+  width: 100%;
+}
+
+.sys-save-state {
+  font-size: 11px;
+  color: var(--text-faint);
+  text-align: center;
+}
+
+.sys-save-state.dirty {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.journal-loading {
+  opacity: 0.65;
+}
+
 .sys-panel {
   display: grid;
   gap: 16px;
@@ -3041,6 +3073,27 @@ input.check,
   }
 
   .sys-nav-sub {
+    display: none;
+  }
+
+  .sys-nav-save {
+    flex-direction: row;
+    align-items: center;
+    margin-top: 0;
+    padding: 0 4px 0 8px;
+    border-top: 0;
+    border-left: 1px solid var(--border-soft);
+    position: sticky;
+    right: 0;
+    background: var(--surface-2);
+  }
+
+  .sys-nav-save #save-system {
+    width: auto;
+    white-space: nowrap;
+  }
+
+  .sys-save-state {
     display: none;
   }
 
