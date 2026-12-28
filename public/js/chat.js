@@ -52,8 +52,25 @@ function renderSelfSidebar(st) {
   if (!box) return;
   box.replaceChildren();
 
-  const moodCard = el('div', undefined, 'her-card');
-  moodCard.append(el('span', '心里', 'her-card-label'));
+  // 顶部右侧小摘要只给紧凑布局看；完整句子仍在卡片正文里（桌面端与展开态可读）。
+  const makeCard = (label, brief) => {
+    const card = el('div', undefined, 'her-card');
+    const head = el('div', undefined, 'her-card-head');
+    head.append(el('span', label, 'her-card-label'));
+    if (brief) head.append(el('span', brief, 'her-card-brief'));
+    card.append(head);
+    // 手机端小卡默认两行收起，点一下展开看全文，再点收回
+    card.addEventListener('click', () => card.classList.toggle('expanded'));
+    return card;
+  };
+
+  const topMood = moods[0];
+  const topLv = topMood ? (topMood.intensity ?? 0.5) : 0;
+  const topStage = topLv >= 0.62 ? '正浓' : topLv >= 0.32 ? '淡了些' : '剩一点尾巴';
+  const moodCard = makeCard(
+    '心里',
+    topMood ? `${MOOD_LABELS[topMood.kind] || topMood.kind} · ${topStage}` : '',
+  );
   if (moods.length) {
     for (const m of moods) {
       const row = el('div', undefined, `mood-row mood-${m.kind}`);
@@ -62,7 +79,7 @@ function renderSelfSidebar(st) {
       const stage = lv >= 0.62 ? '正浓' : lv >= 0.32 ? '淡了些' : '剩一点尾巴';
       head.append(
         el('span', MOOD_LABELS[m.kind] || m.kind, 'mood-name'),
-        el('span', `${stage} · 约 ${m.leftMin || 15} 分钟后更淡`, 'mood-left'),
+        el('span', `${stage} · ${m.leftMin || 15} 分钟`, 'mood-left'),
       );
       const bar = el('div', undefined, 'mood-bar');
       const fill = el('div', undefined, 'mood-fill');
@@ -79,8 +96,7 @@ function renderSelfSidebar(st) {
   }
   box.append(moodCard);
 
-  const doing = el('div', undefined, 'her-card');
-  doing.append(el('span', life.sleeping ? '作息' : '正在过', 'her-card-label'));
+  const doing = makeCard(life.sleeping ? '作息' : '正在过', life.place || '');
   doing.append(
     el(
       'p',
@@ -95,8 +111,10 @@ function renderSelfSidebar(st) {
     doing.append(el('p', `身边有：${life.nearby.join('、')}`, 'mood-because'));
   box.append(doing);
 
-  const rel = el('div', undefined, 'her-card');
-  rel.append(el('span', '牵挂', 'her-card-label'));
+  const rel = makeCard(
+    '牵挂',
+    `在意 ${Math.round((life.closeness ?? self.closeness ?? 0.5) * 100)}% · ${ws.total || 0} 件`,
+  );
   rel.append(
     el(
       'p',
@@ -108,8 +126,7 @@ function renderSelfSidebar(st) {
   box.append(rel);
 
   if (life.friendLines?.length) {
-    const f = el('div', undefined, 'her-card');
-    f.append(el('span', '身边的人', 'her-card-label'));
+    const f = makeCard('身边的人', `${life.friendLines.length} 位`);
     for (const l of life.friendLines) f.append(el('p', `${l.who}：${l.text}`, 'her-prose'));
     box.append(f);
   }

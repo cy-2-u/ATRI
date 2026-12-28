@@ -959,6 +959,10 @@ input.check,
 }
 
 /* 侧栏里的生活卡：像一页随手记的小纸片，温和、留白、不像状态监控面板。 */
+.her-card-brief {
+  display: none;
+}
+
 .her-card {
   display: grid;
   gap: 7px;
@@ -1612,11 +1616,122 @@ input.check,
   }
 
   .subtab {
-    padding: 11px 16px;
+    padding: 9px 4px;
+    flex: 1;
+    font-size: 12.5px;
+    letter-spacing: 0;
+    white-space: nowrap;
+  }
+
+  .view[data-panel='journal'] > .subtabs {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .journal-intro {
+    margin-bottom: 10px;
+  }
+
+  .journal-list {
+    gap: 8px;
+  }
+
+  .entry {
+    font-size: 14.5px;
+    line-height: 1.8;
+  }
+
+  .journal-list > .entry {
+    background: var(--surface);
+    border: 1px solid var(--border-soft);
+    border-left: 3px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 14px;
   }
 
   .view {
     padding: 14px 14px 24px;
+  }
+
+  .card {
+    padding: 14px;
+    margin-bottom: 12px;
+  }
+
+  .card h2 {
+    font-size: 16px;
+    margin-bottom: 12px;
+    padding-bottom: 8px;
+  }
+
+  /* 人设页：人格文本框限高，配吸底保存条，不用滑两屏找按钮 */
+  .view[data-panel='persona'] .persona-textarea {
+    height: clamp(150px, 27dvh, 260px);
+    min-height: 140px;
+  }
+
+  .view[data-panel='persona'] .grid-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .view[data-panel='persona'] #save-persona {
+    display: none;
+  }
+
+  .persona-savebar {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: calc(68px + env(safe-area-inset-bottom));
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 12px;
+    background: var(--surface);
+    border: 1px solid var(--accent);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+  }
+
+  .persona-savebar[hidden] {
+    display: none !important;
+  }
+
+  .persona-savebar .hint {
+    font-size: 12px;
+  }
+
+  /* 表情页：手机端 3 列紧凑网格，32 个表情不再要滑十几屏 */
+  .sticker-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .sticker-card {
+    padding: 7px 6px;
+    gap: 5px;
+  }
+
+  .sticker-card img {
+    width: 64px;
+    height: 64px;
+  }
+
+  .sticker-card p {
+    font-size: 11px;
+    line-height: 1.4;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .sticker-card .btn.small {
+    padding: 4px 9px;
+    font-size: 12px;
   }
 
   .chat-view {
@@ -1625,15 +1740,24 @@ input.check,
     padding: 0;
   }
 
+  /* 手机端「她此刻」：紧凑小卡横排，按各自内容定高不互相拉伸，
+     正文两行收起、点卡片展开；整条高度控制在约 110px，不再吃掉半屏聊天。 */
   .chat-side {
     flex-direction: row;
-    align-items: center;
+    align-items: stretch;
     overflow-x: auto;
     overflow-y: hidden;
     padding: 8px 10px;
-    gap: 6px;
+    gap: 8px;
     border-left: none;
     border-top: 1px solid var(--border);
+    scrollbar-width: none;
+    background: var(--surface);
+  }
+
+  .chat-side::-webkit-scrollbar,
+  .sys-nav::-webkit-scrollbar {
+    display: none;
   }
 
   .side-title {
@@ -1644,17 +1768,96 @@ input.check,
     display: flex;
     flex-direction: row;
     flex-wrap: nowrap;
-    gap: 6px;
+    align-items: flex-start;
+    gap: 8px;
     overflow-x: auto;
+    min-width: 0;
+    scrollbar-width: none;
+  }
+
+  .chat-side .stack::-webkit-scrollbar {
+    display: none;
+  }
+
+  .chat-side .her-card {
+    flex: 0 0 auto;
+    margin: 0;
+    width: auto;
+    min-width: 148px;
+    max-width: min(64vw, 230px);
+    padding: 7px 10px;
+    gap: 4px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .chat-side .her-card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex-wrap: nowrap;
+  }
+
+  .chat-side .her-card-label {
+    flex: none;
+    font-size: 11px;
+    color: var(--accent-ink);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+  }
+
+  .chat-side .her-card-brief {
+    display: block;
+    font-size: 10.5px;
+    color: var(--text-faint);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     min-width: 0;
   }
 
-  .chat-side .her-card,
-  .chat-side .mood-board,
-  .chat-side .status-chip {
-    flex: none;
-    margin: 0;
-    width: 230px;
+  .chat-side .her-prose {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+
+  .chat-side .her-card .mood-because {
+    display: none;
+  }
+
+  .chat-side .her-card.expanded .her-prose {
+    display: block;
+    overflow: visible;
+    -webkit-line-clamp: unset;
+  }
+
+  .chat-side .her-card.expanded .mood-because {
+    display: block;
+  }
+
+  .chat-side .mood-row {
+    gap: 3px;
+  }
+
+  .chat-side .mood-head {
+    gap: 10px;
+  }
+
+  .chat-side .mood-name {
+    font-size: 12.5px;
+  }
+
+  .chat-side .mood-left {
+    font-size: 10.5px;
+  }
+
+  .chat-side .her-card:not(.expanded) .mood-row + .mood-row {
+    display: none;
   }
 
   .chat-side .her-footnote {
@@ -1697,9 +1900,9 @@ input.check,
   }
 
   .drawer {
-    inset: auto 0 0 auto;
+    inset: auto 0 calc(62px + env(safe-area-inset-bottom)) auto;
     width: 100%;
-    max-height: 88%;
+    max-height: calc(100dvh - 132px - env(safe-area-inset-bottom));
     height: auto;
     border-left: none;
     border-top: 1px solid var(--border);
@@ -3028,17 +3231,26 @@ input.check,
     gap: 12px;
   }
 
+  /* 系统五个分区：3+2 两排网格全部露出，不用横向滑着找「模型实况」 */
   .sys-nav {
     position: static;
-    flex-direction: row;
-    overflow-x: auto;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
     padding: 4px;
   }
 
   .sys-nav-item {
-    flex: 0 0 auto;
-    width: auto;
-    padding: 8px 12px;
+    width: 100%;
+    padding: 9px 4px;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+  }
+
+  .sys-nav-title {
+    font-size: 12.5px;
+    white-space: nowrap;
   }
 
   .sys-nav-sub {
@@ -3058,10 +3270,19 @@ input.check,
     min-height: 140px;
   }
 
+  /* 保存条脱离 .view 的 overflow 滚动容器，fixed 悬浮在底部导航正上方，
+     在「模型渠道」改任何输入框都能立刻看到它 */
   .view[data-panel='settings'] > .system-savebar {
-    bottom: calc(66px + env(safe-area-inset-bottom));
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: calc(68px + env(safe-area-inset-bottom));
+    margin: 0;
+    z-index: 60;
+    padding: 9px 12px;
     border-radius: var(--radius);
-    width: 100%;
+    width: auto;
+    background: var(--surface);
   }
 
   .sys-content {

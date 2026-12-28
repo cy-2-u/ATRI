@@ -221,7 +221,7 @@
                 <h2>她是谁</h2>
                 <label class="field">
                   <span>人格（她读到的自我描述）</span>
-                  <textarea id="persona-text" rows="16"></textarea>
+                  <textarea id="persona-text" class="persona-textarea" rows="16"></textarea>
                 </label>
                 <p class="hint">人格在稳定前缀里：修改会重建模型缓存，属正常现象。</p>
               </div>
@@ -274,6 +274,13 @@
                 </div>
                 <button id="save-persona" class="btn primary">保存人设与节律</button>
               </div>
+            </div>
+          </div>
+          <div class="persona-savebar" id="persona-savebar" hidden>
+            <span class="hint">人设或节律有未保存的修改</span>
+            <div class="savebar-btns">
+              <button id="discard-persona" class="btn ghost small" type="button">放弃</button>
+              <button id="save-persona-float" class="btn primary" type="button">保存</button>
             </div>
           </div>
         </section>

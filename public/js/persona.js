@@ -30,6 +30,11 @@ function snapshot() {
 
 export const personaIsDirty = () => Boolean(lastSavedSnap) && snapshot() !== lastSavedSnap;
 
+function syncSavebar() {
+  const bar = $('persona-savebar');
+  if (bar) bar.hidden = !personaIsDirty();
+}
+
 export function discardPersonaEdits(cfg) {
   if (cfg) fillPersona(cfg);
 }
@@ -45,21 +50,23 @@ export function fillPersona(cfg) {
   $('turn-timeout').value = cfg.turnTimeoutMs || 360000;
   $('debounce').value = cfg.debounceMs ?? 800;
   lastSavedSnap = snapshot();
+  syncSavebar();
 }
 
 export function bindPersona(refreshFn) {
-  $('save-persona')?.addEventListener('click', async () => {
+  const card = $('save-persona')?.closest('.view');
+  card?.addEventListener('input', syncSavebar);
+  card?.addEventListener('change', syncSavebar);
+
+  const doSave = async () => {
     const turnTimeoutMs = Number($('turn-timeout').value);
     if (!Number.isFinite(turnTimeoutMs) || turnTimeoutMs < 60_000 || turnTimeoutMs > 900_000) {
       toast('单轮思考超时需在 60000–900000 ms（60–900 秒）之间', true);
       return;
     }
-    const btn = $('save-persona');
+    const btns = [$('save-persona'), $('save-persona-float')].filter(Boolean);
     const sentSnap = snapshot();
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = '保存中…';
-    }
+    for (const b of btns) b.disabled = true;
     try {
       const body = {
         persona: $('persona-text').value,
@@ -84,10 +91,16 @@ export function bindPersona(refreshFn) {
     } catch (e) {
       toast(`保存失败：${e.message}`, true);
     } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = '保存人设与节律';
-      }
+      for (const b of btns) b.disabled = false;
+      syncSavebar();
     }
+  };
+
+  $('save-persona')?.addEventListener('click', doSave);
+  $('save-persona-float')?.addEventListener('click', doSave);
+  $('discard-persona')?.addEventListener('click', () => {
+    api('/api/config')
+      .then((cfg) => discardPersonaEdits(cfg))
+      .catch(() => undefined);
   });
 }

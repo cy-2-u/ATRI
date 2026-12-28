@@ -2,7 +2,6 @@ import { $, api, toast, empty } from './core.js';
 import {
   refreshStatus,
   refreshMessages,
-  jumpToBottom,
   bindChatDrawers,
   refreshWechatDrawer,
   warmStickers,
@@ -50,10 +49,11 @@ async function switchTab(tab) {
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   }
   for (const v of document.querySelectorAll('#views .view')) v.hidden = v.id !== 'view-' + tab;
+  // 切页时把视图滚动位置复位到顶，避免从长页切过来停在半空中
+  $(`view-${tab}`)?.scrollTo({ top: 0 });
   if (tab === 'chat') {
+    // 切回对话只拉新数据，不强行滚到底——保留他往上翻聊天记录的位置
     refreshStatus().catch(() => undefined);
-    setTimeout(jumpToBottom, 30);
-    setTimeout(jumpToBottom, 150);
   } else if (tab === 'journal') {
     refreshJournal(false);
   } else if (tab === 'stickers') {
@@ -120,10 +120,7 @@ function startPolling() {
   }, 4000);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && authenticated) {
-      if (currentTab === 'chat') {
-        refreshStatus().catch(() => undefined);
-        setTimeout(jumpToBottom, 20);
-      }
+      if (currentTab === 'chat') refreshStatus().catch(() => undefined);
     }
   });
 }

@@ -456,10 +456,35 @@ button:disabled {
 @media (max-width: 640px) {
   main {
     padding-top: 18px;
+    /* 底部发布条收成单行后只有约 64px 高，留出 96px 余量即可，不再吃掉一张便签 */
+    padding-bottom: calc(96px + env(safe-area-inset-bottom));
   }
 
   h1 {
     font-size: 22px;
+  }
+
+  #post {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+  }
+
+  #post #text {
+    flex: 1;
+    min-width: 0;
+    height: 44px;
+    min-height: 44px;
+    padding: 9px 12px;
+    line-height: 1.4;
+  }
+
+  #post button {
+    flex: none;
+    align-self: center;
+    height: 44px;
+    padding: 8px 18px;
   }
 
   /* 触摸目标：按钮至少 44px 高，输入框回到 16px 防止 iOS 聚焦放大。 */
@@ -476,6 +501,7 @@ button:disabled {
 
   #notes .actions input {
     padding: 9px 10px;
+    min-width: 0;
   }
 }
 
