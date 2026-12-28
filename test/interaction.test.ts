@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { once } from 'node:events';
 import { createServer as httpCreateServer } from 'node:http';
 import { Store } from '../src/db/store.js';
@@ -510,7 +510,7 @@ if (sub === 'exec') {
   const oldPath = process.env.PATH;
   const oldOpts = process.env.NODE_OPTIONS;
   const oldUrl = process.env.FAKE_DOCKER_URL;
-  process.env.PATH = `${binDir};${oldPath}`;
+  process.env.PATH = `${binDir}${delimiter}${oldPath}`;
   process.env.NODE_OPTIONS = `--require ${join(binDir, 'pre.cjs')}`;
   try {
     const t0 = Date.now();

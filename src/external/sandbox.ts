@@ -297,7 +297,9 @@ export class Sandbox {
   /** 解析模型给的沙箱内路径：绝对路径按沙箱相对处理，.. 逃不出去；
    *  realpathSync 封住字符串检查漏掉的符号链接洞。 */
   safePath(input: string): string {
-    const raw = (input || '.').trim();
+    // 统一正反斜杠：Windows 分隔符在 Linux 沙箱里也按目录边界处理，
+    // 同时让 ..\ 形式的逃逸检查在 POSIX 下同样生效。
+    const raw = (input || '.').trim().replace(/\\/g, '/');
     if (raw.length > 200) throw new Error('路径过长');
     const target = resolve(this.root, isAbsolute(raw) ? raw.replace(/^([/\\])+/, '') : raw);
     const rel = relative(this.root, target);
