@@ -17,16 +17,20 @@ services:
       - no-new-privileges
     env_file: .env
     environment:
+      ATRI_DATA_DIR: /data
+      ATRI_SANDBOX_DIR: /data/sandbox
       ATRI_BIND: 0.0.0.0
       ATRI_PORT: 3000
       ATRI_SANDBOX_IMAGE: ghcr.io/cy-2-u/atri:latest
       # 窝的 /work 就是她的工作目录（数据目录下的 sandbox/）：write_file 写
       # 下的 run_command 读得到，脚本产出的图 list_files 看得见。这是宿主侧
       # 路径（bind 挂载发生在宿主引擎），属主须是 1000:1000。
-      ATRI_SANDBOX_WORKS: /srv/atri/data/sandbox
+      ATRI_SANDBOX_WORKS: ${ATRI_SANDBOX_WORKS:-${ATRI_HOST_DATA_DIR:-/srv/atri/data}/sandbox}
       DOCKER_HOST: unix:///var/run/docker.sock
     volumes:
-      - /srv/atri/data:/app/data
+      # 宿主 /srv/atri/data 直接挂进 v7 默认数据目录 /data：atri.db、media、wall、
+      # custom、sandbox、nest-home、admin-secret.txt 原地保留，不做目录搬迁。
+      - /srv/atri/data:/data
       - /run/podman/podman.sock:/var/run/docker.sock
     ports:
       - '0.0.0.0:3000:3000'

@@ -1,0 +1,359 @@
+import { $, el, enc, api, empty, timeText, MOOD_LABELS, confirmButton, toast } from './core.js';
+
+let chatSig = '';
+let selfSig = '';
+let lastStatus = null;
+let bubblesBySlug = new Map();
+
+export async function warmStickers() {
+  try {
+    const list = await api('/api/stickers');
+    bubblesBySlug = new Map(list.map((s) => [s.slug, s]));
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function refreshStatus() {
+  const st = await api('/api/status');
+  lastStatus = st;
+  renderChatHead(st);
+  renderSelfSidebar(st);
+  await Promise.all([refreshMessages(), refreshIssues()]);
+  return st;
+}
+
+function renderChatHead(st) {
+  const life = st.life || {};
+  const moods = st.mood || [];
+  const sub = $('chat-head-sub');
+  if (sub)
+    sub.textContent = [life.place, life.sleeping ? '睡着中' : '醒着'].filter(Boolean).join(' · ');
+  const pill = $('chat-head-state');
+  if (pill) {
+    pill.textContent = life.sleeping
+      ? '睡着啦'
+      : moods[0]
+        ? MOOD_LABELS[moods[0].kind] || '此刻'
+        : '很平静';
+    pill.classList.toggle('resting', Boolean(life.sleeping));
+  }
+}
+
+function renderSelfSidebar(st) {
+  const life = st.life || {};
+  const moods = st.mood || [];
+  const self = st.self || {};
+  const ws = st.worriesSummary || { total: 0 };
+  const sig = JSON.stringify({ a: self.activity, m: moods, w: ws, l: life });
+  if (sig === selfSig) return;
+  selfSig = sig;
+  const box = $('self-chips');
+  if (!box) return;
+  box.replaceChildren();
+
+  const moodCard = el('div', undefined, 'her-card');
+  moodCard.append(el('span', '心里', 'her-card-label'));
+  if (moods.length) {
+    for (const m of moods) {
+      const row = el('div', undefined, `mood-row mood-${m.kind}`);
+      const head = el('div', undefined, 'mood-head');
+      const lv = m.intensity ?? 0.5;
+      const stage = lv >= 0.62 ? '正浓' : lv >= 0.32 ? '淡了些' : '剩一点尾巴';
+      head.append(
+        el('span', MOOD_LABELS[m.kind] || m.kind, 'mood-name'),
+        el('span', `${stage} · 约 ${m.leftMin || 15} 分钟后更淡`, 'mood-left'),
+      );
+      const bar = el('div', undefined, 'mood-bar');
+      const fill = el('div', undefined, 'mood-fill');
+      fill.style.width = `${Math.max(8, Math.round(lv * 100))}%`;
+      bar.append(fill);
+      row.append(head, bar);
+      if (m.because) row.append(el('p', m.because, 'mood-because'));
+      moodCard.append(row);
+    }
+  } else {
+    moodCard.append(
+      el('p', life.sleeping ? '呼吸匀匀地睡着，梦里在整理今天。' : '心里挺平静的。', 'her-prose'),
+    );
+  }
+  box.append(moodCard);
+
+  const doing = el('div', undefined, 'her-card');
+  doing.append(el('span', life.sleeping ? '作息' : '正在过', 'her-card-label'));
+  doing.append(
+    el(
+      'p',
+      life.sleeping
+        ? '这会儿在睡觉'
+        : life.activity || (self.pursuit ? `在追：${self.pursuit}` : '发会儿呆，过自己的日子'),
+      'her-prose',
+    ),
+  );
+  if (life.schedule) doing.append(el('p', life.schedule, 'mood-because'));
+  if (life.nearby?.length)
+    doing.append(el('p', `身边有：${life.nearby.join('、')}`, 'mood-because'));
+  box.append(doing);
+
+  const rel = el('div', undefined, 'her-card');
+  rel.append(el('span', '牵挂', 'her-card-label'));
+  rel.append(
+    el(
+      'p',
+      `在意他的程度 ${Math.round((life.closeness ?? self.closeness ?? 0.5) * 100)}% · 挂着 ${ws.total || 0} 件心事`,
+      'her-prose',
+    ),
+  );
+  for (const u of life.unsaid || []) rel.append(el('p', `没说出口：${u}`, 'mood-because'));
+  box.append(rel);
+
+  if (life.friendLines?.length) {
+    const f = el('div', undefined, 'her-card');
+    f.append(el('span', '身边的人', 'her-card-label'));
+    for (const l of life.friendLines) f.append(el('p', `${l.who}：${l.text}`, 'her-prose'));
+    box.append(f);
+  }
+}
+
+function eventBubbleView(r, stickers) {
+  const kind = r.kind;
+  let text = '';
+  let slug = '';
+  const mediaPaths = [];
+  try {
+    if (kind === 'received') {
+      const p = JSON.parse(r.content);
+      if (p && typeof p === 'object') {
+        text = p.text || '';
+        if (Array.isArray(p.media)) {
+          for (const m of p.media.slice(0, 6)) {
+            if (m?.path) mediaPaths.push('/api/chat-media/' + String(m.path).split('/').pop());
+          }
+        }
+      } else text = r.content;
+    } else {
+      const p = JSON.parse(r.content);
+      if (p.type === 'text') text = p.text || '';
+      else if (p.type === 'sticker') slug = p.slug || '';
+      else if (p.type === 'image') {
+        text = '';
+        mediaPaths.push('sandbox:' + (p.path || ''));
+      }
+    }
+  } catch {
+    text = r.content;
+  }
+
+  const wrap = el('div', undefined, `msg ${kind === 'received' ? 'mine' : 'her'}`);
+  if (slug) {
+    const s = stickers.get(slug);
+    const b = el('div', undefined, 'bubble');
+    if (s) {
+      const img = el('img', undefined, 'sticker-img');
+      img.src = `/assets/stickers/${enc(s.file)}`;
+      img.alt = s.description || slug;
+      b.append(img);
+    } else b.textContent = `[表情 ${slug}]`;
+    wrap.append(b);
+  } else if (mediaPaths.length) {
+    for (const mp of mediaPaths) {
+      const isSandbox = mp.startsWith('sandbox:');
+      const b = el('div', undefined, 'bubble bubble-image');
+      const img = el('img', undefined, 'bubble-img');
+      img.src = isSandbox ? `/api/sandbox/raw?path=${enc(mp.slice(8))}` : mp;
+      img.alt = isSandbox ? '她发的图片' : '图片';
+      img.loading = 'lazy';
+      b.append(img);
+      wrap.append(b);
+    }
+    if (text && text !== '[图片]') wrap.append(el('div', text, 'bubble'));
+  } else {
+    wrap.append(el('div', text, 'bubble'));
+  }
+  wrap.append(el('div', timeText(r.created_at), 'bubble-meta'));
+  return wrap;
+}
+
+export async function refreshMessages() {
+  const box = $('chat-messages');
+  if (!box) return;
+  const rows = await api('/api/events?kinds=received,said&limit=160').catch(() => null);
+  if (!rows) return;
+  rows.sort((a, b) => a.created_at - b.created_at || a.seq - b.seq);
+  const sig = JSON.stringify(rows.map((r) => r.id)) + [...bubblesBySlug.keys()].length;
+  if (sig === chatSig) return;
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  chatSig = sig;
+  box.replaceChildren();
+  for (const r of rows) box.append(eventBubbleView(r, bubblesBySlug));
+  if (nearBottom || !box.dataset.scrolled) {
+    box.dataset.scrolled = '1';
+    // 瞬时定位到底部（首次打开与切回都立即到底，不慢慢滚）
+    requestAnimationFrame(() => {
+      box.scrollTop = box.scrollHeight;
+    });
+    box.scrollTop = box.scrollHeight;
+  }
+}
+
+export function jumpToBottom() {
+  const box = $('chat-messages');
+  if (box) box.scrollTop = box.scrollHeight;
+}
+
+let lastIssues = [];
+export async function refreshIssues() {
+  const list = await api('/api/deliveries').catch(() => []);
+  lastIssues = list;
+  const bell = $('issues-count');
+  if (bell) {
+    bell.hidden = !list.length;
+    if (list.length) bell.textContent = String(list.length);
+  }
+  renderIssueList(list);
+  return list;
+}
+
+export function renderIssueList(items = lastIssues) {
+  const box = $('issues-list');
+  if (!box) return;
+  box.replaceChildren();
+  if (!items.length) {
+    empty(box, '没有待处理的事项。发送失败或结果不确定时会停在这里。');
+    return;
+  }
+  for (const it of items) {
+    const card = el('div', undefined, 'entry');
+    card.append(
+      el(
+        'div',
+        it.part?.text || `[表情/图片 ${it.part?.slug || it.part?.path || ''}]`,
+        'entry-body',
+      ),
+    );
+    card.append(
+      el('div', `${it.status} · ${it.last_error || ''} · ${timeText(it.created_at)}`, 'entry-time'),
+    );
+    const row = el('div', undefined, 'actions');
+    for (const st of ['sent', 'failed']) {
+      const b = el('button', st === 'sent' ? '标记已送达' : '确认未送达', 'btn ghost small');
+      b.type = 'button';
+      b.onclick = async () => {
+        try {
+          await api(`/api/deliveries/${enc(it.id)}/resolve`, {
+            method: 'POST',
+            body: { status: st },
+          });
+          await refreshIssues();
+          toast('已处理');
+        } catch (e) {
+          toast(e.message, true);
+        }
+      };
+      row.append(b);
+    }
+    card.append(row);
+    box.append(card);
+  }
+}
+
+export function bindChatDrawers() {
+  // 微信扫码登录面板
+  $('wechat-login')?.addEventListener('click', async () => {
+    try {
+      await api('/api/wechat/login', { method: 'POST' });
+      toast('正在获取二维码…');
+      pollWechatLogin();
+    } catch (e) {
+      toast(e.message, true);
+    }
+  });
+  $('wechat-logout')?.addEventListener('click', async () => {
+    try {
+      clearTimeout(loginPoll);
+      loginPoll = 0;
+      await api('/api/wechat/logout', { method: 'POST' });
+      refreshWechatDrawer();
+    } catch (e) {
+      toast(e.message, true);
+    }
+  });
+}
+
+let loginPoll = 0;
+function scheduleLoginPoll(ms = 2000) {
+  clearTimeout(loginPoll);
+  loginPoll = setTimeout(() => {
+    refreshWechatDrawer().catch(() => undefined);
+  }, ms);
+}
+function pollWechatLogin() {
+  // 单一定时器循环：由 refreshWechatDrawer 根据抽屉可见与扫码状态决定是否续排
+  scheduleLoginPoll(0);
+}
+
+export function closeWechatPolling() {
+  clearTimeout(loginPoll);
+  loginPoll = 0;
+}
+
+export async function refreshWechatDrawer() {
+  const drawer = $('drawer-connection');
+  if (drawer && drawer.hidden) {
+    clearTimeout(loginPoll);
+    loginPoll = 0;
+    return;
+  }
+  const st = await api('/api/wechat/status').catch(() => null);
+  if (!st) return;
+  const box = $('wechat-status');
+  if (box)
+    box.replaceChildren(
+      el(
+        'span',
+        `${st.status}${st.doorClosed ? '（微信门暂时关着）' : ''}${st.lastPollAt ? ' · 轮询正常' : ''}`,
+        'row-title',
+      ),
+    );
+  const qr = $('wechat-qr');
+  const waitingScan = Boolean(st.qrData) && st.status !== '已连接';
+  if (qr) {
+    if (waitingScan) {
+      qr.hidden = false;
+      qr.replaceChildren();
+      const img = el('img');
+      img.src = st.qrData;
+      qr.append(img);
+    } else {
+      qr.hidden = true;
+      qr.replaceChildren();
+    }
+  }
+  // 有待扫码二维码才续排 2 秒轮询；抽屉关闭或已连接就停
+  clearTimeout(loginPoll);
+  loginPoll = 0;
+  if (waitingScan) scheduleLoginPoll(2000);
+  const contacts = await api('/api/wechat/contacts').catch(() => []);
+  const cl = $('contact-list');
+  if (cl) {
+    cl.replaceChildren();
+    for (const c of contacts) {
+      const row = el('div', undefined, 'entry');
+      row.append(el('span', `${c.address}${c.approved ? '（已绑定）' : ''}`));
+      if (!c.approved) {
+        const b = el('button', '绑定为唯一联系人', 'btn ghost small');
+        b.type = 'button';
+        b.onclick = async () => {
+          try {
+            await api('/api/wechat/approve', { method: 'POST', body: { address: c.address } });
+            refreshWechatDrawer();
+          } catch (e) {
+            toast(e.message, true);
+          }
+        };
+        row.append(b);
+      }
+      cl.append(row);
+    }
+  }
+}

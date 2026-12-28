@@ -1,0 +1,825 @@
+import type { Store, Bubble } from '../db/store.js';
+import type { ModelGateway } from '../llm/gateway.js';
+import type { Settings } from '../settings.js';
+import { canonicalJson, errorMessage } from '../util.js';
+import { foldSleep, inSleepWindow, localMidnightOf, localTime, wakeForIncoming } from '../time.js';
+import { PromptBuilder } from './prompt.js';
+import { parseSpeech } from './speech.js';
+import { TOOL_DEFS, ToolBox, type ToolContext, type ToolOutput } from './tools.js';
+import { beatDelay, computeAwakeAt } from './heart.js';
+import { evolveCloseness, seedCloseness } from './relation.js';
+import type { WorldSim } from './world.js';
+import type { People } from './people.js';
+import type { Recollection } from './memory.js';
+import { dripBackfill, type EmbeddingClient } from './embeddings.js';
+import type { Stickers } from '../media/stickers.js';
+import type { WechatBridge } from '../external/wechat/bridge.js';
+import { Tieba, FEED_EVERY_MS, feedDue, type TiebaFeed } from '../external/tieba.js';
+import type { Wall } from '../media/wall.js';
+import type { WebDavBackup } from './backup.js';
+
+export type TurnMode = 'chat' | 'beat' | 'diary';
+
+export interface RuntimeDeps {
+  store: Store;
+  settings: Settings;
+  gateway: ModelGateway;
+  prompt: PromptBuilder;
+  tools: ToolBox;
+  memory: Recollection;
+  world: WorldSim;
+  people: People;
+  stickers: Stickers;
+  wall: Wall;
+  bridge: WechatBridge;
+  tieba: Tieba;
+  embeddings?: EmbeddingClient;
+  backup?: WebDavBackup;
+  dataDir: string;
+  now?: () => number;
+  random?: () => number;
+  log?: (msg: string) => void;
+  onError?: (error: unknown) => void;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export class LifeRuntime {
+  private readonly now: () => number;
+  private readonly random: () => number;
+  private readonly log: (msg: string) => void;
+  private readonly sleep: (ms: number) => Promise<void>;
+
+  private timer?: ReturnType<typeof setTimeout>;
+  private dueAt = Infinity;
+  private working = false;
+  private dirty = false;
+  private stopped = false;
+
+  /** 每 peer 一把逻辑锁：不取消已排队的回复，只在跑完当前轮后接着跑新消息。 */
+  private readonly peerBusy = new Set<string>();
+  private readonly peerChatDirty = new Set<string>();
+  private lastMaintenanceAt = 0;
+  private dripRunning = false;
+  private maintenanceRunning = false;
+  private readonly typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  constructor(private readonly d: RuntimeDeps) {
+    this.now = d.now ?? Date.now;
+    this.random = d.random ?? Math.random;
+    this.log = d.log ?? ((m) => console.log(`[atri] ${m}`));
+    this.sleep = d.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.d.prompt.readMediaDataUri = (p, mime) => {
+      const bytes = this.d.bridge.readMedia(p, 5 * 1024 * 1024);
+      return bytes ? `data:${mime};base64,${bytes.toString('base64')}` : undefined;
+    };
+  }
+
+  start(): void {
+    this.stopped = false;
+    // 上次进程被杀留下的 running 轮次与超 30 分钟工具记录回收，避免永远「进行中」
+    this.d.store.reapRunningTurns();
+    this.d.store.pruneOperational();
+    seedCloseness(this.d.store, this.d.settings.get().closeness);
+    this.d.bridge.start(this);
+    this.ensureBaselineJobs();
+    this.pumpOutbox().catch((e) => this.d.onError?.(e));
+    this.kick(this.now() + 500);
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    for (const t of this.typingTimers.values()) clearTimeout(t);
+    this.typingTimers.clear();
+    await this.d.bridge.stop();
+  }
+
+  private ensureBaselineJobs(): void {
+    const now = this.now();
+    for (const peer of this.d.store.peers()) {
+      if (!this.d.store.jobs().some((j) => j.peer === peer && j.kind === 'beat')) {
+        this.d.store.schedule(peer, 'beat', this.nextBeatTime(now));
+      }
+      this.scheduleWorryIfMissing(peer, now);
+    }
+  }
+
+  notifyScheduled(): void {
+    this.kick(this.now());
+  }
+
+  /** 收他的消息：落账、排 chat（带防抖/忙碌/睡眠折叠）、立刻唤醒调度器。
+   *  绝不取消 outbox 里她已写好准备发的话。 */
+  receive(peer: string, eventKey: string, content: string): void {
+    const cfg = this.d.settings.get();
+    const tz = cfg.timezone || 'Asia/Shanghai';
+    const now = this.now();
+    // 连发尾随防抖：在他连续打字时把窗口顺延到最后一句话 + debounceMs
+    const pendingJob = this.d.store.jobs().find((j) => j.peer === peer && j.kind === 'chat');
+    let due = now + cfg.debounceMs + Math.floor(this.random() * 600);
+    if (pendingJob && pendingJob.due_at > now)
+      due = Math.max(due, Math.min(now + 8_000, pendingJob.due_at));
+
+    // 上课时若 5 分钟内刚给他发过话（热聊中），不额外多等；lastDeliveredAt 是她最近投递出去的时刻。
+    const inClass = this.d.world.inClassAt(now, tz);
+    const lastSpokeRecently = now - this.d.store.self().lastDeliveredAt < 5 * 60_000;
+    if (inClass && !lastSpokeRecently) due += Math.round(20_000 + this.random() * 60_000);
+
+    due = wakeForIncoming(
+      foldSleep(due, tz, cfg.sleepStart, cfg.sleepEnd, 0),
+      tz,
+      cfg.sleepStart,
+      cfg.sleepEnd,
+      this.random,
+    );
+
+    const fresh = this.d.store.receive(peer, eventKey, content, due);
+    if (!fresh) return;
+    this.d.store.setSetting('social:touch', now);
+
+    // 门由他重新推开：状态存在 bridge 里，receiveOne 已 setDoor(false)。
+    this.kick(due);
+    this.pumpOutbox().catch((e) => this.d.onError?.(e));
+  }
+
+  kick(at: number): void {
+    if (this.stopped || !Number.isFinite(at)) return;
+    if (this.working) {
+      if (at <= this.now()) this.dirty = true;
+      else this.arm(at);
+      return;
+    }
+    this.arm(at);
+  }
+
+  private arm(at: number): void {
+    if (this.stopped || at >= this.dueAt) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.dueAt = at;
+    const delayMs = Math.max(0, Math.min(2_147_483_647, at - this.now()));
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.dueAt = Infinity;
+      this.runLoop().catch((e) => this.d.onError?.(e));
+    }, delayMs);
+    this.timer.unref?.();
+  }
+
+  private async runLoop(): Promise<void> {
+    if (this.working) {
+      this.dirty = true;
+      return;
+    }
+    this.working = true;
+    try {
+      do {
+        this.dirty = false;
+        let nextAt: number | undefined;
+        try {
+          nextAt = await this.tick();
+        } catch (e) {
+          this.d.onError?.(e);
+          nextAt = this.now() + 5_000;
+        }
+        if (nextAt !== undefined && nextAt > this.now()) this.arm(nextAt);
+      } while (this.dirty && !this.stopped);
+    } finally {
+      this.working = false;
+    }
+  }
+
+  async tick(): Promise<number | undefined> {
+    const now = this.now();
+    const cfg = this.d.settings.get();
+    const tz = cfg.timezone || 'Asia/Shanghai';
+    this.d.store.expireStaleOutbox(120_000);
+
+    // 先投递已经排队的话（回复他优先）
+    await this.pumpOutbox();
+
+    // 后台维护（低频）：本地排期与数据库部分同步做完；贴吧、备份、NPC 模型生成等
+    // 外部慢请求扔到后台单飞执行，绝不能卡在到期聊天任务（回复用户）前面。
+    this.maintenance(now, tz);
+
+    // 同一拍到期的任务（如 beat + diary 同时撞上）在一轮里全部处理，不留一分钟后的孤儿任务
+    const dueJobs = this.d.store
+      .jobs()
+      .filter((j) => j.due_at <= now)
+      .sort((a, b) => a.due_at - b.due_at);
+
+    for (const dueJob of dueJobs) {
+      const { peer, kind } = dueJob;
+      // 只清这一刻已到点的任务，不误删运行途中新排上的同名任务
+      this.d.store.db
+        .prepare('DELETE FROM kernel_jobs WHERE peer=? AND kind=? AND due_at<=?')
+        .run(peer, kind, now);
+
+      if (kind === 'chat') {
+        if (this.peerBusy.has(peer)) {
+          this.peerChatDirty.add(peer);
+          this.d.store.setJob(peer, 'chat', now + 3_000);
+        } else {
+          await this.runChatSafe(peer);
+        }
+      } else if (kind === 'beat') {
+        const sleeping = inSleepWindow(
+          localTime(now, tz).hour * 60 + localTime(now, tz).minute,
+          cfg.sleepStart,
+          cfg.sleepEnd,
+        );
+        const hasPendingChat = this.d.store
+          .jobs()
+          .some((j) => j.peer === peer && j.kind === 'chat');
+        if (!this.peerBusy.has(peer) && !sleeping && !hasPendingChat && cfg.heartbeat) {
+          await this.runBeatSafe(peer);
+        }
+        this.scheduleNextBeat(peer, this.now());
+      } else if (kind === 'diary') {
+        if (!this.peerBusy.has(peer)) await this.runDreamSafe(peer);
+        this.scheduleDiary(peer);
+      } else if (kind === 'worry') {
+        const dueW = this.d.store.dueWorries(peer);
+        if (!this.peerBusy.has(peer) && dueW.length) {
+          // last-wake 只在处理成功后记账：失败不压住 2h，由 scheduleWorryWake 落到 5 分钟后重试
+          const listText = dueW.map((w) => `「${w.content}」`).join('、');
+          const ok = await this.runBeatSafe(
+            peer,
+            `有一件挂着的事到时间了：${listText}。想想现在该怎么处理——该跟他说就用正文直接说，该记下结果用 remember；已经处理完、不用再惦记的非周期事用 let_go 放下。`,
+          );
+          if (ok) {
+            this.d.store.setSetting(`worry:last-wake:${peer}`, this.now());
+            for (const w of dueW) {
+              if (w.recurring) this.d.store.rolloverWorry(peer, w.id, tz);
+              // 一次性到点事项处理成功后自动了结：否则它永远排在心事榜第一并每 2 小时重催同一件事
+              else this.d.store.settleWorries(peer, [w.id]);
+            }
+          }
+        }
+        this.scheduleWorryWake(peer);
+      }
+
+      if (this.stopped) break;
+    }
+    // 跑完一轮后，如果期间来了新 chat 消息或本轮排了新 job，立刻接着转
+    if (dueJobs.length) this.pumpOutbox().catch((e) => this.d.onError?.(e));
+
+    const remaining = this.d.store.jobs();
+    const nextJobDue = remaining.length ? Math.min(...remaining.map((j) => j.due_at)) : Infinity;
+    const nextOutbox = this.d.store.peers().some((p) => this.d.store.pendingOutbox(p).length > 0)
+      ? now + 3_000
+      : Infinity;
+    return Math.min(nextJobDue, nextOutbox);
+  }
+
+  private scheduleNextBeat(peer: string, from: number): void {
+    const cfg = this.d.settings.get();
+    if (!cfg.heartbeat) {
+      this.d.store.unschedule(peer, 'beat');
+      return;
+    }
+    const at = this.nextBeatTime(from);
+    this.d.store.schedule(peer, 'beat', at);
+  }
+
+  private nextBeatTime(from: number): number {
+    const cfg = this.d.settings.get();
+    const tz = cfg.timezone || 'Asia/Shanghai';
+    const self = this.d.store.self();
+    const awakeSince = computeAwakeAt(from, tz, cfg.sleepEnd);
+    const delay = beatDelay(self, from, self.closeness, this.random(), awakeSince);
+    const next = foldSleep(
+      from + delay,
+      tz,
+      cfg.sleepStart,
+      cfg.sleepEnd,
+      10 * 60_000,
+      this.random,
+    );
+    return Math.max(from + 3 * 60_000, next);
+  }
+
+  private scheduleDiary(peer: string): void {
+    const cfg = this.d.settings.get();
+    const tz = cfg.timezone || 'Asia/Shanghai';
+    const now = this.now();
+    const midnight = localMidnightOf(now, tz);
+    let due = midnight + cfg.diaryHour * 3_600_000;
+    // 当天日记时点已过或只剩不足 20 分钟：直接排明天，绝不用 now+1min 原地自旋
+    if (due <= now + 20 * 60_000) due += 86_400_000;
+    // 轻微随机（±10 分钟）避免机械准点
+    due += Math.round((this.random() - 0.5) * 20 * 60_000);
+    this.d.store.setJob(peer, 'diary', Math.max(now + 20 * 60_000, due));
+  }
+
+  private scheduleWorryWake(peer: string): void {
+    const nextDue = this.d.store.nextWorryDue(peer);
+    this.d.store.unschedule(peer, 'worry');
+    if (nextDue !== undefined) {
+      const cfg = this.d.settings.get();
+      const tz = cfg.timezone || 'Asia/Shanghai';
+      const now = this.now();
+      // 心事到点叫醒；同一批心事若一直放不下，2 小时内最多催一次，绝不每秒空转
+      const lastWake = this.d.store.setting<number>(`worry:last-wake:${peer}`, 0);
+      const earliest = lastWake
+        ? Math.max(now + 5 * 60_000, lastWake + 2 * 3_600_000)
+        : now + 5 * 60_000;
+      const raw = nextDue <= now ? earliest : Math.max(earliest, nextDue);
+      const at = foldSleep(Math.max(now + 5 * 60_000, raw), tz, cfg.sleepStart, cfg.sleepEnd, 0);
+      this.d.store.setJob(peer, 'worry', at);
+    }
+  }
+
+  private maintenance(now: number, tz: string): void {
+    if (now - this.lastMaintenanceAt < 60_000) return;
+    this.lastMaintenanceAt = now;
+    // 周期清理运维流水（原先只在启动时 prune 一次，长跑进程表会无限增长）
+    if (now - Number(this.d.store.setting('ops:last-prune', 0)) > 6 * 3_600_000) {
+      this.d.store.setSetting('ops:last-prune', now);
+      try {
+        this.d.store.pruneOperational();
+      } catch (e) {
+        this.d.onError?.(e);
+      }
+    }
+    const cfg = this.d.settings.get();
+
+    evolveCloseness(this.d.store, now, tz);
+    for (const peer of this.d.store.peers()) {
+      this.scheduleDiaryIfMissing(peer, now);
+      this.scheduleWorryIfMissing(peer, now);
+    }
+
+    // 向量滴灌：不阻塞思考主链路，且上一轮没灌完不叠跑
+    if (this.d.embeddings?.configured && !this.dripRunning) {
+      this.dripRunning = true;
+      dripBackfill(this.d.store, this.d.embeddings, undefined, 32)
+        .catch(() => undefined)
+        .finally(() => {
+          this.dripRunning = false;
+        });
+    }
+
+    // 外部慢 I/O（贴吧 curl 单吧最长 30s、NPC 模型生成最长 25s）：后台单飞
+    if (this.maintenanceRunning) return;
+    this.maintenanceRunning = true;
+    void this.externalMaintenance(now, tz, cfg.sleepStart, cfg.sleepEnd)
+      .catch((e) => this.d.onError?.(e))
+      .finally(() => {
+        this.maintenanceRunning = false;
+      });
+  }
+
+  private async externalMaintenance(
+    now: number,
+    tz: string,
+    sleepStart: number,
+    sleepEnd: number,
+  ): Promise<void> {
+    const cfg = this.d.settings.get();
+    // 贴吧热帖后台刷新（纯外部请求，不触发模型）
+    if (cfg.tieba.enabled && this.d.world.forums().length) {
+      const feed = this.d.store.setting<TiebaFeed | undefined>('tieba:feed', undefined);
+      if (
+        feedDue(feed, now) &&
+        now - Number(this.d.store.setting('tieba:feed-try', 0)) > FEED_EVERY_MS
+      ) {
+        this.d.store.setSetting('tieba:feed-try', now);
+        try {
+          const items = await this.d.tieba.headlines(this.d.world.forums());
+          if (items.length) this.d.store.setSetting('tieba:feed', { at: now, items });
+        } catch (e) {
+          if (isTiebaBlocked(e))
+            this.d.store.setSetting('tieba:blocked-until', (e as { until: number }).until);
+        }
+      }
+    }
+
+    // 每日 WebDAV 备份
+    await this.d.backup?.tick(now).catch(() => undefined);
+
+    // 朋友的消息偶发落到世界里（只在非睡眠时段、低概率）
+    for (const peer of this.d.store.peers()) {
+      if (
+        !inSleepWindow(
+          localTime(now, tz).hour * 60 + localTime(now, tz).minute,
+          sleepStart,
+          sleepEnd,
+        ) &&
+        this.random() < 0.08
+      )
+        await this.d.people.deliver(peer, now);
+    }
+  }
+
+  private scheduleDiaryIfMissing(peer: string, _now?: number): void {
+    const jobs = this.d.store.jobs();
+    if (!jobs.some((j) => j.peer === peer && j.kind === 'diary')) this.scheduleDiary(peer);
+  }
+
+  private scheduleWorryIfMissing(peer: string, _now: number): void {
+    const jobs = this.d.store.jobs();
+    const due = this.d.store.nextWorryDue(peer);
+    if (due === undefined) {
+      if (jobs.some((j) => j.peer === peer && j.kind === 'worry'))
+        this.d.store.unschedule(peer, 'worry');
+      return;
+    }
+    if (!jobs.some((j) => j.peer === peer && j.kind === 'worry')) this.scheduleWorryWake(peer);
+  }
+
+  // ---------- 三拍主逻辑 ----------
+
+  private async runChatSafe(peer: string): Promise<void> {
+    try {
+      await this.runTurn(peer, 'chat');
+    } catch (e) {
+      this.d.onError?.(e);
+    }
+  }
+
+  private async runBeatSafe(peer: string, note?: string): Promise<boolean> {
+    try {
+      await this.runTurn(peer, 'beat', note ? { instructions: note } : undefined);
+      return true;
+    } catch (e) {
+      this.d.onError?.(e);
+      return false;
+    }
+  }
+
+  private async runDreamSafe(peer: string): Promise<void> {
+    const now = this.now();
+    const tz = this.d.settings.get().timezone || 'Asia/Shanghai';
+    const dayStart = localMidnightOf(now, tz);
+    // 按数据库当天已有 diary 事件判幂等：重启不会重写、peer A 写了不挡 peer B
+    if (this.d.store.hasEventInRange(peer, 'diary', dayStart, dayStart + 86_400_000)) return;
+    try {
+      await this.runTurn(peer, 'diary', {
+        instructions:
+          '现在是凌晨，你刚做完梦醒来前的安静时刻。请写一篇日记（用 write_journal 工具，或直接写正文，会替你存进日记本）：记昨天真实发生过的事、你的感受、对他的想法。写完后，顺手用 remember 把值得长期记住的事记下来、用 let_go 放下已经过期的旧事，再用 update_peer_model 更新你对他近况的认识（3–8 条），用 update_topic_notes 整理一份你们最近聊的话题摘要。不要对他说话。',
+      });
+    } catch (e) {
+      this.d.onError?.(e);
+    }
+  }
+
+  async runTurn(
+    peer: string,
+    mode: TurnMode,
+    extra?: { instructions?: string; query?: string },
+  ): Promise<{ bubbles: Bubble[]; text: string }> {
+    const cfg = this.d.settings.get();
+    const tz = cfg.timezone || 'Asia/Shanghai';
+    // beat 拍是世界推进的唯一时钟（world.step 自身按日幂等推进剧情线、按拍抽日常琐事）
+    if (mode === 'beat') {
+      try {
+        this.d.world.step(this.now(), tz);
+      } catch (e) {
+        this.d.onError?.(e);
+      }
+    }
+    this.peerBusy.add(peer);
+    const startedAt = this.now();
+    let totalText = '';
+    let turn: { id: string } | undefined;
+    // 整轮真实可取消：到 turnTimeoutMs 立刻掐断正在跑的 HTTP 流与沙箱命令，不只检查下一轮
+    const turnAbort = new AbortController();
+    const turnTimer = setTimeout(
+      () => turnAbort.abort(new Error(`整轮思考超过 ${cfg.turnTimeoutMs}ms 超时`)),
+      Math.max(30_000, cfg.turnTimeoutMs),
+    );
+    turnTimer.unref?.();
+
+    try {
+      turn = this.d.store.beginTurn(peer, mode);
+      const { messages } = await this.d.prompt.build(peer, mode, extra);
+
+      const emitted: Bubble[] = [];
+      const spokenParts: Bubble[] = [];
+      const canSpeak = mode === 'chat' || mode === 'beat';
+      const ctx: ToolContext = {
+        peer,
+        turnId: turn.id,
+        vision: Boolean(cfg.primary.vision || cfg.fallback?.vision),
+        tz,
+        now: this.now,
+        canSpeak,
+        signal: turnAbort.signal,
+      };
+
+      const dreamOnlyBlocked = [
+        'send_photo',
+        'send_sticker',
+        'save_sticker',
+        'send_sms',
+        'publish',
+        'react',
+      ];
+      const tools = TOOL_DEFS.filter((t) => canSpeak || !dreamOnlyBlocked.includes(t.name));
+
+      const maxRounds = 8;
+      for (let round = 0; round < maxRounds; round++) {
+        if (turnAbort.signal.aborted) throw new Error('整轮思考超时，已中断本轮');
+        const deadlineAt = Math.min(
+          startedAt + Math.max(30_000, cfg.turnTimeoutMs),
+          this.now() + Math.max(60_000, cfg.primary.timeoutMs * 2),
+        );
+        const completion = await this.d.gateway.complete(messages, tools, {
+          purpose: mode === 'chat' ? 'chat' : mode,
+          turnId: turn.id,
+          deadlineAt,
+          signal: turnAbort.signal,
+        });
+
+        const speech = parseSpeech(completion.text || '', (q) => this.d.stickers.resolve(q));
+        // 一边调工具一边说的正文（比如「等我一下 [表情：眨眼]」）连同它的原位表情留住；
+        // 表情跨轮统一由 orderBubbles 收敛为全文最多 1 个，图片则只从工具产出或最终轮产出。
+        if (speech.bubbles.length) {
+          for (const b of speech.bubbles) {
+            if (b.type !== 'text') {
+              if (b.type === 'sticker' || !completion.calls.length) spokenParts.push(b);
+              continue;
+            }
+            if (!b.text) continue;
+            if (spokenParts.some((x) => x.type === 'text' && x.text === b.text)) continue;
+            spokenParts.push(b);
+          }
+        }
+        if (!completion.calls.length) break;
+
+        // 工具多轮往返：assistant 带 calls + 每个工具一条 tool 回执（图放进 tool.images 由 http 层转成 user 视觉块）
+        messages.push({
+          role: 'assistant',
+          content: completion.text || '',
+          calls: completion.calls.map((c) => ({
+            id: c.id,
+            name: c.name,
+            arguments: c.arguments,
+            ...(c.incompleteArgs ? { incompleteArgs: true } : {}),
+          })),
+        });
+        for (const call of completion.calls) {
+          const out: ToolOutput = await this.d.tools.execute(
+            call.name,
+            call.arguments,
+            ctx,
+            (b) => emitted.push(b),
+            Boolean(call.incompleteArgs),
+          );
+          messages.push({
+            role: 'tool',
+            callId: call.id,
+            name: call.name,
+            content: out.text,
+            ...(out.images ? { images: out.images } : {}),
+          });
+        }
+      }
+
+      // 梦境模式：把日记正文兜底落库（若她没调 write_journal）
+      if (mode === 'diary' && spokenParts.length) {
+        const diaryText = spokenParts
+          .filter((b) => b.type === 'text')
+          .map((b) => b.text ?? '')
+          .join('\n\n')
+          .trim();
+        const alreadyWrote = this.d.store.hasToolInTurn(turn.id, 'write_journal');
+        if (diaryText && !alreadyWrote) {
+          this.d.store.appendEvent(peer, 'diary', { content: diaryText, emotion: 0 }, turn.id);
+        }
+      } else if ((mode === 'chat' || mode === 'beat') && (spokenParts.length || emitted.length)) {
+        // 保留正文内联表情的原位，再把工具发出的图/文字穿插进来，最多 6 条
+        const finalBubbles = orderBubbles(spokenParts, emitted);
+
+        // 微信门/额度检查：beat 门关着时，想说的话存成 unsaid 心事攒着，不丢也不硬撞
+        const blockedByDoor = this.d.bridge.doorClosed;
+        if (blockedByDoor && mode === 'beat') {
+          for (const b of finalBubbles) {
+            if (b.type === 'text' && b.text)
+              this.d.store.addWorry(peer, { content: b.text.slice(0, 200), unsaid: true }, turn.id);
+          }
+        } else {
+          // 新消息在思考期间到达：不取消她已写好的气泡，照常入队！
+          this.d.store.enqueueBubbles(peer, turn.id, finalBubbles);
+          totalText = finalBubbles
+            .filter((b) => b.text)
+            .map((b) => b.text)
+            .join(' ');
+          this.d.store.settleMentionedWorries(
+            peer,
+            finalBubbles.filter((b) => b.type === 'text').map((b) => b.text ?? ''),
+            tz,
+          );
+          this.scheduleWorryWake(peer);
+        }
+      } else if (mode === 'beat') {
+        // 独处安静的一拍也是真实生活
+        const self = this.d.store.self();
+        if (!self.activity) self.activity = '发了一会儿呆';
+        this.d.store.saveSelf(self);
+      }
+
+      this.d.store.endTurn(turn!.id, 'done');
+      this.log(
+        `${mode} 完成（${((this.now() - startedAt) / 1000).toFixed(1)}s，正文气泡 ${spokenParts.length} 个）`,
+      );
+      this.pumpOutbox().catch((e) => this.d.onError?.(e));
+      return { bubbles: spokenParts, text: totalText };
+    } catch (error) {
+      const msg = errorMessage(error).slice(0, 400);
+      if (turn) this.d.store.endTurn(turn.id, 'failed', msg);
+      // 连续聊天失败时给她安排一次有退避的重试（不把失败写进对话历史污染上下文）
+      if (mode === 'chat') {
+        const streak = this.d.store.failedChatStreak(peer);
+        const retryDelay = Math.min(180_000, 15_000 * Math.max(1, streak));
+        if (streak <= 4) this.d.store.schedule(peer, 'chat', this.now() + retryDelay);
+      }
+      throw error;
+    } finally {
+      clearTimeout(turnTimer);
+      this.peerBusy.delete(peer);
+      if (this.peerChatDirty.has(peer)) {
+        this.peerChatDirty.delete(peer);
+        this.d.store.schedule(peer, 'chat', this.now() + 1_000);
+        this.kick(this.now() + 1_000);
+      }
+    }
+  }
+
+  // ---------- 出队投递（严格顺序、不关新消息、不永久卡死） ----------
+
+  private pumpPromise: Promise<void> | undefined;
+  private pumpAgain = false;
+
+  pumpOutbox(): Promise<void> {
+    // 单飞串行：所有并发调用共享同一个投递 Promise；投递途中新来的消息通过 pumpAgain 标记
+    // 在同一轮循环里接着扫，不另起并发 pumpOutboxSerial（也不递归）。
+    if (this.pumpPromise) {
+      this.pumpAgain = true;
+      return this.pumpPromise;
+    }
+    this.pumpAgain = false;
+    const run = (async () => {
+      do {
+        this.pumpAgain = false;
+        await this.pumpOutboxSerial();
+      } while (this.pumpAgain && !this.stopped);
+    })().finally(() => {
+      this.pumpPromise = undefined;
+      this.pumpAgain = false;
+    });
+    this.pumpPromise = run;
+    return run;
+  }
+
+  private async pumpOutboxSerial(): Promise<void> {
+    try {
+      for (let pass = 0; pass < 8; pass++) {
+        let progressed = false;
+        for (const peer of this.d.store.peers()) {
+          // 单批最多投 12 条，防异常堆积
+          for (let i = 0; i < 12; i++) {
+            const items = this.d.store.pendingOutbox(peer);
+            const next = items[0];
+            if (!next) break;
+            if (!this.d.store.claimOutbox(next.id)) continue;
+            if (this.d.bridge.doorClosed) {
+              // 门关着：一条都不真发，退回 pending 并把这条存成未说出口的话
+              this.d.store.finishOutbox(next.id, 'failed', '门关着，存为没说出口的话');
+              if (next.part.text)
+                this.d.store.addWorry(
+                  peer,
+                  { content: next.part.text.slice(0, 200), unsaid: true },
+                  next.turn_id,
+                );
+              this.cancelRestAsUnsaid(peer);
+              break;
+            }
+
+            this.setTyping(peer, true);
+            try {
+              const res = await this.d.bridge.send(peer, next.part);
+              if (res === 'sent') {
+                this.d.store.finishOutbox(next.id, 'sent');
+              } else if (Array.isArray(res)) {
+                const [status, message] = res;
+                if (message === 'DOOR_CLOSED') {
+                  this.d.store.finishOutbox(next.id, 'failed', '微信回复额度用完（ret -14）');
+                  if (next.part.text)
+                    this.d.store.addWorry(
+                      peer,
+                      { content: next.part.text.slice(0, 200), unsaid: true },
+                      next.turn_id,
+                    );
+                  this.cancelRestAsUnsaid(peer);
+                  break;
+                }
+                if (status === 'unknown') {
+                  // 标 unknown 但立即尝试放行后续队列（TTL 两分钟后自清理，绝不卡死）
+                  this.d.store.finishOutbox(next.id, 'unknown', message);
+                } else {
+                  this.d.store.finishOutbox(next.id, 'failed', message);
+                }
+              } else {
+                this.d.store.finishOutbox(next.id, 'failed', String(res));
+              }
+            } catch (e) {
+              this.d.store.finishOutbox(next.id, 'failed', errorMessage(e).slice(0, 200));
+            } finally {
+              this.setTyping(peer, false);
+            }
+            // 真人间隔：下一条气泡间隔 0.8–2 秒，不是瞬间刷屏
+            progressed = true;
+            if (this.d.store.pendingOutbox(peer).length)
+              await this.sleep(Math.round(800 + this.random() * 1200));
+          }
+        }
+        if (!progressed || this.stopped) break;
+        const morePending = this.d.store
+          .peers()
+          .some((p) => this.d.store.pendingOutbox(p).length > 0);
+        if (!morePending) break;
+      }
+    } finally {
+      this.clearTypingTimers();
+    }
+  }
+
+  private cancelRestAsUnsaid(peer: string): void {
+    for (const item of this.d.store.pendingOutbox(peer)) {
+      this.d.store.finishOutbox(item.id, 'failed', '门关着未发出');
+      if (item.part.text)
+        this.d.store.addWorry(
+          peer,
+          { content: item.part.text.slice(0, 200), unsaid: true },
+          item.turn_id,
+        );
+    }
+  }
+
+  private setTyping(peer: string, active: boolean): void {
+    const prev = this.typingTimers.get(peer);
+    if (prev) {
+      clearTimeout(prev);
+      this.typingTimers.delete(peer);
+    }
+    this.d.bridge.composing(peer, active).catch(() => undefined);
+    if (active) {
+      const t = setTimeout(() => {
+        this.d.bridge.composing(peer, false).catch(() => undefined);
+        this.typingTimers.delete(peer);
+      }, 15_000);
+      t.unref?.();
+      this.typingTimers.set(peer, t);
+    }
+  }
+
+  private clearTypingTimers(): void {
+    for (const p of this.d.store.peers()) this.d.bridge.composing(p, false).catch(() => undefined);
+  }
+}
+
+function isTiebaBlocked(e: unknown): boolean {
+  return Boolean(
+    e && typeof e === 'object' && typeof (e as { until?: unknown }).until === 'number',
+  );
+}
+function dedupeBubbles(list: Bubble[]): Bubble[] {
+  const out: Bubble[] = [];
+  for (const b of list) {
+    if (out.some((x) => canonicalJson(x) === canonicalJson(b))) continue;
+    out.push(b);
+  }
+  return out;
+}
+/** 正文序列（含内联表情）保持原位相对顺序；工具发出的图片插在第一段文字后，
+ *  它的 caption 紧跟图片；工具 send_sticker 只在正文没带内联表情时补到末尾（全文最多 1 个表情）。 */
+function orderBubbles(text: Bubble[], extra: Bubble[]): Bubble[] {
+  const body = dedupeBubbles(text).slice(0, 6);
+  const captions = extra.filter((b) => b.type === 'text' && b.text?.trim());
+  const images = dedupeBubbles(extra.filter((b) => b.type === 'image')).slice(0, 2);
+  const toolStickers = dedupeBubbles(extra.filter((b) => b.type === 'sticker')).slice(0, 1);
+
+  const out: Bubble[] = [];
+  let insertedMedia = false;
+  let stickerCount = 0;
+  for (const b of body) {
+    if (b.type === 'sticker') {
+      if (stickerCount >= 1) continue;
+      stickerCount++;
+    }
+    out.push(b);
+    if (!insertedMedia && b.type === 'text' && images.length) {
+      out.push(...images);
+      out.push(...captions);
+      insertedMedia = true;
+    }
+  }
+  if (!insertedMedia && (images.length || captions.length)) {
+    out.unshift(...captions);
+    out.unshift(...images);
+  }
+  if (!stickerCount && toolStickers.length) out.push(toolStickers[0]!);
+  return dedupeBubbles(out).slice(0, 6);
+}

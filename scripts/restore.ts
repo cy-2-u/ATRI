@@ -1,108 +1,107 @@
 import {
-  mkdirSync,
-  writeFileSync,
-  readFileSync,
   copyFileSync,
+  existsSync,
+  mkdirSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import { join, resolve, dirname } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { nestHomeOf } from '../src/sandbox.js';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { nestHomeOf } from '../src/external/sandbox.js';
 
-/** 从 backup.ts 产物恢复数据目录：目标必须是空库（避免覆盖更活的现在）。
- *  云端备份是 gzip（atri.db.gz）：给 .gz 就地解压，下载下来不必再手动
- *  gunzip；checkpoint 失败时备份会带 atri.db-wal(.gz)，恢复一并带回，
- *  由 SQLite 打开时自恢复（shm 由它重建，不恢复）；目标残留的旧
- *  atri.db-wal/shm 先清掉，别让旧日志盖到新库上。
- *  她的作品与数据库同权重：墙图、她的工作目录与她的家一并恢复
- *  （工作目录根优先取 ATRI_SANDBOX_DIR——独立卷与数据卷同构恢复；
- *  家在它旁边，与备份端同一份推导）。 */
-
+/** 从冷备份目录恢复：目标已有 atri.db 或目标作品目录非空时，先全量预检、
+ *  再动第一个字节，绝不留下半新半旧的混合数据。兼容 atri.db.gz 与 wal 残片。 */
 export function restore(fromDir: string, dataDir: string, sandboxDir?: string): void {
-  // 预检全部目标，通过后才动第一个字节：拒绝发生在任何拷贝之前——
-  // 恢复一半再炸，留下的是半新半旧的混合时代。
-  if (statSync(join(dataDir, 'atri.db'), { throwIfNoEntry: false }))
-    throw new Error('拒绝恢复：数据目录里已有 atri.db。确认放弃现有数据后先删除它。');
-  const plan: { from: string; to: string }[] = [];
+  const sourceDb = join(dataDir, 'atri.db');
+  if (statSync(sourceDb, { throwIfNoEntry: false }))
+    throw new Error('拒绝恢复：目标数据目录已有 atri.db（请先确认放弃现有数据并移走它）');
+
+  const plan: { label: string; from: string; to: string }[] = [];
   for (const [label, from, to] of [
     ['自定义表情', join(fromDir, 'custom'), join(dataDir, 'custom')],
     ['墙图', join(fromDir, 'wall'), join(dataDir, 'wall')],
+    ['聊天图片', join(fromDir, 'media'), join(dataDir, 'media')],
     ['她的工作目录', join(fromDir, 'sandbox'), sandboxDir || join(dataDir, 'sandbox')],
-    // 与备份端的树清单一一对应：备份里存了她的家就得能恢复。此前的备份
-    // 没有这个目录，自动跳过。
     ['她的家', join(fromDir, 'nest-home'), nestHomeOf(sandboxDir || join(dataDir, 'sandbox'))],
   ] as const) {
-    if (statSync(from, { throwIfNoEntry: false })?.isDirectory() !== true) continue;
+    if (!statSync(from, { throwIfNoEntry: false })?.isDirectory()) continue;
     const existing = statSync(to, { throwIfNoEntry: false });
-    if (existing?.isDirectory() && readdirSync(to).length)
-      throw new Error(`拒绝恢复：${label}目录已有内容（${to}）。先清空它再恢复。`);
-    plan.push({ from, to });
+    if (existing?.isDirectory() && readdirSync(to).length > 0)
+      throw new Error(`拒绝恢复：${label}目录已有内容（${to}）`);
+    plan.push({ label, from, to });
   }
-  // 预检备份里的数据库：不在目标目录留下半套恢复前就报错。
+
   if (
-    !['atri.db.gz', 'atri.db'].some((name) =>
+    !['atri.db', 'atri.db.gz'].some((name) =>
       statSync(join(fromDir, name), { throwIfNoEntry: false })?.isFile(),
     )
   )
-    throw new Error('备份里没有 atri.db（找了 atri.db.gz 和 atri.db）');
+    throw new Error('备份里没有 atri.db（找了 atri.db 与 atri.db.gz）');
+
   mkdirSync(dataDir, { recursive: true });
-  restoreFile(fromDir, dataDir, 'atri.db');
+  restoreDbFile(fromDir, dataDir);
   for (const stale of ['atri.db-wal', 'atri.db-shm']) rmSync(join(dataDir, stale), { force: true });
-  const wal = readBackup(fromDir, 'atri.db-wal');
-  if (wal) writeFileSync(join(dataDir, 'atri.db-wal'), wal);
+  const wal = readMaybeGzip(fromDir, 'atri.db-wal');
+  if (wal && wal.length > 0) writeFileSync(join(dataDir, 'atri.db-wal'), wal);
   for (const item of plan) copyDir(item.from, item.to);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const dataDir = resolve(
-    process.env.ATRI_DATA_DIR ||
-      join(resolve(dirname(fileURLToPath(import.meta.url))), '..', 'data'),
-  );
-  const sandboxDir = process.env.ATRI_SANDBOX_DIR
-    ? resolve(process.env.ATRI_SANDBOX_DIR)
-    : undefined;
-  if (!process.argv[2]) {
-    console.error('用法：node restore.mjs <备份目录>');
-    process.exit(1);
+function readMaybeGzip(fromDir: string, name: string): Buffer | undefined {
+  const plain = join(fromDir, name);
+  if (statSync(plain, { throwIfNoEntry: false })?.isFile()) return readFileSync(plain);
+  const gz = plain + '.gz';
+  if (statSync(gz, { throwIfNoEntry: false })?.isFile()) {
+    // 0 字节占位或损坏的 wal.gz：主库快照本身已一致，空/坏 wal 宁可不附带也不能让整库恢复失败或回放脏帧
+    const raw = readFileSync(gz);
+    if (!raw.length) return undefined;
+    try {
+      return gunzipSync(raw);
+    } catch {
+      return undefined;
+    }
   }
-  const fromDir = resolve(process.argv[2]);
-  if (statSync(fromDir, { throwIfNoEntry: false })?.isDirectory() !== true) {
-    console.error('用法：node restore.mjs <备份目录>');
-    process.exit(1);
-  }
-  try {
-    restore(fromDir, dataDir, sandboxDir);
-    console.log(`restore ok: ${fromDir} → ${dataDir}${sandboxDir ? ` + ${sandboxDir}` : ''}`);
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : error);
-    process.exit(1);
-  }
-}
-
-/** 优先 .gz（自动解压，gzip 魔数 1f 8b 防误命名），退回同名裸文件。 */
-function readBackup(fromDir: string, name: string): Buffer | undefined {
-  const gzPath = join(fromDir, `${name}.gz`);
-  if (statSync(gzPath, { throwIfNoEntry: false })?.isFile()) {
-    const raw = readFileSync(gzPath);
-    return raw.subarray(0, 2).equals(Buffer.from([0x1f, 0x8b])) ? gunzipSync(raw) : raw;
-  }
-  const plainPath = join(fromDir, name);
-  if (statSync(plainPath, { throwIfNoEntry: false })?.isFile()) return readFileSync(plainPath);
   return undefined;
 }
-function restoreFile(fromDir: string, dataDir: string, name: string): void {
-  const bytes = readBackup(fromDir, name);
-  if (!bytes) throw new Error(`备份里没有 ${name}（找了 ${name}.gz 和 ${name}）`);
-  writeFileSync(join(dataDir, name), bytes);
+
+function restoreDbFile(fromDir: string, dataDir: string): void {
+  const plain = join(fromDir, 'atri.db');
+  if (statSync(plain, { throwIfNoEntry: false })?.isFile())
+    copyFileSync(plain, join(dataDir, 'atri.db'));
+  else
+    writeFileSync(join(dataDir, 'atri.db'), gunzipSync(readFileSync(join(fromDir, 'atri.db.gz'))));
 }
 
 function copyDir(from: string, to: string): void {
   mkdirSync(to, { recursive: true });
   for (const entry of readdirSync(from, { withFileTypes: true })) {
-    if (entry.isDirectory()) copyDir(join(from, entry.name), join(to, entry.name));
-    else copyFileSync(join(from, entry.name), join(to, entry.name));
+    if (entry.isSymbolicLink()) continue;
+    const src = join(from, entry.name);
+    const dst = join(to, entry.name);
+    if (entry.isDirectory()) copyDir(src, dst);
+    else if (entry.isFile()) copyFileSync(src, dst);
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const fromDir = process.argv[2];
+  if (!fromDir || !existsSync(fromDir)) {
+    console.error('用法：npm run restore -- <备份目录>');
+    process.exit(1);
+  }
+  const dataDir = resolve(process.env.ATRI_DATA_DIR || join(process.cwd(), 'data'));
+  try {
+    restore(
+      resolve(fromDir),
+      dataDir,
+      process.env.ATRI_SANDBOX_DIR ? resolve(process.env.ATRI_SANDBOX_DIR) : undefined,
+    );
+    console.log('restore ok');
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
   }
 }

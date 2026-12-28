@@ -1,132 +1,96 @@
-# ATRI — 微信里活着的一个人
+# 亚托莉（v7）
 
-她不是聊天机器人。她是一个只属于一个人的虚拟人：有自己的身体节律、情绪、记忆、心事、
-身边的人、手（沙箱）与眼（联网），还有和那个人共享的朋友圈。说话是她自己的决定——
-代码只管身体和账面，从不替她决定说不说。
+住在微信里的 AI 伙伴：自带情绪半衰期、长期记忆与向量语义召回、心事/约定提醒、夜间日记、世界作息，以及受配额与路径守卫保护的独立 Docker 沙箱。
 
-微信协议来自 WeChat-AI 项目（见 `licenses/` 与 `THIRD_PARTY_NOTICES.md`），
-其余代码以 PolyForm Noncommercial 许可发布（见 `LICENSE`）。**仅供个人学习与陪伴使用，非商业。**
+## 运行要求
 
-## 她由什么构成
-
-- **节律**：心跳节拍（黏人度 → 18–90 分钟/拍，±25% 走神；聊完至少静 25 分钟）、睡眠窗（按日抖动 ±45 分钟，当晚热闹推迟入睡 ≤60 分钟）。睡着时没有“她”在做决定；醒着的每一拍说不说都由她定。`src/domain/state.ts` `src/domain/rhythm.ts`
-- **心**：情绪由她宣布、代码计时（八种，到点自己散，冲着他的负面互相顶替）；冲动与赌气按账面算：连着几轮没人接，想先开口的劲一条条磨掉、赌气一轮轮涨上来；他回了，那口气再留 25 分钟才散。`src/domain/heart.ts`
-- **记忆**：细节会衰减、回想会巩固、情绪会残留——模糊的记忆只给要旨；“我是谁”不随时间淡去，只被更大的经历修订。`src/domain/memory.ts` `src/domain/state.ts`
-- **心事**：没说出口的话、惦记的事存成心事；有日子的到点把那一拍拉过来，周期性的说出口就自动滚到下一期；说了或放下了就了结。心事只有一种，不靠工具调用续命。`src/storage/journal.ts`
-- **世界**：她此刻在哪由课表和三顿饭算；室友、同学、爸妈各有会在她身边的地方——在身边是当面搭话，不在身边才是微信。身边的人会主动开口（一天八句封顶）。`src/domain/world.ts` `src/domain/people.ts` `shared/world/world.json`
-- **朋友圈**：只有他们俩、登录才看得到的网页：她 `publish`、他直接发，两个人都能点赞、评论；他给她的赞与评论挂上她的提示牌。`src/wall.ts` `public/wall.*`
-- **手与眼**：沙箱是她的手——命令在她自己的常驻容器「她的窝」里执行，`/work` 就是她的工作目录，家目录挂在容器外，镜像更新时窝自动重建；画完、打开图片时她亲眼看得见图；联网是她的眼；贴吧是她逛的世界：常逛的吧每隔几小时替她刷一眼，热帖浮进独处那拍的材料（想读再读）；公开回帖受平台的防沉迷管着——一天两条、过了午夜刷新，提示词里也这么告诉她；撞验证码即熔断。`src/sandbox.ts` `src/web.ts` `src/tieba.ts`
-- **经历**：单一事件流：收到／说出／当面聊／发微信／心事／做成／没做成／日记。**“说过”只在确认送达后记账**，“做过”只有成功的工具回执能支持。`src/storage/journal.ts`
-- **表达**：对话与心跳共用一个思考循环、一份稳定前缀（人格＋规则＋协议）；逐字历史只留最近约 80 条（两天），更早的靠夜间蒸馏的话题笔记与记忆回来；气泡按长度即打字时间。`src/domain/mind.ts` `src/domain/material.ts`
-- **微信的墙**：平台的十条例额只当物理墙：撞墙即停，想说的话存成心事等他开口；短信（timelynotify 设备推送）是傲娇的撒手锏——在管理页「系统 → 她的声音：通知」里配置，深夜不响，这条路没有风控也不要钱、不限频。`src/domain/material.ts` `src/domain/tools.ts`
-
-## 环境要求
-
-- Node.js **24**（仓库内置 `node:sqlite`，无需原生编译；Docker 镜像锁定 `node:24.22.0-alpine`）
-- npm
-- 可选：Docker 或 Podman（开启沙箱需要容器引擎 socket 和可用的沙箱镜像；不开启也能运行）
+- Node.js **>= 24**（使用 `node:sqlite` 与原生 `fetch`）
+- 微信侧使用 iLink / OpenClaw 微信 Bot 会话（扫码登录后自动轮询收消息）
+- 可选：Docker 或 Podman（兼容 `docker` CLI 引擎 socket）用于启用「沙箱电脑」；不启用沙箱也能正常聊天、写日记与记心事
+- 可选：OpenAI 兼容的向量服务（用于语义记忆召回；不配则自动退化为词面召回）、Tavily 搜索、NAI / GPT 画图、timelynotify 设备推送、贴吧 BDUSS（需 `curl`）
 
 ## 快速开始
 
-```sh
-cp .env.example .env      # 至少填 ADMIN_PASSWORD 与 LLM_API_KEY
+```bash
 npm ci
-npm run check             # typecheck + 格式 + 全部测试 + 构建 + 30 天月度模拟
-npm run dev               # 本地开发（管理页 http://127.0.0.1:3000）
-```
-
-首次启动后打开管理页：
-
-1. **系统**页填写主模型渠道（地址／模型／密钥，可测试连通、拉取模型），按需配置备用渠道、视觉、向量搜索、画图、Tavily 搜索、每日备份、沙箱、贴吧与通知。
-2. 点右上角「管理空间」打开微信连接面板 →「扫码登录」→ 在联系人列表里点「允许使用」绑定唯一联系人。
-3. **人设**页编辑人格与节律（心跳、黏人度种子、睡眠窗、时区、日记时刻）→ 保存并开启心跳。
-4. 朋友圈在 `/wall`，用同一个管理密码登录（会话 12 小时，服务重启即失效）。
-
-管理密码至少 12 位；未设置 `ADMIN_PASSWORD` 时首次启动会生成到数据目录 `admin-secret.txt`。
-
-## 配置
-
-`.env.example` 是完整的环境变量清单。环境变量只在首次启动作为种子，保存后以管理页里的设置（SQLite）为准；
-进程级部署参数（`ADMIN_PASSWORD`、`ATRI_BIND`、`ATRI_PORT`、`COOKIE_SECURE`、`ATRI_DATA_DIR`、
-`ATRI_SANDBOX_DIR`、`ATRI_SANDBOX_IMAGE`、`ATRI_SANDBOX_WORKS`）仍从环境变量读取。
-
-- 旧部署的 `ATRI_SMS_KEY` 只在首次启动时迁入设置一次，之后通知方式在管理页「系统 → 她的声音：通知」里切换。
-- 模型、画图、向量、搜索、WebDAV、贴吧等密钥保存后不会回显前端，留空表示保持已存。
-- 反向代理终结 HTTPS 时设 `COOKIE_SECURE=true`，会话 cookie 会带上 `Secure`。
-
-## 部署
-
-### Docker Compose
-
-```sh
-cp .env.example .env      # 填 ADMIN_PASSWORD、模型密钥等
-docker compose up -d --build
-```
-
-仓库里的 `compose.yaml` 是自托管模板：数据目录默认挂到宿主 `/srv/atri/data`，容器内以非 root `node` 运行，
-`/var/run/docker.sock` 挂进容器用于驱动「她的窝」。沙箱工作目录在宿主上的真实路径是
-`ATRI_SANDBOX_WORKS`（默认 `/srv/atri/data/sandbox`），与 `ATRI_SANDBOX_IMAGE` 一起配置；
-她的家目录 `nest-home/` 位于工作目录旁边，会自动推导，不需要另配。
-
-### Podman / 生产镜像
-
-push `main` 后 CI 构建并推送镜像到 `ghcr.io/cy-2-u/atri`（`v*` tag 也支持语义化版本标签）。
-`compose.podman.yaml` 是 Podman 引擎的生产模板示例：挂载 `/srv/atri/data` 与 `/run/podman/podman.sock`，
-`ATRI_SANDBOX_IMAGE` 用同一个镜像，`ATRI_SANDBOX_WORKS` 指向数据卷下的 `sandbox/`。部署时按自己的
-宿主机路径与代理修改模板，然后 `podman compose up -d`。
-
-## 备份与恢复
-
-- **云端每日备份**：管理页系统设置里配置 WebDAV（坚果云、Alist、群晖等均可）。每天凌晨 4 点自动备份数据库、
-  自定义表情与她的作品（墙图、她的工作目录、她的家）到 `atri-backup/<日期>/`，保留最近 30 份；
-  `pip`/`npm` 装的包与各级缓存可再生，不进备份。也可在管理页点「立即备份」。
-- **本地冷备份**：先 `npm run build`，再 `npm run backup`（默认输出到 `data/backups/<时间戳>/`，保留最近 10 份）。
-- **恢复**：`npm run build` 后执行 `npm run restore -- <备份目录>`（`.db.gz` 会自动解压，备份里的
-  `.db-wal(.gz)` 一并带回并替换目标旧日志）。恢复前目标数据目录不能已有 `atri.db`；目标的自定义表情、
-  墙图、工作目录或她的家已有内容也会拒绝（不合并两个时代）。工作目录跟着 `ATRI_SANDBOX_DIR` 走。
-
-## 开发与验证
-
-```sh
-npm run typecheck
-npm test
-npm run format:check
 npm run build
-npm run check             # 以上全部 + 30 天月度模拟
-node --import tsx scripts/simulate-month.ts   # 假时钟跑 30 天，10 条机制断言
+npm start            # 运行 dist/index.js（默认 http://127.0.0.1:3000）
 ```
 
-换模型渠道后的真机管线探针（会真实调用上游模型接口）：
+开发模式（TypeScript 直跑）：
 
-```sh
-ATRI_LIVE_URL=… ATRI_LIVE_KEY=… ATRI_LIVE_MODEL=… node --import tsx scripts/_live-probe.ts
+```bash
+npm run dev
 ```
 
-可选环境变量：`ATRI_LIVE_FORMAT=openai|responses`；备用渠道用 `ATRI_LIVE_FALLBACK_URL`、
-`ATRI_LIVE_FALLBACK_KEY`、`ATRI_LIVE_FALLBACK_MODEL`。
+首次启动会在数据目录生成管理员密码文件 `admin-secret.txt`（权限 0600）。浏览器打开管理页登录后，在「系统」页填写主模型渠道（Base URL、API Key、模型名），在右上角连接抽屉里扫码绑定微信。所有模型与密钥只保存在你自己的数据目录里。
 
-主要目录：
+## 常用环境变量
 
-- `src/domain/`：节律、情绪、记忆、材料、世界与工具；`src/runtime/`：思考循环与唤醒
-- `src/storage/journal.ts`：SQLite 事件流、设置与工具运行记录
-- `src/model/`：模型协议编码与渠道路由；`src/wechat/`：微信协议层
-- `src/sandbox.ts`、`src/wall.ts`、`src/tieba.ts`、`src/server.ts` 等：外部能力与管理面
-- `public/`：管理页与朋友圈前端；`shared/`：人格、生活提示词与世界数据
-- `scripts/`：构建、备份、恢复、月度模拟、渠道探针；`test/`：完整测试集
+| 变量                                    | 说明                                                                        | 默认                       |
+| --------------------------------------- | --------------------------------------------------------------------------- | -------------------------- |
+| `ATRI_DATA_DIR`                         | 数据库、配置与媒体存放目录                                                  | `./data`（镜像内 `/data`） |
+| `ATRI_SANDBOX_DIR`                      | 沙箱挂载工作目录（容器内 `/work`）                                          | `<数据目录>/sandbox`       |
+| `ATRI_PORT` / `ATRI_BIND`               | 监听端口 / 地址（Docker 镜像默认 `0.0.0.0`）                                | `3000` / `127.0.0.1`       |
+| `ATRI_SANDBOX_IMAGE`                    | 沙箱常驻容器镜像（须自带 `node` 用户，如 `node:24-slim`）；不设则不能跑命令 | 未设置                     |
+| `ATRI_SANDBOX_WORKS`                    | 主程序在容器内运行时，工作目录在**宿主机**上的绝对路径                      | 未设置（宿主直跑无需填）   |
+| `ADMIN_PASSWORD`                        | 初始管理员密码（至少 12 位；设置后不读 `admin-secret.txt`）                 | 自动生成写入文件           |
+| `COOKIE_SECURE`                         | 置 `1`/`true` 时登录 Cookie 加 `Secure`（HTTPS 反代时开）                   | 关                         |
+| `ATRI_PRIMARY_URL` / `ATRI_PRIMARY_KEY` | 首次启动预填的主模型 Base URL / API Key（仅当数据库 config 里未保存时生效） | 空                         |
+| `TAVILY_API_KEY`                        | 首次启动预填的网页搜索密钥（配置保存后以数据库内值为准）                    | 空                         |
+| `ATRI_SMS_KEY`                          | 未保存过 notify 配置时预填 timelynotify 推送密钥并开启该通道                | 空                         |
+| `MIGRATE_FROM` / `MIGRATE_SANDBOX_DIR`  | `npm run migrate` 的源数据目录与源沙箱目录环境变量替代参数                  | 未设置                     |
 
-## 设计公理
+## Docker 部署
 
-1. **生理归代码，决策归模型**：代码只算确定性、可测试的量（衰减、节拍、账面）；想不想说、
-   说什么，永远是模型在真实材料上的决定。
-2. **诚实材料代替闸门**：没有“剩几条才开口”“深夜不许出声”的硬闸。防打扰靠三样：材料的诚实
-   （“连着三轮他没回”）、心思的账（冲动磨掉、赌气涨上来——她宣布，代码计时）、心事的了结
-   （说出口了就不再浮回来）。平台的额度是物理事实：撞墙即停，不替她决定要不要说。
-3. **诚实红线**：没做过的不说做过；工具回执是行动的唯一凭证；模糊记忆不许补细节；做不到就说想做。
-4. **她只属于一个人**：全局一份自我、一份情绪、一份生活；她的世界里有别人，但只对着他一个人；
-   朋友圈里也只有他们俩。
+```bash
+docker build -t atri-v7 .
+# 先在宿主机创建数据目录并给容器内 node 用户（uid 1000）授权，否则挂载后写库会 EACCES：
+mkdir -p /srv/atri && chown -R 1000:1000 /srv/atri
 
-## 许可与第三方
+docker run -d --name atri --restart unless-stopped \
+  -p 3000:3000 \
+  -v /srv/atri:/data \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -e ATRI_SANDBOX_IMAGE=node:24-slim \
+  -e ATRI_SANDBOX_WORKS=/srv/atri/sandbox \
+  atri-v7
+```
 
-- 本项目其余代码：PolyForm Noncommercial License（`LICENSE`）
-- 微信协议层改编自 [SMNETSTUDIO/WeChat-AI](https://github.com/SMNETSTUDIO/WeChat-AI)：Apache 2.0 with Commons Clause（`licenses/WeChat-AI-LICENSE`），详见 `THIRD_PARTY_NOTICES.md`
-- 内置表情插画为项目原创素材
+- 只需挂 `/data` 一个卷：数据库、`admin-secret.txt`、媒体、沙箱工作目录 `/data/sandbox` 与沙箱家目录 `/data/nest-home` 全在里面，升级重建容器不丢。
+- 公网暴露时务必通过 `ADMIN_PASSWORD` 环境变量设置强管理员密码（至少 12 位；当前版本没有网页改密码入口，改环境变量或数据目录下 `admin-secret.txt` 后重启生效），并在 HTTPS 反代后开启 `COOKIE_SECURE=1`；`docker.sock` 等同于宿主机 root 权限，仅在可信主机上挂载给沙箱使用。
+
+## 沙箱说明
+
+- 沙箱以固定名常驻容器 `atri-sandbox` 运行（`docker exec ... setsid sh -c`），工作目录挂载到 `/work`、家目录挂载到 `/home/node`。
+- 主程序直接在宿主机运行时，自动把本机沙箱目录挂进沙箱；主程序在 Docker 内运行时，bind 挂载发生在**宿主引擎**，因此必须同时配置 `ATRI_SANDBOX_IMAGE` 与指向同一宿主目录的 `ATRI_SANDBOX_WORKS`（缺后者时会拒绝跑命令并在沙箱页给出说明，避免挂错空目录）。
+- 文件管理器目录类型统一为 `'directory'`；删除非空文件夹需显式 `recursive`（管理页目录后的「删」按钮自动带 `recursive: true` 并弹确认）。
+- 窝内执行命令时注入 `HOME=/home/node`、`PIP_USER=1`、`PIP_BREAK_SYSTEM_PACKAGES=1`：镜像里若装有 `pip`，`pip install` 会把包落到 `/home/node/.local`（即宿主 `nest-home`，换镜像重建不丢）；未装 `pip` 的纯 `node:*-slim` 镜像自带 `node` 但没有 `python`/`bash`，工具回执会明确提示换用 `node` 或换带 Python 的镜像。
+- 命令超时会按唯一 `ATRI_RUN_ID` 扫描 `/proc` 杀整个进程组，并在超时/取消后兜底 5 秒强制收尾本地管道，防止逃逸子进程卡住后续所有轮次。
+- **表情语义目录与内联优先**：32 个内置表情按 7 个场景组（撒娇贴贴/想念要哄/委屈示弱/生气闹别扭/认错捧场/开心得意/吐槽摸鱼）静态排布，模型看到的是中文短代号（如「委屈」「哄我」「得意」）而非 `cat002`。在正文那句话后写 `[表情：代号]` 即可原位发送，无需额外工具往返；`send_sticker` 传代号或口语含义/场景词也能按多信号打分匹配（自定义代号精确优先）。当前主情绪会在动态资料区给出 5 个心情贴合代号，不污染稳定前缀缓存。
+- **作品复用与自制表情包**：`draw_image` 的画自动登记进作品名册（存于 `kernel_settings`，随数据库备份/迁移一起走），模型可随时用 `find_works` 按主题搜回旧作再 `send_photo`/`publish`；`keep_work` 可给 `write_file`/`run_command` 做出的成品写说明入册；`save_sticker` 能把工作目录里的梗图直接收进她自己的表情包目录（按图片内容哈希去重，自动生成不冲突的中文代号），之后在正文写 `[表情：代号]` 或调 `send_sticker` 传代号即可召回。聊天上下文按当前话题自动联想相关旧作。
+
+## 数据备份、恢复与迁移
+
+数据完全兼容 v6 的 `kernel_*` 表结构与 `kernel_settings` 键名（只会幂等增量加列）。
+
+- **备份**：`ATRI_DATA_DIR=... npm run backup -- [输出目录]`（只读连接执行 `VACUUM INTO` 导出在线一致性数据库快照——服务运行中也能安全备份，不会撕裂；同时复制 `custom`/`wall`/`media`（聊天图片原件）/`sandbox`/`nest-home` 五个目录）。WebDAV 每日自动备份同样包含 `media` 图片。
+- **恢复**：`ATRI_DATA_DIR=<全新空目录> npm run restore -- <备份目录>`。目标已有 `atri.db` 或非空作品目录会整体预检拒绝，绝不覆盖半套数据。
+- **从 v6 目录迁移**：`npm run migrate -- <v6数据目录> <新数据目录>`。通过只读连接 `VACUUM INTO` 导出一致性快照（即使源库有未 checkpoint 的 WAL 也不撕裂），再拷贝附属目录。
+
+## 测试与验证
+
+```bash
+npm run typecheck      # TypeScript 严格类型检查
+npm test               # 单元与集成测试（tsx + node:test）
+npm run simulate       # 30 天人生模拟（验证情绪、投递、日记、记忆与排期稳定性）
+npm run check          # typecheck + prettier 格式检查 + 单测 + 打包
+```
+
+## 常见报错排查
+
+- **`沙箱未就绪：当前运行在容器内，需配置 ATRI_SANDBOX_WORKS…`**：主程序在容器里，`docker.sock` 由宿主引擎解析 bind 路径；给主程序设 `-e ATRI_SANDBOX_WORKS=/srv/atri/sandbox`（与挂载 `/data` 的宿主目录一致），并确认宿主上该目录存在。
+- **`沙箱未就绪 / docker 不可用 / cannot connect to the Docker daemon`**：容器没挂 `/var/run/docker.sock`，或 CLI 与引擎 socket 权限不匹配；检查 `-v /var/run/docker.sock:/var/run/docker.sock` 与 socket 属组权限。
+- **`你的工作目录满了（… MB / … MB）`**：沙箱容量配额（默认 512 MB）已满；在「系统 → 沙箱」删除不需要的文件或调大「容量上限 MB」（0 为不限）。`node_modules`/`__pycache__` 也计入配额，但备份时会自动跳过。
+- **`ret -14` / `微信门暂时关着`**：微信 Bot 单轮主动消息额度耗尽或会话窗口关闭；等她收到你的下一条消息后自动开门，期间想说的话会攒在「心事」里。
+- **`管理密码` 忘记**：停服后删除（或改写）`<数据目录>/admin-secret.txt` 为至少 12 位的新密码再启动；若环境变量设了 `ADMIN_PASSWORD`，以环境变量为准。

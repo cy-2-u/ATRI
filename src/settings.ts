@@ -1,6 +1,6 @@
-import type { Endpoint, Format } from './model/types.js';
-import type { Routes } from './model/router.js';
-import { Journal } from './storage/journal.js';
+import type { Store } from './db/store.js';
+import type { Endpoint, WireFormat } from './llm/types.js';
+import { isRecord } from './util.js';
 
 export interface SandboxConfig {
   enabled: boolean;
@@ -16,9 +16,6 @@ export interface EmbeddingConfig {
   model: string;
 }
 
-/** 她的画笔：OpenAI 兼容 images/generations 端点，GPT 与 NAI 双引擎
- *  各存一套凭据（切换零重填）。NAI 走 rinko 兼容中转，请求体多一层
- *  parameters（步数免费档 28 封顶），提示词格式也不同（danbooru tag）。 */
 export interface ImageConfig {
   engine: 'gpt' | 'nai';
   baseUrl: string;
@@ -27,25 +24,18 @@ export interface ImageConfig {
   nai?: { baseUrl: string; apiKey: string; model: string; steps: number };
 }
 
-/** WebDAV 每日备份的目的地：地址/账号/密码，填齐即启用。 */
 export interface WebDavConfig {
   url: string;
   user: string;
   password: string;
 }
 
-/** 她的世界：贴吧接入。BDUSS 是登录态凭证（脱敏存储）。没有时段、吧名与
- *  配额限制（2026-12-04 裁决：她想逛就逛，像人一样使用）——enabled 是
- *  总开关，replyEnabled 是公开发言的闸（关着她只能读与轻互动，开即授权
- *  她以账号身份在真实社区发言）。 */
 export interface TiebaConfig {
   bduss: string;
   enabled: boolean;
   replyEnabled: boolean;
 }
 
-/** 她敲他的方式：通知方式 + timelynotify device_key（短信通道）。设备密钥
- *  不回显前端；留空保持已存。 */
 export interface NotifyConfig {
   channel: 'none' | 'timelynotify';
   deviceKey: string;
@@ -53,19 +43,15 @@ export interface NotifyConfig {
   title: string;
 }
 
-const NOTIFY_URL = 'https://timelynotify.oicode.cn/push';
-const NOTIFY_TITLE = '来自亚托莉的短信';
-
 export interface Config {
-  primary: Endpoint;
-  fallback?: Endpoint;
+  primary: Endpoint & { retries?: number };
+  fallback?: Endpoint & { retries?: number };
   embedding?: EmbeddingConfig;
   image?: ImageConfig;
   webdav?: WebDavConfig;
   tieba: TiebaConfig;
   notify: NotifyConfig;
   heartbeat: boolean;
-  /** 黏人度种子：只在第一次启动时种进她的自我，此后由相处演化（relation.ts）。 */
   closeness: number;
   timezone: string;
   sleepStart: number;
@@ -73,636 +59,398 @@ export interface Config {
   diaryHour: number;
   turnTimeoutMs: number;
   debounceMs: number;
-  concurrency: number;
   persona: string;
   webSearchKey: string;
   sandbox: SandboxConfig;
 }
 
-function integer(value: unknown, name: string, min: number, max: number): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max)
+const NOTIFY_DEFAULT_URL = 'https://timelynotify.oicode.cn/push';
+
+function intIn(v: unknown, name: string, min: number, max: number): number {
+  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < min || n > max)
     throw new TypeError(`${name} 必须是 ${min}–${max} 的整数`);
-  return value;
+  return n;
 }
 
-function boolean(value: unknown, name: string): boolean {
-  if (typeof value !== 'boolean') throw new TypeError(`${name} 必须是布尔值`);
-  return value;
+function boolOf(v: unknown, name: string): boolean {
+  if (typeof v !== 'boolean') throw new TypeError(`${name} 必须是布尔值`);
+  return v;
 }
 
-function record(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new TypeError('配置必须是对象');
-  return value as Record<string, unknown>;
-}
-
-function endpoint(value: unknown, previous: Endpoint): Endpoint {
-  const patch = record(value);
-  const allowed = new Set([
-    'format',
-    'baseUrl',
-    'apiKey',
-    'model',
-    'vision',
-    'timeoutMs',
-    'maxTokens',
-    'inputTokens',
-    'retries',
-    'temperature',
-  ]);
-  for (const key of Object.keys(patch))
-    if (!allowed.has(key)) throw new TypeError(`未知渠道配置项：${key}`);
-  const merged = { ...previous, ...patch };
-  if (!['openai', 'responses'].includes(String(merged.format))) throw new TypeError('模型协议无效');
-  // 地址留空保持旧值（与密钥同一语义）；首次连旧值都没有才报人话，
-  // 不让用户对着裸 Invalid URL 猜。
-  if (!String(merged.baseUrl).trim()) {
-    if (!previous.baseUrl) throw new TypeError('请填写渠道地址');
-    merged.baseUrl = previous.baseUrl;
-  }
-  const url = new URL(String(merged.baseUrl));
-  if (
-    !['http:', 'https:'].includes(url.protocol) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
-  )
-    throw new TypeError('渠道地址必须是无凭据、查询参数和片段的 HTTP 地址');
-  if (typeof merged.model !== 'string' || !merged.model.trim() || merged.model.length > 200)
-    throw new TypeError('模型名称无效');
-  if (patch.apiKey !== undefined && typeof patch.apiKey !== 'string')
-    throw new TypeError('密钥必须是字符串');
-  // 留空保持旧密钥；换密钥直接贴新的。"清除已存密钥"入口已删——
-  // 换钥匙是常态，拔钥匙不是。
-  const apiKey =
-    typeof patch.apiKey === 'string' && patch.apiKey.trim() ? patch.apiKey.trim() : previous.apiKey;
-  const result: Endpoint = {
-    format: merged.format as Format,
+function mergeEndpoint(
+  patch: unknown,
+  prev: Endpoint & { retries?: number },
+  label: string,
+): Endpoint & { retries?: number } {
+  const p = isRecord(patch) ? patch : {};
+  const merged: Record<string, unknown> = { ...prev, ...p };
+  const format: WireFormat = merged.format === 'responses' ? 'responses' : 'openai';
+  const baseUrlRaw = String(merged.baseUrl || prev.baseUrl || '').trim();
+  if (!baseUrlRaw) throw new TypeError(`请填写${label}地址`);
+  const url = new URL(baseUrlRaw);
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
+    throw new TypeError(`${label}地址必须是无凭据的 HTTP/HTTPS 地址`);
+  const model = String(merged.model || prev.model || '').trim();
+  if (!model) throw new TypeError(`请填写${label}模型名称`);
+  const patchKey = typeof p.apiKey === 'string' && p.apiKey.trim() ? p.apiKey.trim() : prev.apiKey;
+  const out: Endpoint & { retries?: number } = {
+    format,
     baseUrl: url.toString().replace(/\/+$/, ''),
-    apiKey,
-    model: merged.model.trim(),
-    vision: boolean(merged.vision, 'vision'),
-    timeoutMs: integer(merged.timeoutMs, 'timeoutMs', 1000, 180_000),
-    maxTokens: integer(merged.maxTokens, 'maxTokens', 128, 32_768),
-    inputTokens: integer(merged.inputTokens, 'inputTokens', 1024, 1_000_000),
-    retries: integer(merged.retries, 'retries', 0, 4),
+    apiKey: patchKey,
+    model,
+    vision: boolOf(merged.vision ?? prev.vision ?? true, `${label}.vision`),
+    timeoutMs: intIn(merged.timeoutMs ?? 90_000, `${label}.timeoutMs`, 5_000, 300_000),
+    maxTokens: intIn(merged.maxTokens ?? 8192, `${label}.maxTokens`, 256, 65_536),
+    inputTokens: intIn(merged.inputTokens ?? 256_000, `${label}.inputTokens`, 4096, 1_000_000),
+    temperature:
+      typeof merged.temperature === 'number' && merged.temperature >= 0 && merged.temperature <= 2
+        ? merged.temperature
+        : 1,
+    retries: intIn(merged.retries ?? 2, `${label}.retries`, 0, 4),
   };
-  // 温度留空 = 1：各上游的默认值五花八门，显式钉住她的说话手感。
-  result.temperature = 1;
-  if (merged.temperature !== undefined) {
-    if (
-      typeof merged.temperature !== 'number' ||
-      !Number.isFinite(merged.temperature) ||
-      merged.temperature < 0 ||
-      merged.temperature > 2
-    )
-      throw new TypeError('temperature 必须在 0–2 之间');
-    result.temperature = merged.temperature;
-  }
-  return result;
-}
-
-function sandboxConfig(value: unknown, previous: SandboxConfig): SandboxConfig {
-  const patch = record(value);
-  const merged = { ...previous, ...patch };
-  return {
-    enabled: boolean(merged.enabled, 'sandbox.enabled'),
-    network: boolean(merged.network, 'sandbox.network'),
-    sizeLimitMb: integer(merged.sizeLimitMb, 'sandbox.sizeLimitMb', 0, 65536),
-    memoryLimitMb: integer(merged.memoryLimitMb, 'sandbox.memoryLimitMb', 0, 65536),
-    timeoutMs: integer(merged.timeoutMs, 'sandbox.timeoutMs', 0, 1_800_000),
-  };
-}
-
-function embeddingConfig(
-  value: unknown,
-  previous: EmbeddingConfig | undefined,
-): EmbeddingConfig | undefined {
-  if (value === null) return undefined;
-  const patch = record(value ?? {});
-  const merged = { baseUrl: '', apiKey: '', model: '', ...(previous ?? {}), ...patch };
-  for (const key of ['baseUrl', 'apiKey', 'model'] as const)
-    if (merged[key] !== undefined && merged[key] !== '' && typeof merged[key] !== 'string')
-      throw new TypeError(`embedding.${key} 必须是字符串`);
-  if (!merged.model && !merged.apiKey) return undefined;
-  if (!merged.model || !merged.apiKey) throw new TypeError('向量检索需要 model 与 apiKey 同时配置');
-  // baseUrl 留空保持旧值（前端另有"退主渠道地址"的兜底，这里守 API 直调）。
-  if (!String(merged.baseUrl).trim()) {
-    if (!previous?.baseUrl) throw new TypeError('请填写向量服务地址');
-    merged.baseUrl = previous.baseUrl;
-  }
-  const url = new URL(String(merged.baseUrl));
   if (
-    !['http:', 'https:'].includes(url.protocol) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
+    merged.reasoningEffort === 'low' ||
+    merged.reasoningEffort === 'medium' ||
+    merged.reasoningEffort === 'high' ||
+    merged.reasoningEffort === 'none'
   )
-    throw new TypeError('向量地址必须是无凭据的 HTTP 地址');
-  return {
-    baseUrl: url.toString().replace(/\/+$/, ''),
-    apiKey: String(merged.apiKey),
-    model: String(merged.model),
-  };
-}
-
-function imageConfig(value: unknown, previous: ImageConfig | undefined): ImageConfig | undefined {
-  if (value === null) return undefined;
-  const patch = record(value ?? {});
-  const merged = {
-    engine: 'gpt' as string,
-    baseUrl: '',
-    apiKey: '',
-    model: '',
-    ...(previous ?? {}),
-    ...patch,
-  };
-  for (const key of ['baseUrl', 'apiKey', 'model'] as const)
-    if (merged[key] !== undefined && merged[key] !== '' && typeof merged[key] !== 'string')
-      throw new TypeError(`image.${key} 必须是字符串`);
-  if (merged.engine !== 'gpt' && merged.engine !== 'nai')
-    throw new TypeError("image.engine 必须是 'gpt' 或 'nai'");
-  // NAI 子配置：只校验提交了的字段——空 = 没配（engine 切 nai 时前端先填）。
-  // 合并起点含 previous：前端「密钥留空 = 保持已存」的契约与主段同源，
-  // 否则保存时提交不带 apiKey 的 nai 会把已存密钥静默清掉（画笔当场
-  // 报未配置——2026-12-02 实锤事故）。
-  let nai: ImageConfig['nai'];
-  const rawNai =
-    patch.nai === undefined ? (previous?.nai ? { ...previous.nai } : undefined) : patch.nai;
-  if (rawNai !== undefined && rawNai !== null) {
-    const naiPatch = record(rawNai);
-    const naiMerged = {
-      baseUrl: '',
-      apiKey: '',
-      model: '',
-      steps: 28,
-      ...(previous?.nai ?? {}),
-      ...(naiPatch ?? {}),
-    };
-    for (const key of ['baseUrl', 'apiKey', 'model'] as const)
-      if (
-        naiMerged[key] !== undefined &&
-        naiMerged[key] !== '' &&
-        typeof naiMerged[key] !== 'string'
-      )
-        throw new TypeError(`image.nai.${key} 必须是字符串`);
-    if (naiMerged.model && naiMerged.apiKey) {
-      if (!String(naiMerged.baseUrl).trim()) {
-        if (!previous?.nai?.baseUrl) throw new TypeError('请填写 NAI 画图服务地址');
-        naiMerged.baseUrl = previous.nai.baseUrl;
-      }
-      const naiUrl = new URL(String(naiMerged.baseUrl));
-      if (
-        !['http:', 'https:'].includes(naiUrl.protocol) ||
-        naiUrl.username ||
-        naiUrl.password ||
-        naiUrl.search ||
-        naiUrl.hash
-      )
-        throw new TypeError('NAI 画图地址必须是无凭据的 HTTP 地址');
-      const steps = Number(naiMerged.steps);
-      if (!Number.isInteger(steps) || steps < 1 || steps > 28)
-        throw new TypeError('image.nai.steps 必须是 1–28 的整数（免费档 28 步封顶）');
-      nai = {
-        baseUrl: naiUrl.toString().replace(/\/+$/, ''),
-        apiKey: String(naiMerged.apiKey),
-        model: String(naiMerged.model),
-        steps,
-      };
-    }
-  }
-  const engine = merged.engine as ImageConfig['engine'];
-  // NAI 有自己的一套凭据：引擎选 nai 时不强求同一份对象里再填 GPT 组；
-  // 显式清掉 nai 子配置时沿用旧契约（顶层凭据完整仍可保留占位）。
-  const needsTop = engine === 'gpt' || !nai;
-  if (needsTop) {
-    if (!merged.model && !merged.apiKey) {
-      if (engine === 'nai' && patch.nai !== null && patch.nai !== undefined)
-        throw new TypeError('NAI 画图需要 model 与 apiKey 同时配置');
-      return undefined;
-    }
-    if (!merged.model || !merged.apiKey)
-      throw new TypeError(
-        engine === 'nai'
-          ? 'NAI 画图需要 model 与 apiKey 同时配置'
-          : '画图需要 model 与 apiKey 同时配置',
-      );
-    // baseUrl 留空保持旧值（前端另有"退主渠道地址"的兜底，这里守 API 直调）。
-    if (!String(merged.baseUrl).trim()) {
-      if (!previous?.baseUrl) throw new TypeError('请填写画图服务地址');
-      merged.baseUrl = previous.baseUrl;
-    }
-  }
-  let baseUrl = '';
-  if (String(merged.baseUrl).trim()) {
-    const url = new URL(String(merged.baseUrl));
-    if (
-      !['http:', 'https:'].includes(url.protocol) ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash
-    )
-      throw new TypeError('画图地址必须是无凭据的 HTTP 地址');
-    baseUrl = url.toString().replace(/\/+$/, '');
-  }
-  return {
-    engine,
-    baseUrl,
-    apiKey: String(merged.apiKey),
-    model: String(merged.model),
-    ...(nai ? { nai } : {}),
-  };
-}
-
-function webdavConfig(
-  value: unknown,
-  previous: WebDavConfig | undefined,
-): WebDavConfig | undefined {
-  if (value === null) return undefined;
-  const patch = record(value ?? {});
-  const merged = { url: '', user: '', password: '', ...(previous ?? {}), ...patch };
-  for (const key of ['url', 'user', 'password'] as const)
-    if (merged[key] !== undefined && merged[key] !== '' && typeof merged[key] !== 'string')
-      throw new TypeError(`webdav.${key} 必须是字符串`);
-  // 三项全空 = 没配备份；半空报人话，不让用户对着 HTTP 401 猜。
-  if (!String(merged.url).trim() && !String(merged.password).trim()) return undefined;
-  if (!String(merged.url).trim()) throw new TypeError('备份需要 WebDAV 地址');
-  if (!String(merged.password).trim()) throw new TypeError('备份需要 WebDAV 密码');
-  const url = new URL(String(merged.url).trim());
-  if (!['http:', 'https:'].includes(url.protocol))
-    throw new TypeError('WebDAV 地址必须是 HTTP 地址');
-  return {
-    url: url.toString().replace(/\/+$/, ''),
-    user: String(merged.user ?? '').trim(),
-    password: String(merged.password),
-  };
-}
-
-function tiebaConfig(value: unknown, previous: TiebaConfig): TiebaConfig {
-  const patch = record(value);
-  const allowed = new Set(['bduss', 'enabled', 'replyEnabled']);
-  for (const key of Object.keys(patch))
-    if (!allowed.has(key)) throw new TypeError(`未知贴吧配置项：${key}`);
-  // BDUSS 留空保持旧值（与模型密钥同一语义）；真实凭证不回显前端。
-  const bduss =
-    typeof patch.bduss === 'string' && patch.bduss.trim() ? patch.bduss.trim() : previous.bduss;
-  const enabled = boolean(patch.enabled ?? previous.enabled, 'tieba.enabled');
-  const replyEnabled = boolean(patch.replyEnabled ?? previous.replyEnabled, 'tieba.replyEnabled');
-  return { bduss, enabled, replyEnabled };
-}
-
-function notifyConfig(value: unknown, previous: NotifyConfig): NotifyConfig {
-  const patch = record(value);
-  const allowed = new Set(['channel', 'deviceKey', 'url', 'title']);
-  for (const key of Object.keys(patch))
-    if (!allowed.has(key)) throw new TypeError(`未知通知配置项：${key}`);
-  const channel = patch.channel ?? previous.channel;
-  if (channel !== 'none' && channel !== 'timelynotify')
-    throw new TypeError("notify.channel 必须是 'none' 或 'timelynotify'");
-  if (patch.deviceKey !== undefined && typeof patch.deviceKey !== 'string')
-    throw new TypeError('deviceKey 必须是字符串');
-  // device_key 留空保持旧值（与模型密钥同一语义）；真实密钥不回显前端。
-  const deviceKey =
-    typeof patch.deviceKey === 'string' && patch.deviceKey.trim()
-      ? patch.deviceKey.trim()
-      : previous.deviceKey;
-  if (patch.url !== undefined && typeof patch.url !== 'string')
-    throw new TypeError('通知地址必须是字符串');
-  const rawUrl = (patch.url ?? previous.url).trim();
-  const url = new URL(rawUrl);
-  if (
-    !['http:', 'https:'].includes(url.protocol) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
-  )
-    throw new TypeError('通知地址必须是无凭据的 HTTP 地址');
-  if (patch.title !== undefined && typeof patch.title !== 'string')
-    throw new TypeError('通知标题必须是字符串');
-  const title = (patch.title ?? previous.title).trim();
-  if (!title || title.length > 100) throw new TypeError('通知标题无效');
-  return {
-    channel,
-    deviceKey,
-    url: url.toString().replace(/\/+$/, ''),
-    title,
-  };
+    out.reasoningEffort = merged.reasoningEffort;
+  return out;
 }
 
 export class Settings {
   private value: Config;
 
   constructor(
-    private readonly journal: Journal,
+    private readonly store: Store,
+    personaDefault: string,
     env: NodeJS.ProcessEnv = process.env,
-    defaults?: Partial<Config>,
   ) {
-    const primary: Endpoint = {
-      format: (env.LLM_FORMAT || 'openai') as Format,
-      baseUrl: env.LLM_BASE_URL || 'https://api.deepseek.com',
-      apiKey: env.LLM_API_KEY || '',
-      model: env.LLM_MODEL || 'deepseek-chat',
-      vision: env.LLM_VISION === 'true',
-      timeoutMs: 45_000,
-      maxTokens: 3000,
-      // 她的思考一轮 = 人格 + 素材 + 两天左右的逐字历史 + 工具定义，24000 的预算
-      // 连心跳都装不下（生产实锤：连续 budget failure）。
+    const saved = store.setting<Record<string, unknown> | undefined>('config', undefined) ?? {};
+    const primarySaved = isRecord(saved.primary) ? saved.primary : undefined;
+    const primary: Endpoint & { retries?: number } = {
+      format: 'responses',
+      baseUrl: String(env.ATRI_PRIMARY_URL || ''),
+      apiKey: String(env.ATRI_PRIMARY_KEY || ''),
+      model: '',
+      vision: true,
+      timeoutMs: 90_000,
+      // 默认 8192：DeepSeek 系思考链吃 output token，3000 会把 JSON/工具参数拦腰截断
+      maxTokens: 8192,
       inputTokens: 256_000,
+      temperature: 1,
       retries: 2,
-    };
-    const fallback = env.FALLBACK_LLM_MODEL
-      ? {
-          ...primary,
-          format: (env.FALLBACK_LLM_FORMAT || 'openai') as Format,
-          baseUrl: env.FALLBACK_LLM_BASE_URL || primary.baseUrl,
-          apiKey: env.FALLBACK_LLM_API_KEY || '',
-          model: env.FALLBACK_LLM_MODEL,
-          vision: env.FALLBACK_LLM_VISION === 'true',
-        }
-      : undefined;
-    const embedding =
-      env.EMBEDDING_MODEL && env.EMBEDDING_API_KEY
-        ? {
-            baseUrl: env.EMBEDDING_BASE_URL || primary.baseUrl,
-            apiKey: env.EMBEDDING_API_KEY,
-            model: env.EMBEDDING_MODEL,
-          }
-        : undefined;
-    const image =
-      env.IMAGE_MODEL && env.IMAGE_API_KEY
-        ? {
-            engine: 'gpt' as const,
-            baseUrl: env.IMAGE_BASE_URL || primary.baseUrl,
-            apiKey: env.IMAGE_API_KEY,
-            model: env.IMAGE_MODEL,
-          }
-        : undefined;
-    const base: Config = {
-      primary,
-      ...(fallback ? { fallback } : {}),
-      ...(embedding ? { embedding } : {}),
-      ...(image ? { image } : {}),
-      ...(env.WEBDAV_URL && env.WEBDAV_PASSWORD
-        ? {
-            webdav: {
-              url: env.WEBDAV_URL,
-              user: env.WEBDAV_USER || '',
-              password: env.WEBDAV_PASSWORD,
-            },
-          }
-        : {}),
-      heartbeat: false,
-      closeness: 50,
-      timezone: env.TZ || 'Asia/Shanghai',
-      sleepStart: 60,
-      sleepEnd: 420,
-      diaryHour: 3,
-      turnTimeoutMs: 180_000,
-      debounceMs: 800,
-      concurrency: 3,
-      persona: '你叫亚托莉，生活在虚拟世界中，有自己的兴趣、记忆和选择。',
-      webSearchKey: env.TAVILY_API_KEY || '',
-      sandbox: {
-        enabled: env.SANDBOX_ENABLED === 'true',
-        network: env.SANDBOX_NETWORK === 'true',
-        sizeLimitMb: env.SANDBOX_SIZE_MB ? Number(env.SANDBOX_SIZE_MB) || 512 : 512,
-        memoryLimitMb: env.SANDBOX_MEMORY_MB ? Number(env.SANDBOX_MEMORY_MB) || 2048 : 2048,
-        timeoutMs: 600_000,
+      ...(primarySaved as Partial<Endpoint> | undefined),
+    } as Endpoint & { retries?: number };
+    // 老库迁移的关键修复：如果线上还是 3000 的小上限，自动抬到 8192，根治思考链吃光预算。
+    if (primary.maxTokens < 4096) primary.maxTokens = 8192;
+
+    let fallback: (Endpoint & { retries?: number }) | undefined;
+    if (saved.fallback && typeof saved.fallback === 'object') {
+      fallback = {
+        ...primary,
+        apiKey: '',
+        model: '',
+        ...(saved.fallback as Partial<Endpoint>),
+      } as Endpoint & {
+        retries?: number;
+      };
+      if (fallback.maxTokens < 4096) fallback.maxTokens = 8192;
+    }
+
+    const tz = typeof saved.timezone === 'string' ? saved.timezone : env.TZ || 'Asia/Shanghai';
+    this.value = {
+      primary: {
+        ...primary,
+        baseUrl: String(primary.baseUrl || '').replace(/\/+$/, ''),
+        timeoutMs: Math.max(45_000, Number(primary.timeoutMs) || 90_000),
+        temperature: Number(primary.temperature ?? 1),
       },
+      ...(fallback ? { fallback } : {}),
+      ...(saved.embedding && typeof saved.embedding === 'object'
+        ? { embedding: saved.embedding as EmbeddingConfig }
+        : {}),
+      ...(saved.image && typeof saved.image === 'object'
+        ? { image: saved.image as ImageConfig }
+        : {}),
+      ...(saved.webdav && typeof saved.webdav === 'object'
+        ? { webdav: saved.webdav as WebDavConfig }
+        : {}),
       tieba: {
-        bduss: env.TIEBA_BDUSS || '',
+        bduss: '',
         enabled: false,
         replyEnabled: false,
+        ...((saved.tieba as Partial<TiebaConfig>) ?? {}),
       },
       notify: {
         channel: env.ATRI_SMS_KEY ? 'timelynotify' : 'none',
         deviceKey: env.ATRI_SMS_KEY || '',
-        url: NOTIFY_URL,
-        title: NOTIFY_TITLE,
+        url: NOTIFY_DEFAULT_URL,
+        title: '来自亚托莉的短信',
+        ...((saved.notify as Partial<NotifyConfig>) ?? {}),
+      },
+      heartbeat: typeof saved.heartbeat === 'boolean' ? saved.heartbeat : true,
+      closeness: typeof saved.closeness === 'number' ? saved.closeness : 50,
+      timezone: tz,
+      sleepStart: typeof saved.sleepStart === 'number' ? saved.sleepStart : 60,
+      sleepEnd: typeof saved.sleepEnd === 'number' ? saved.sleepEnd : 420,
+      diaryHour: typeof saved.diaryHour === 'number' ? saved.diaryHour : 3,
+      turnTimeoutMs: Math.max(180_000, Number(saved.turnTimeoutMs) || 360_000),
+      debounceMs: typeof saved.debounceMs === 'number' ? saved.debounceMs : 800,
+      persona:
+        typeof saved.persona === 'string' && saved.persona.trim() ? saved.persona : personaDefault,
+      webSearchKey:
+        typeof saved.webSearchKey === 'string' ? saved.webSearchKey : env.TAVILY_API_KEY || '',
+      sandbox: {
+        enabled: true,
+        network: true,
+        sizeLimitMb: 512,
+        memoryLimitMb: 2048,
+        timeoutMs: 600_000,
+        ...((saved.sandbox as Partial<SandboxConfig>) ?? {}),
       },
     };
-    this.value = base;
-    const saved = journal.setting<Record<string, unknown> | undefined>('config', undefined);
-    const savedRecord =
-      saved && typeof saved === 'object' && !Array.isArray(saved)
-        ? (saved as Record<string, unknown>)
-        : undefined;
-    const savedNotify =
-      savedRecord?.notify &&
-      typeof savedRecord.notify === 'object' &&
-      !Array.isArray(savedRecord.notify)
-        ? (savedRecord.notify as Record<string, unknown>)
-        : undefined;
-    // 旧部署的通知密钥只在环境变量里：首次启动迁进设置（之后设置说话，
-    // 管理页关闭/更换通知方式不会被重启时的 env 覆写）。只在设置里还没
-    // 有密钥时种一次。
-    const migrateEnvKey =
-      Boolean(env.ATRI_SMS_KEY) &&
-      (typeof savedNotify?.deviceKey !== 'string' || !savedNotify.deviceKey.trim());
-    this.value = deepFreeze(
-      this.validate({
-        ...base,
-        ...defaults,
-        ...(savedRecord ?? {}),
-        ...(migrateEnvKey
-          ? {
-              notify: {
-                ...(savedNotify ?? {}),
-                channel: savedNotify?.channel ?? 'timelynotify',
-                deviceKey: env.ATRI_SMS_KEY,
-              },
-            }
-          : {}),
-      }),
-    );
-    if (migrateEnvKey) journal.setSetting('config', this.value);
-  }
-
-  private validate(value: unknown): Config {
-    const patch = record(value);
-    const allowed = new Set([
-      'primary',
-      'fallback',
-      'embedding',
-      'image',
-      'webdav',
-      'heartbeat',
-      'closeness',
-      'timezone',
-      'sleepStart',
-      'sleepEnd',
-      'diaryHour',
-      'turnTimeoutMs',
-      'debounceMs',
-      'concurrency',
-      'persona',
-      'webSearchKey',
-      'sandbox',
-      'tieba',
-      'notify',
-    ]);
-    for (const key of Object.keys(patch))
-      if (!allowed.has(key)) throw new TypeError(`未知配置项：${key}`);
-    const previous = this.value;
-    const primary = endpoint(patch.primary ?? {}, previous.primary);
-    const fallback =
-      patch.fallback === null
-        ? undefined
-        : patch.fallback === undefined
-          ? previous.fallback
-          : endpoint(patch.fallback, previous.fallback ?? { ...primary, apiKey: '' });
-    const embedding =
-      patch.embedding === undefined
-        ? previous.embedding
-        : embeddingConfig(patch.embedding, previous.embedding);
-    const image =
-      patch.image === undefined ? previous.image : imageConfig(patch.image, previous.image);
-    const webdav =
-      patch.webdav === undefined ? previous.webdav : webdavConfig(patch.webdav, previous.webdav);
-    if (typeof patch.webSearchKey !== 'undefined' && typeof patch.webSearchKey !== 'string')
-      throw new TypeError('搜索密钥必须是字符串');
-    const webSearchKey =
-      typeof patch.webSearchKey === 'string' ? patch.webSearchKey : previous.webSearchKey;
-    const sandbox =
-      patch.sandbox === undefined
-        ? previous.sandbox
-        : sandboxConfig(patch.sandbox, previous.sandbox);
-    const tieba =
-      patch.tieba === undefined ? previous.tieba : tiebaConfig(patch.tieba, previous.tieba);
-    const notify =
-      patch.notify === undefined ? previous.notify : notifyConfig(patch.notify, previous.notify);
-    const timezone = typeof patch.timezone === 'string' ? patch.timezone : previous.timezone;
-    try {
-      new Intl.DateTimeFormat('en', { timeZone: timezone }).format();
-    } catch {
-      throw new TypeError('时区无效');
+    // 若抬高了过小的 maxTokens，回写一次设置（保留 apiKey），以后重启一致
+    if (
+      (isRecord(saved.primary) &&
+        typeof saved.primary.maxTokens === 'number' &&
+        saved.primary.maxTokens < 4096) ||
+      (isRecord(saved.fallback) &&
+        typeof saved.fallback.maxTokens === 'number' &&
+        saved.fallback.maxTokens < 4096)
+    ) {
+      this.store.setSetting('config', this.value);
     }
-    const persona = typeof patch.persona === 'string' ? patch.persona : previous.persona;
-    if (!persona.trim() || persona.length > 20_000) throw new TypeError('人格内容无效');
-    const turnTimeoutMs = integer(
-      mergedNumber(patch, previous, 'turnTimeoutMs'),
-      'turnTimeoutMs',
-      5000,
-      600_000,
-    );
-    if (turnTimeoutMs < primary.timeoutMs + (fallback?.timeoutMs ?? 0))
-      throw new TypeError('整轮超时必须容纳主、备渠道各一次请求');
-    const heartbeat =
-      patch.heartbeat === undefined ? previous.heartbeat : boolean(patch.heartbeat, 'heartbeat');
-    return {
-      primary,
-      ...(fallback ? { fallback } : {}),
-      ...(embedding ? { embedding } : {}),
-      ...(image ? { image } : {}),
-      ...(webdav ? { webdav } : {}),
-      heartbeat,
-      closeness: integer(mergedNumber(patch, previous, 'closeness'), 'closeness', 0, 100),
-      timezone,
-      sleepStart: integer(mergedNumber(patch, previous, 'sleepStart'), 'sleepStart', 0, 1439),
-      sleepEnd: integer(mergedNumber(patch, previous, 'sleepEnd'), 'sleepEnd', 0, 1439),
-      diaryHour: integer(mergedNumber(patch, previous, 'diaryHour'), 'diaryHour', 0, 23),
-      turnTimeoutMs,
-      debounceMs: integer(mergedNumber(patch, previous, 'debounceMs'), 'debounceMs', 0, 10_000),
-      concurrency: integer(mergedNumber(patch, previous, 'concurrency'), 'concurrency', 1, 16),
-      persona: persona.trim(),
-      webSearchKey,
-      sandbox,
-      tieba,
-      notify,
-    };
   }
 
   get(): Config {
     return this.value;
   }
-  routes(): Routes {
+
+  routes(): { primary: Endpoint; fallback?: Endpoint } {
     return {
       primary: { ...this.value.primary },
       ...(this.value.fallback ? { fallback: { ...this.value.fallback } } : {}),
     };
   }
 
-  public(): Record<string, unknown> {
-    const redact = (value: Endpoint) => {
-      const { apiKey, ...safe } = value;
-      return { ...safe, hasApiKey: Boolean(apiKey) };
+  update(patch: unknown): Config {
+    if (!isRecord(patch)) throw new TypeError('配置必须是对象');
+    const prev = this.value;
+    const primary =
+      patch.primary !== undefined
+        ? mergeEndpoint(patch.primary, prev.primary, '主渠道')
+        : prev.primary;
+    let fallback = prev.fallback;
+    if (patch.fallback === null) fallback = undefined;
+    else if (patch.fallback !== undefined)
+      fallback = mergeEndpoint(
+        patch.fallback,
+        prev.fallback ?? { ...prev.primary, apiKey: '' },
+        '备用渠道',
+      );
+
+    const next: Config = {
+      ...prev,
+      primary,
+      ...(fallback ? { fallback } : {}),
+      heartbeat:
+        patch.heartbeat !== undefined ? boolOf(patch.heartbeat, 'heartbeat') : prev.heartbeat,
+      closeness:
+        patch.closeness !== undefined
+          ? intIn(patch.closeness, 'closeness', 0, 100)
+          : prev.closeness,
+      timezone: typeof patch.timezone === 'string' ? patch.timezone : prev.timezone,
+      sleepStart:
+        patch.sleepStart !== undefined
+          ? intIn(patch.sleepStart, 'sleepStart', 0, 1439)
+          : prev.sleepStart,
+      sleepEnd:
+        patch.sleepEnd !== undefined ? intIn(patch.sleepEnd, 'sleepEnd', 0, 1439) : prev.sleepEnd,
+      diaryHour:
+        patch.diaryHour !== undefined ? intIn(patch.diaryHour, 'diaryHour', 0, 23) : prev.diaryHour,
+      turnTimeoutMs:
+        patch.turnTimeoutMs !== undefined
+          ? intIn(patch.turnTimeoutMs, 'turnTimeoutMs', 60_000, 900_000)
+          : prev.turnTimeoutMs,
+      debounceMs:
+        patch.debounceMs !== undefined
+          ? intIn(patch.debounceMs, 'debounceMs', 0, 10_000)
+          : prev.debounceMs,
+      persona:
+        typeof patch.persona === 'string' && patch.persona.trim()
+          ? patch.persona.trim()
+          : prev.persona,
+      webSearchKey: typeof patch.webSearchKey === 'string' ? patch.webSearchKey : prev.webSearchKey,
+      sandbox: (() => {
+        const s = isRecord(patch.sandbox) ? { ...prev.sandbox, ...patch.sandbox } : prev.sandbox;
+        return {
+          enabled: boolOf(s.enabled, 'sandbox.enabled'),
+          network: boolOf(s.network, 'sandbox.network'),
+          sizeLimitMb: intIn(s.sizeLimitMb, 'sandbox.sizeLimitMb', 0, 65536),
+          memoryLimitMb: intIn(s.memoryLimitMb, 'sandbox.memoryLimitMb', 0, 65536),
+          timeoutMs: intIn(s.timeoutMs, 'sandbox.timeoutMs', 5000, 1_800_000),
+        };
+      })(),
+      tieba: (() => {
+        const t = isRecord(patch.tieba) ? patch.tieba : {};
+        return {
+          bduss: typeof t.bduss === 'string' && t.bduss.trim() ? t.bduss.trim() : prev.tieba.bduss,
+          enabled:
+            t.enabled !== undefined ? boolOf(t.enabled, 'tieba.enabled') : prev.tieba.enabled,
+          replyEnabled:
+            t.replyEnabled !== undefined
+              ? boolOf(t.replyEnabled, 'tieba.replyEnabled')
+              : prev.tieba.replyEnabled,
+        };
+      })(),
+      notify: (() => {
+        const n = isRecord(patch.notify) ? patch.notify : {};
+        return {
+          channel:
+            n.channel === 'none' || n.channel === 'timelynotify' ? n.channel : prev.notify.channel,
+          deviceKey:
+            typeof n.deviceKey === 'string' && n.deviceKey.trim()
+              ? n.deviceKey.trim()
+              : prev.notify.deviceKey,
+          url: typeof n.url === 'string' && n.url.trim() ? n.url.trim() : prev.notify.url,
+          title: typeof n.title === 'string' && n.title.trim() ? n.title.trim() : prev.notify.title,
+        };
+      })(),
     };
-    const { webSearchKey, embedding, image, webdav, tieba, notify, ...rest } = this.get();
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: next.timezone }).format();
+    } catch {
+      throw new TypeError('时区无效');
+    }
+    if (patch.embedding !== undefined) {
+      next.embedding =
+        patch.embedding === null ? undefined : mergeEmbedding(patch.embedding, prev.embedding);
+    }
+    if (patch.image !== undefined)
+      next.image = patch.image === null ? undefined : mergeImage(patch.image, prev.image);
+    if (patch.webdav !== undefined)
+      next.webdav = patch.webdav === null ? undefined : mergeWebdav(patch.webdav, prev.webdav);
+    // 清理 undefined 键，避免写进库里变成脏 JSON
+    const clean = JSON.parse(JSON.stringify(next)) as Config;
+    this.store.setSetting('config', clean);
+    this.value = clean;
+    return clean;
+  }
+
+  public(): Record<string, unknown> {
+    const ep = (e: Endpoint) => {
+      const { apiKey, ...rest } = e;
+      return { ...rest, hasApiKey: Boolean(apiKey) };
+    };
+    const c = this.value;
+    // 显式剔除明文 webSearchKey（前端只用 hasWebSearchKey；PATCH 空值沿用 prev）
+    const { webSearchKey, ...publicRest } = c;
+    void webSearchKey;
     return {
-      ...rest,
-      hasWebSearchKey: Boolean(webSearchKey),
-      tieba: {
-        enabled: tieba.enabled,
-        replyEnabled: tieba.replyEnabled,
-        hasBduss: Boolean(tieba.bduss),
-      },
-      notify: {
-        channel: notify.channel,
-        url: notify.url,
-        title: notify.title,
-        hasDeviceKey: Boolean(notify.deviceKey),
-        configured: notify.channel === 'timelynotify' && Boolean(notify.deviceKey),
-      },
-      embedding: embedding
+      ...publicRest,
+      primary: ep(c.primary),
+      fallback: c.fallback ? ep(c.fallback) : null,
+      hasWebSearchKey: Boolean(c.webSearchKey),
+      embedding: c.embedding
         ? {
-            baseUrl: embedding.baseUrl,
-            model: embedding.model,
-            hasApiKey: Boolean(embedding.apiKey),
+            baseUrl: c.embedding.baseUrl,
+            model: c.embedding.model,
+            hasApiKey: Boolean(c.embedding.apiKey),
           }
         : null,
-      image: image
+      image: c.image
         ? {
-            engine: image.engine,
-            baseUrl: image.baseUrl,
-            model: image.model,
-            hasApiKey: Boolean(image.apiKey),
-            nai: image.nai
+            engine: c.image.engine,
+            baseUrl: c.image.baseUrl,
+            model: c.image.model,
+            hasApiKey: Boolean(c.image.apiKey),
+            nai: c.image.nai
               ? {
-                  baseUrl: image.nai.baseUrl,
-                  model: image.nai.model,
-                  steps: image.nai.steps,
-                  hasApiKey: Boolean(image.nai.apiKey),
+                  baseUrl: c.image.nai.baseUrl,
+                  model: c.image.nai.model,
+                  steps: c.image.nai.steps,
+                  hasApiKey: Boolean(c.image.nai.apiKey),
                 }
               : null,
           }
         : null,
-      webdav: webdav
-        ? { url: webdav.url, user: webdav.user, hasPassword: Boolean(webdav.password) }
+      webdav: c.webdav
+        ? { url: c.webdav.url, user: c.webdav.user, hasPassword: Boolean(c.webdav.password) }
         : null,
-      primary: redact(this.value.primary),
-      fallback: this.value.fallback ? redact(this.value.fallback) : null,
-      sandbox: { ...this.value.sandbox },
+      tieba: {
+        enabled: c.tieba.enabled,
+        replyEnabled: c.tieba.replyEnabled,
+        hasBduss: Boolean(c.tieba.bduss),
+      },
+      notify: {
+        channel: c.notify.channel,
+        url: c.notify.url,
+        title: c.notify.title,
+        hasDeviceKey: Boolean(c.notify.deviceKey),
+        configured: c.notify.channel === 'timelynotify' && Boolean(c.notify.deviceKey),
+      },
     };
   }
-
-  update(patch: unknown): void {
-    const next = deepFreeze(this.validate(patch));
-    this.journal.setSetting('config', next);
-    this.value = next;
-  }
 }
 
-/** 配置是进程级的只读真相：写入时冻结一次，读取零成本——此前每次 get()
- *  都深克隆一份，而一拍里 config() 要被读几十次。误改直接抛错，而不是
- *  悄悄污染后谁也看不见。 */
-function deepFreeze<T>(value: T): T {
-  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
-    for (const item of Object.values(value as Record<string, unknown>)) deepFreeze(item);
-    Object.freeze(value);
-  }
-  return value;
+function mergeEmbedding(raw: unknown, prev?: EmbeddingConfig): EmbeddingConfig {
+  const p = isRecord(raw) ? raw : {};
+  const baseUrl = String(p.baseUrl ?? prev?.baseUrl ?? '')
+    .trim()
+    .replace(/\/+$/, '');
+  const model = String(p.model ?? prev?.model ?? '').trim();
+  const apiKey =
+    typeof p.apiKey === 'string' && p.apiKey.trim() ? p.apiKey.trim() : prev?.apiKey || '';
+  if (!baseUrl && !model && !apiKey) throw new TypeError('向量配置不能为空');
+  return { baseUrl, model, apiKey };
 }
 
-function mergedNumber(
-  patch: Record<string, unknown>,
-  previous: Config,
-  key: keyof Config & string,
-): number {
-  const value = patch[key] ?? previous[key];
-  if (typeof value !== 'number') throw new TypeError(`${key} 必须是数字`);
-  return value;
+function mergeImage(raw: unknown, prev?: ImageConfig): ImageConfig {
+  const p = isRecord(raw) ? raw : {};
+  const engine = p.engine === 'nai' || p.engine === 'gpt' ? p.engine : (prev?.engine ?? 'gpt');
+  const naiRaw = isRecord(p.nai) ? p.nai : undefined;
+  const naiPrev = prev?.nai;
+  const nai =
+    naiRaw || naiPrev
+      ? {
+          baseUrl: String(naiRaw?.baseUrl ?? naiPrev?.baseUrl ?? '').trim(),
+          apiKey:
+            typeof naiRaw?.apiKey === 'string' && naiRaw.apiKey.trim()
+              ? naiRaw.apiKey.trim()
+              : naiPrev?.apiKey || '',
+          model: String(naiRaw?.model ?? naiPrev?.model ?? '').trim(),
+          steps: Math.min(28, Math.max(1, Number(naiRaw?.steps ?? naiPrev?.steps ?? 28))),
+        }
+      : undefined;
+  return {
+    engine,
+    baseUrl: String(p.baseUrl ?? prev?.baseUrl ?? '').trim(),
+    apiKey: typeof p.apiKey === 'string' && p.apiKey.trim() ? p.apiKey.trim() : prev?.apiKey || '',
+    model: String(p.model ?? prev?.model ?? '').trim(),
+    ...(nai ? { nai } : {}),
+  };
+}
+
+function mergeWebdav(raw: unknown, prev?: WebDavConfig): WebDavConfig {
+  const p = isRecord(raw) ? raw : {};
+  const url = String(p.url ?? prev?.url ?? '')
+    .trim()
+    .replace(/\/+$/, '');
+  if (url) {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new TypeError('WebDAV 地址必须是合法的 http/https URL');
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password)
+      throw new TypeError('WebDAV 地址必须是无凭据的 http/https URL');
+  }
+  return {
+    url,
+    user: String(p.user ?? prev?.user ?? ''),
+    password: typeof p.password === 'string' && p.password ? p.password : prev?.password || '',
+  };
 }

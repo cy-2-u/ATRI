@@ -199,6 +199,9 @@
             <button class="subtab" data-journal="thoughts" role="tab" aria-selected="false">
               心事 · 约定
             </button>
+            <button class="subtab" data-journal="footsteps" role="tab" aria-selected="false">
+              足迹
+            </button>
           </div>
           <div id="journal-list" class="journal-list" aria-live="polite"></div>
         </section>
@@ -262,7 +265,7 @@
                 <div class="grid-2">
                   <label class="field">
                     <span>整轮思考超时（毫秒）</span>
-                    <input id="turn-timeout" type="number" min="5000" max="600000" step="1000" />
+                    <input id="turn-timeout" type="number" min="60000" max="900000" step="1000" />
                   </label>
                   <label class="field">
                     <span>连发合并（毫秒）</span>
@@ -286,7 +289,11 @@
         >
           <div class="card">
             <h2>她的表情</h2>
-            <p class="hint">最多启用 32 个；停用的不再进提示词目录。</p>
+            <p class="hint">
+              最多同时启用 32 个（其中自定义/她自制的最多 16
+              个，满了会自动把最旧的自定义表情先停用腾位）；停用的不进提示词目录。她也能用
+              save_sticker 工具把沙箱里的梗图自己收进来。
+            </p>
             <div id="sticker-grid" class="sticker-grid"></div>
           </div>
           <div class="card">
@@ -343,6 +350,10 @@
                 <span class="sys-nav-title">备份与恢复</span>
                 <span class="sys-nav-sub" id="sys-nav-backup-state">WebDAV</span>
               </button>
+              <button class="sys-nav-item" type="button" data-sys="live">
+                <span class="sys-nav-title">模型实况</span>
+                <span class="sys-nav-sub">每次调用的耗时 · Token · 截断与主备切换</span>
+              </button>
               <button class="sys-nav-item" type="button" data-sys="status">
                 <span class="sys-nav-title">运行状态</span>
                 <span class="sys-nav-sub" id="sys-nav-status-state">用量与失败记录</span>
@@ -393,25 +404,20 @@
                       /></label>
                       <label class="field"
                         ><span>超时 ms</span
-                        ><input
-                          id="primary-timeout"
-                          type="number"
-                          min="1000"
-                          max="180000"
-                          step="1000"
+                        ><input id="primary-timeout" type="number" min="5" max="300" step="1000"
                       /></label>
                       <label class="field"
                         ><span>输出上限</span
                         ><input
                           id="primary-max-tokens"
                           type="number"
-                          min="128"
-                          max="32768"
+                          min="256"
+                          max="65536"
                           step="128"
                       /></label>
                       <label class="field"
                         ><span>尝试次数<span class="hint">（含备用）</span></span
-                        ><input id="primary-retries" type="number" min="1" max="5" step="1"
+                        ><input id="primary-retries" type="number" min="0" max="4" step="1"
                       /></label>
                     </div>
                   </details>
@@ -471,25 +477,20 @@
                         /></label>
                         <label class="field"
                           ><span>超时 ms</span
-                          ><input
-                            id="fallback-timeout"
-                            type="number"
-                            min="1000"
-                            max="180000"
-                            step="1000"
+                          ><input id="fallback-timeout" type="number" min="5" max="300" step="1000"
                         /></label>
                         <label class="field"
                           ><span>输出上限</span
                           ><input
                             id="fallback-max-tokens"
                             type="number"
-                            min="128"
-                            max="32768"
+                            min="256"
+                            max="65536"
                             step="128"
                         /></label>
                         <label class="field"
                           ><span>尝试次数</span
-                          ><input id="fallback-retries" type="number" min="1" max="5" step="1"
+                          ><input id="fallback-retries" type="number" min="0" max="4" step="1"
                         /></label>
                       </div>
                     </details>
@@ -787,6 +788,21 @@
             </div>
           </div>
 
+          <div class="sys-panel" data-sys-panel="live">
+            <div class="card">
+              <div class="card-head-row">
+                <div>
+                  <h2>模型调用实况</h2>
+                  <p class="hint card-subhint">
+                    最近每一次模型请求的真实结果，含截断扩容与主备切换记录。
+                  </p>
+                </div>
+                <button type="button" class="btn ghost small" id="live-refresh">刷新</button>
+              </div>
+              <div id="live-kpis" class="usage-kpis"></div>
+              <div id="live-list" class="failure-list"></div>
+            </div>
+          </div>
           <div class="system-savebar" id="system-savebar" hidden>
             <span id="save-system-hint" class="hint">有未保存的修改</span>
             <div class="savebar-btns">
@@ -834,6 +850,6 @@
 
     <!-- toast 必须在 #dashboard 外：登录页 dashboard 隐藏时，[hidden] 会连子树一起吞掉错误提示。 -->
     <div id="notice" class="toast" hidden></div>
-    <script src="/app.js" defer></script>
+    <script type="module" src="/js/main.js"></script>
   </body>
 </html>

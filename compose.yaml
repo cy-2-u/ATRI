@@ -19,8 +19,8 @@ services:
     environment:
       # 容器内路径固定跟着上面的数据卷走；覆盖 .env 里可能填的宿主路径，
       # 否则程序会去写容器里不存在的目录。
-      ATRI_DATA_DIR: /app/data
-      ATRI_SANDBOX_DIR: /app/data/sandbox
+      ATRI_DATA_DIR: /data
+      ATRI_SANDBOX_DIR: /data/sandbox
       ATRI_BIND: 0.0.0.0
       ATRI_PORT: 3000
       # 她的窝：配置镜像即启用常驻容器执行——固定名 atri-sandbox、崩溃
@@ -30,12 +30,12 @@ services:
       # 的 nest-home/（自动推导，不用另配）：镜像更新时窝自动重建，她的文件
       # 和 pip 装进家的包都还在。
       ATRI_SANDBOX_IMAGE: ${ATRI_SANDBOX_IMAGE:-atri:local}
-      ATRI_SANDBOX_WORKS: ${ATRI_SANDBOX_WORKS:-${ATRI_DATA_DIR:-/srv/atri/data}/sandbox}
+      ATRI_SANDBOX_WORKS: ${ATRI_SANDBOX_WORKS:-${ATRI_HOST_DATA_DIR:-/srv/atri/data}/sandbox}
       DOCKER_HOST: unix:///var/run/docker.sock
     ports:
       - '${ATRI_BIND:-127.0.0.1}:${ATRI_PORT:-3000}:3000'
     volumes:
-      - ${ATRI_DATA_DIR:-/srv/atri/data}:/app/data
+      - ${ATRI_HOST_DATA_DIR:-/srv/atri/data}:/data
       - /var/run/docker.sock:/var/run/docker.sock
     logging:
       driver: json-file

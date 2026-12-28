@@ -54,18 +54,26 @@ const drafts = new Map();
 const draftOf = (note) => drafts.get(note.id) ?? '';
 
 async function act(url, payload) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    if (res.status === 401) return location.reload();
-    const body = await res.json().catch(() => ({}));
-    alert(body.error ?? '没成功，稍后再试');
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      if (res.status === 401) {
+        location.reload();
+        return undefined;
+      }
+      const body = await res.json().catch(() => ({}));
+      alert(body.error ?? '没成功，稍后再试');
+      return undefined;
+    }
+    return await res.json();
+  } catch {
+    alert('网络断了，这次没发出去，稍后再试一下');
     return undefined;
   }
-  return res.json();
 }
 
 function fillReactions(foot, note) {
@@ -243,14 +251,21 @@ function render(notes) {
   });
 }
 
+let refreshing = false;
 async function refresh() {
-  if (document.hidden) return;
+  if (document.hidden || refreshing) return;
+  refreshing = true;
   try {
     const res = await fetch('/api/wall');
-    if (res.status === 401) return location.reload(); // 会话过期：回登录框
-    render(await res.json());
+    if (res.status === 401) {
+      location.reload(); // 会话过期：回登录框
+      return;
+    }
+    if (res.ok) render(await res.json());
   } catch {
     /* 网络抖动，下一轮再拉 */
+  } finally {
+    refreshing = false;
   }
 }
 
