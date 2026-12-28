@@ -77,7 +77,7 @@ test('outbox：finishOutbox 终结幂等不重复写 said；刚 claim 的老 pen
   assert.equal(store.unresolvedDeliveries(PEER).length, 0);
 });
 
-test('工具层：send_sms 已注册且受通道/权限/夜间约束；list_files 识别 directory；read_wall 能读到刚收到的反应；let_go 编号一致', async (t) => {
+test('工具层：send_sms 已注册且受通道/权限约束（深夜也可发）；list_files 识别 directory；read_wall 能读到刚收到的反应；let_go 编号一致', async (t) => {
   assert.ok(TOOL_DEFS.some((d) => d.name === 'send_sms'));
   let clock = fromLocal(
     { year: 2026, month: 12, day: 28, hour: 14, minute: 0, second: 0 },
@@ -164,6 +164,32 @@ test('工具层：send_sms 已注册且受通道/权限/夜间约束；list_file
   ctx.canSpeak = false;
   const smsDream = await tools.execute('send_sms', { content: '在吗' }, ctx, noop);
   assert.match(smsDream.text, /不发短信/);
+  ctx.canSpeak = true;
+
+  // 深夜（02:30）想发也能发，不再按夜间时段硬拦截
+  clock = fromLocal(
+    { year: 2026, month: 12, day: 29, hour: 2, minute: 30, second: 0 },
+    'Asia/Shanghai',
+  );
+  settings.update({ notify: { channel: 'timelynotify', deviceKey: 'test-device-key' } });
+  const origFetch = globalThis.fetch;
+  const pushedUrls: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    pushedUrls.push(String(input));
+    return new Response('ok', { status: 200 });
+  }) as typeof fetch;
+  try {
+    const nightSms = await tools.execute(
+      'send_sms',
+      { content: '半夜想到你了，发条短信' },
+      ctx,
+      noop,
+    );
+    assert.match(nightSms.text, /短信发出去了/);
+    assert.equal(pushedUrls.length, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 test('记忆向量闭环：dripBackfill 写入记忆向量后，recallSemantic 能命中词面零重合的语义记忆；向量服务挂了降级词面', async (t) => {

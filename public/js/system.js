@@ -1,4 +1,16 @@
-import { $, el, enc, api, empty, toast, createDropdown, timeText } from './core.js';
+import {
+  $,
+  el,
+  enc,
+  api,
+  empty,
+  toast,
+  createDropdown,
+  timeText,
+  uiConfirm,
+  uiPrompt,
+  uiPickModel,
+} from './core.js';
 
 let cfgCache = null;
 let sysSection = localStorage.getItem('sysSection') || 'models';
@@ -156,6 +168,28 @@ export function fillSystem(cfg) {
     navModels.textContent = `${cfg.primary?.model || '未设置'}${cfg.fallback ? ' · 有备用' : ''}`;
   toggleVisibility();
   updateSavebar();
+  syncKeyPlaceholders();
+}
+
+/** 已保存但值为空的密钥框用圆点占位，避免看起来像丢了密钥 */
+function syncKeyPlaceholders() {
+  const pairs = [
+    ['primary-key', $('primary-key-state')?.textContent],
+    ['fallback-key', $('fallback-key-state')?.textContent],
+    ['web-key', $('web-key-state')?.textContent],
+    ['embedding-key', $('embedding-key-state')?.textContent],
+    ['image-key', $('image-key-state')?.textContent],
+    ['image-nai-key', $('image-nai-key-state')?.textContent],
+    ['tieba-bduss', $('tieba-bduss-state')?.textContent],
+    ['notify-key', $('notify-key-state')?.textContent],
+    ['webdav-password', $('webdav-password-state')?.textContent],
+  ];
+  for (const [id, stateText] of pairs) {
+    const input = $(id);
+    if (!input) continue;
+    const saved = String(stateText || '').includes('已保存');
+    input.placeholder = saved ? '••••••••••••' : '';
+  }
 }
 
 function toggleVisibility() {
@@ -714,7 +748,8 @@ async function renderTreeLevel(parentEl, dir, depth) {
     del.type = 'button';
     del.onclick = async (ev) => {
       ev.stopPropagation();
-      if (isDir && !confirm(`删除文件夹 ${full} 及其全部内容？`)) return;
+      if (isDir && !(await uiConfirm(`删除文件夹 ${full} 及其全部内容？`, { okLabel: '删除' })))
+        return;
       try {
         await api('/api/sandbox/delete', {
           method: 'POST',
@@ -744,7 +779,12 @@ async function openSandboxFile(path) {
   const preview = $('sandbox-file-preview');
   if (!preview) return;
   if (sbPreviewDirty && sbSelected && sbSelected !== path) {
-    if (!confirm(`文件 ${sbSelected} 有未保存的修改，切换会丢弃，确定切换吗？`)) return;
+    if (
+      !(await uiConfirm(`文件 ${sbSelected} 有未保存的修改，切换会丢弃，确定切换吗？`, {
+        okLabel: '仍要切换',
+      }))
+    )
+      return;
   }
   const seq = ++sbOpenSeq;
   sbSelected = path;
@@ -830,25 +870,33 @@ export function bindSystem(refreshConfig) {
   });
   const fetchModels = async (channel) => {
     const prefix = channel === 'fallback' ? 'fallback' : 'primary';
-    const r = await api('/api/models', {
-      method: 'POST',
-      body: { channel, baseUrl: getVal(prefix + '-url'), apiKey: getVal(prefix + '-key') },
-    });
+    const btn = $(prefix === 'primary' ? 'fetch-models' : 'fetch-models-fallback');
+    if (btn?.disabled) return;
+    const prevLabel = btn?.textContent;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '拉取中…';
+    }
+    let r;
+    try {
+      r = await api('/api/models', {
+        method: 'POST',
+        body: { channel, baseUrl: getVal(prefix + '-url'), apiKey: getVal(prefix + '-key') },
+      });
+    } catch (err) {
+      toast(err.message || '拉取模型失败', true);
+      return;
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prevLabel || '拉取模型';
+      }
+    }
     if (!r.models?.length) return toast(r.error || '拉不到模型列表', true);
     modelListCache[channel] = r.models;
     const cur = getVal(prefix + '-model');
-    const pick = prompt(
-      `拉到 ${r.models.length} 个模型，输入序号或名称选择：\n` +
-        r.models
-          .slice(0, 25)
-          .map((m, i) => `${i + 1}. ${m}`)
-          .join('\n'),
-      cur,
-    );
-    if (!pick) return;
-    const idx = Number(pick);
-    const chosen =
-      Number.isInteger(idx) && idx >= 1 && idx <= r.models.length ? r.models[idx - 1] : pick;
+    const chosen = await uiPickModel(r.models, cur);
+    if (!chosen) return;
     setVal(prefix + '-model', chosen);
     markSysDirty(prefix + '-model');
   };
@@ -862,7 +910,7 @@ export function bindSystem(refreshConfig) {
     loadSandbox();
   });
   $('sandbox-new-folder')?.addEventListener('click', async () => {
-    const name = prompt('新文件夹名（可含子路径）');
+    const name = await uiPrompt('新文件夹名（可含子路径）', { title: '新建文件夹' });
     if (!name) return;
     try {
       await api('/api/sandbox/mkdir', {
@@ -875,7 +923,7 @@ export function bindSystem(refreshConfig) {
     }
   });
   $('sandbox-new-file')?.addEventListener('click', async () => {
-    const name = prompt('新文件名');
+    const name = await uiPrompt('新文件名', { title: '新建文件' });
     if (!name) return;
     const p = sbDir === '.' ? name : `${sbDir}/${name}`;
     try {

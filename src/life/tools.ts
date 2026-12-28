@@ -5,7 +5,7 @@ import type { Store, Bubble, Recurrence } from '../db/store.js';
 import { nextOccurrence } from '../db/store.js';
 import type { ToolDef } from '../llm/types.js';
 import { clipText, isRecord, num, str, errorMessage, canonicalJson } from '../util.js';
-import { parseInstant, hourOf, dayKeyOf } from '../time.js';
+import { parseInstant, dayKeyOf } from '../time.js';
 import { calmFeelings, feel, isFeelingKind, liveFeelings, type FeelingKind } from './mood.js';
 import type { Recollection } from './memory.js';
 import type { WorldSim } from './world.js';
@@ -299,7 +299,7 @@ export const TOOL_DEFS: ToolDef[] = [
   {
     name: 'send_sms',
     description:
-      '给他发一条手机推送/短信（紧急通道，最多 300 字）。只在有急事找他、微信又递不到时偶尔用一次。',
+      '给他发一条手机短信/推送（最多 300 字）。像真人用手机短信一样：想用这个方式找他、或者微信联系不上想换一条路时都可以直接用，不限制深夜，也不用在微信发不出后才准用。',
     parameters: objSchema({ content: s('string', '推送正文，300 字以内') }, ['content']),
   },
   {
@@ -1121,14 +1121,6 @@ export class ToolBox {
           const cfg = this.d.settings.get().notify;
           if (cfg.channel !== 'timelynotify' || !cfg.deviceKey)
             return { text: '短信通道（timelynotify）还没配置，发不了短信。' };
-          // 夜里 01:00–07:30 非他主动来消息时不发推送吵醒人（独处 beat 拍也尊重睡眠）
-          const lastIn = this.d.store.events(ctx.peer, ['received'], 1)[0];
-          const hourNow = hourOf(ctx.now(), ctx.tz);
-          if (
-            (hourNow < 7 || hourNow >= 23) &&
-            (!lastIn || ctx.now() - lastIn.created_at > 60 * 60_000)
-          )
-            return { text: '太晚了，他多半睡了，这条不发短信吵他；真急的事写下来明天一早说。' };
           const content = textArg(args.content || args.text, 'content').slice(0, 300);
           const url = new URL(cfg.url || 'https://timelynotify.oicode.cn/push');
           url.searchParams.set('key', cfg.deviceKey);

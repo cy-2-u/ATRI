@@ -1,4 +1,4 @@
-import { $, api, toast, empty } from './core.js';
+import { $, api, toast, empty, uiConfirm } from './core.js';
 import {
   refreshStatus,
   refreshMessages,
@@ -38,11 +38,15 @@ async function switchTab(tab) {
   const alreadyShown = tab === currentTab && !$(`view-${tab}`)?.hidden;
   if (alreadyShown) return;
   if (currentTab === 'system' && isSystemDirty()) {
-    if (!window.confirm('系统页还有未保存的修改，确定放弃并离开？')) return;
+    if (!(await uiConfirm('系统页还有未保存的修改，确定放弃并离开？', { okLabel: '放弃并离开' })))
+      return;
     await discardSystemEdits().catch(() => undefined);
   }
   if (currentTab === 'persona' && personaIsDirty()) {
-    if (!window.confirm('人设与节律还有未保存的修改，确定放弃并离开？')) return;
+    if (
+      !(await uiConfirm('人设与节律还有未保存的修改，确定放弃并离开？', { okLabel: '放弃并离开' }))
+    )
+      return;
     discardPersonaEdits(configCache || (await api('/api/config')));
   }
   currentTab = tab;
