@@ -140,12 +140,8 @@ function renderMemories(list) {
   box.replaceChildren();
   const active = list.filter((m) => m.status === 'active');
   if (!active.length) return empty(box, '还没有长期记忆。');
-  const sorted = [...active].sort(
-    (a, b) =>
-      (b.kind === 'identity' ? 1 : 0) - (a.kind === 'identity' ? 1 : 0) ||
-      b.importance - a.importance ||
-      b.createdAt - a.createdAt,
-  );
+  // 按形成时间从新到旧：最近记住的在最上面
+  const sorted = [...active].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   for (const m of sorted) {
     const card = el('article', undefined, 'entry');
     const tag = m.kind === 'identity' ? '自我认识' : m.kind === 'stated' ? '他的原话' : '她的印象';
@@ -166,7 +162,14 @@ function renderThoughts(list) {
   const box = $('journal-list');
   box.replaceChildren();
   if (!list.length) return empty(box, '这会儿心里没挂着未了的心事。');
-  for (const w of list) {
+  // 有约定时间的按约定先后排，未设时刻的按记录时间从新到旧
+  const sorted = [...list].sort((a, b) => {
+    if (a.dueAt && b.dueAt) return a.dueAt - b.dueAt;
+    if (a.dueAt) return -1;
+    if (b.dueAt) return 1;
+    return (b.at || 0) - (a.at || 0);
+  });
+  for (const w of sorted) {
     const card = el('article', undefined, 'entry');
     const tags = [
       w.unsaid ? '没说出口' : '',

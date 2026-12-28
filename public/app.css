@@ -1236,12 +1236,30 @@ input.check,
   overflow-wrap: anywhere;
 }
 
+.journal-list > .entry,
 .journal-list .row {
   background: var(--surface);
   border: 1px solid var(--border-soft);
   border-left: 3px solid var(--border);
   border-radius: 0 var(--radius) var(--radius) 0;
   padding: 16px 18px;
+}
+
+.journal-list > .entry .entry-body + .entry-body {
+  margin-top: 8px;
+}
+
+.entry-body + .entry-time {
+  margin-top: 8px;
+}
+
+.journal-list > .entry .row-title {
+  display: block;
+  font-weight: 700;
+  font-size: 15.5px;
+  line-height: 1.6;
+  margin-bottom: 6px;
+  color: var(--text);
 }
 
 .entry-time {
@@ -1642,10 +1660,6 @@ input.check,
   }
 
   .journal-list > .entry {
-    background: var(--surface);
-    border: 1px solid var(--border-soft);
-    border-left: 3px solid var(--border);
-    border-radius: var(--radius);
     padding: 12px 14px;
   }
 
