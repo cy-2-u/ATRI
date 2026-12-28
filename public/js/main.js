@@ -5,6 +5,8 @@ import {
   bindChatDrawers,
   refreshWechatDrawer,
   warmStickers,
+  refreshIssues,
+  markIssuesSeen,
 } from './chat.js';
 import { bindJournalTabs, refreshJournal, prefetchJournal, setJournalSub } from './journal.js';
 import { fillPersona, bindPersona, personaIsDirty, discardPersonaEdits } from './persona.js';
@@ -15,6 +17,7 @@ import {
   bindSystem,
   refreshChannelHealth,
   loadLiveCalls,
+  refreshStatusPanel,
   discardSystemEdits,
 } from './system.js';
 import { closeWechatPolling } from './chat.js';
@@ -67,6 +70,8 @@ async function switchTab(tab) {
     refreshChannelHealth();
     if (document.querySelector('[data-sys-panel="live"]')?.classList.contains('selected'))
       loadLiveCalls();
+    // 切回系统页时也刷新运行状态（用量/失败记录），不只首次加载
+    refreshStatusPanel();
   }
 }
 
@@ -83,18 +88,33 @@ function bindDrawers() {
       if (target && !wasOpen) {
         target.hidden = false;
         if (target.id === 'drawer-connection') refreshWechatDrawer();
-        if (target.id === 'drawer-issues') import('./chat.js').then((m) => m.refreshIssues());
+        if (target.id === 'drawer-issues') refreshIssues();
+      } else if (wasOpen && target?.id === 'drawer-issues') {
+        markIssuesSeen();
+        refreshIssues();
       }
     });
   }
   for (const d of document.querySelectorAll('.drawer')) {
     d.addEventListener('click', (e) => {
-      if (e.target.closest('[data-close]')) d.hidden = true;
+      if (e.target.closest('[data-close]')) {
+        d.hidden = true;
+        if (d.id === 'drawer-issues') {
+          markIssuesSeen();
+          refreshIssues();
+        }
+      }
     });
   }
   document.addEventListener('click', (e) => {
     for (const d of document.querySelectorAll('.drawer')) {
-      if (!d.hidden && !d.contains(e.target) && !e.target.closest('[data-drawer]')) d.hidden = true;
+      if (!d.hidden && !d.contains(e.target) && !e.target.closest('[data-drawer]')) {
+        d.hidden = true;
+        if (d.id === 'drawer-issues') {
+          markIssuesSeen();
+          refreshIssues();
+        }
+      }
     }
   });
   document.addEventListener('keydown', (e) => {

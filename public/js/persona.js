@@ -31,8 +31,11 @@ function snapshot() {
 export const personaIsDirty = () => Boolean(lastSavedSnap) && snapshot() !== lastSavedSnap;
 
 function syncSavebar() {
+  const dirty = personaIsDirty();
   const bar = $('persona-savebar');
-  if (bar) bar.hidden = !personaIsDirty();
+  if (bar) bar.hidden = !dirty;
+  // 有未保存修改时统一由悬浮保存条负责，卡片里的旧按钮收起，避免双保存入口并存
+  $('save-persona')?.classList.toggle('is-covered', dirty);
 }
 
 export function discardPersonaEdits(cfg) {

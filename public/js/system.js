@@ -264,7 +264,7 @@ function applySysSectionUi(next) {
 
 export function setSysSection(next) {
   applySysSectionUi(next);
-  if (next === 'status' && !usageLoaded) {
+  if (next === 'status') {
     usageLoaded = true;
     loadUsage();
     loadFootprint();
@@ -272,6 +272,13 @@ export function setSysSection(next) {
   }
   if (next === 'sandbox') loadSandbox();
   if (next === 'live') loadLiveCalls();
+}
+
+export function refreshStatusPanel() {
+  if (sysSection === 'status') {
+    loadUsage();
+    loadFootprint();
+  }
 }
 
 let savedRefreshFn;
@@ -326,29 +333,77 @@ async function testLlm(channel) {
 
 export async function refreshChannelHealth() {
   const box = $('channel-health');
-  if (!box) return;
   const r = await api('/api/llm-calls?limit=120').catch(() => null);
   if (!r) return;
   const calls = r.calls || [];
   const count = (ch, okOnly, failedOnly) =>
     calls.filter((c) => c.channel === ch && (okOnly ? c.ok : failedOnly ? !c.ok : true)).length;
+  const ch = r.channel || {};
+  const primaryCooling = Boolean(ch.cooling || (ch.cooldownUntil && ch.cooldownUntil > Date.now()));
+  const pState = primaryCooling
+    ? { text: '冷却中', cls: 'cool' }
+    : ch.failures
+      ? { text: `连错 ${ch.failures} 次`, cls: 'warn' }
+      : { text: '正常', cls: 'ok' };
+
+  const pPill = $('primary-channel-pill');
+  if (pPill) {
+    pPill.replaceChildren(
+      el('span', undefined, `channel-dot ${pState.cls}`),
+      el('span', pState.text, 'channel-pill-text'),
+    );
+  }
+  const fPill = $('fallback-channel-pill');
+  if (fPill) {
+    const hasFb = Boolean($('fallback-on')?.checked);
+    fPill.replaceChildren(
+      el('span', undefined, `channel-dot ${hasFb ? 'ok' : 'idle'}`),
+      el('span', hasFb ? '已启用' : '未启用', 'channel-pill-text'),
+    );
+  }
+
+  if (!box) return;
   box.replaceChildren();
-  const card1 = el('div', undefined, 'entry');
-  card1.append(
-    el(
-      'div',
-      `主渠道：成功 ${count('primary', true, false)} 次 / 失败或截断 ${count('primary', false, true)} 次${r.channel?.cooling ? '（冷却中）' : ''}`,
-      'entry-body',
+  const makeCard = (title, st, ok, fail, lastError) => {
+    const total = ok + fail;
+    const rate = total ? Math.round((ok / total) * 100) : null;
+    const card = el('div', undefined, 'channel-health-card');
+    const head = el('div', undefined, 'channel-health-head');
+    head.append(el('strong', title), el('span', st.text, `channel-state-tag ${st.cls}`));
+    card.append(
+      head,
+      el(
+        'p',
+        rate !== null ? `成功率 ${rate}%（成功 ${ok} · 失败 ${fail}）` : '近 24 小时还没有请求记录',
+        'channel-health-nums',
+      ),
+    );
+    if (lastError)
+      card.append(el('p', `最近异常：${String(lastError).slice(0, 120)}`, 'channel-health-err'));
+    return card;
+  };
+  const fbOk = count('fallback', true, false);
+  const fbFail = count('fallback', false, true);
+  const fbUsed = fbOk + fbFail > 0 || Boolean($('fallback-on')?.checked);
+  box.append(
+    makeCard(
+      '主渠道',
+      pState,
+      count('primary', true, false),
+      count('primary', false, true),
+      ch.lastError,
+    ),
+    makeCard(
+      '备用承接',
+      primaryCooling
+        ? { text: '已接管', cls: 'warn' }
+        : fbUsed
+          ? { text: '待命', cls: 'idle' }
+          : { text: '未启用', cls: 'idle' },
+      fbOk,
+      fbFail,
     ),
   );
-  card1.append(
-    el(
-      'div',
-      r.channel?.lastError ? `最近异常：${r.channel.lastError}` : '主渠道运转正常',
-      'entry-time',
-    ),
-  );
-  box.append(card1);
 }
 
 export async function loadLiveCalls() {
@@ -362,12 +417,7 @@ export async function loadLiveCalls() {
   box.replaceChildren();
   if (!r.calls?.length) return empty(box, '还没有模型调用记录。');
   for (const c of r.calls) {
-    const item = el('div', undefined, 'failure-item');
-    item.style.borderLeft = `3px solid ${c.ok ? 'var(--accent, #4b8)' : c.purpose?.includes('truncated') ? '#d90' : '#d55'}`;
-    item.style.padding = '8px 12px';
-    item.style.marginBottom = '6px';
-    item.style.borderRadius = '6px';
-    item.style.background = 'var(--surface-2)';
+    const item = el('div', undefined, 'entry live-call-item' + (c.ok ? '' : ' failed'));
     item.append(
       el(
         'div',
@@ -376,7 +426,7 @@ export async function loadLiveCalls() {
       ),
       el(
         'div',
-        `输入 ${c.input}（缓存命中 ${c.cached}）→ 输出 ${c.output} tok · finish=${c.finish || '-'}${c.detail ? ' · ' + c.detail : ''} · ${timeText(c.at)}`,
+        `输入 ${c.input}（缓存命中 ${c.cached}）→ 输出 ${c.output} tok · finish=${c.finish || '-'}${c.detail ? ' · ' + String(c.detail).slice(0, 100) : ''} · ${timeText(c.at)}`,
         'entry-time',
       ),
     );
@@ -429,12 +479,13 @@ export async function loadUsage() {
   $('usage-kpis').textContent =
     `7 天共 ${sum.calls} 次调用 · 输入 ${(sum.in / 10000).toFixed(1)} 万 · 输出 ${(sum.out / 10000).toFixed(1)} 万 · 缓存占比 ${sum.in ? Math.round((sum.cached / sum.in) * 100) : 0}%`;
   for (const [day, t] of [...sorted].reverse()) {
-    const line = el('div', undefined, 'entry');
+    const line = el('div', undefined, 'entry usage-day');
     line.append(
+      el('span', `${day.slice(5)}（${t.calls} 次）`, 'usage-day-label'),
       el(
         'span',
-        `${day.slice(5)}：${t.calls} 次，输入 ${(t.input / 1000).toFixed(1)}k（缓存 ${(t.cached / 1000).toFixed(1)}k），输出 ${(t.output / 1000).toFixed(1)}k`,
-        'usage-day-label',
+        `输入 ${(t.input / 1000).toFixed(1)}k（缓存 ${(t.cached / 1000).toFixed(1)}k）· 输出 ${(t.output / 1000).toFixed(1)}k`,
+        'usage-day-count',
       ),
     );
     grid.append(line);
@@ -449,50 +500,148 @@ export async function loadUsage() {
     .catch(() => undefined);
 }
 
-async function loadFootprint() {
-  const box = $('footprint-panel');
-  if (!box) return;
-  const [events, deeds] = await Promise.all([
-    api('/api/events?kinds=failure&limit=40').catch(() => []),
-    api('/api/footprint').catch(() => []),
-  ]);
-  box.replaceChildren();
-  const actTitle = el('h3', `最近做成的事（${deeds.filter((d) => d.label).length}）`);
-  actTitle.style.fontSize = '14px';
-  box.append(actTitle);
-  const labeled = deeds.filter((d) => d.label).slice(0, 12);
-  if (!labeled.length) box.append(el('p', '最近还没用工具做点什么。', 'hint'));
-  for (const d of labeled) {
-    const item = el('div', undefined, 'entry');
-    item.append(
-      el(
-        'div',
-        `${d.label}${d.summary ? `：${String(d.summary).slice(0, 80)}` : ''}`,
-        'entry-body',
-      ),
-      el('div', timeText(d.at), 'entry-time'),
-    );
-    box.append(item);
+const failureState = { events: [], open: false, expanded: new Set(), query: '', rendered: false };
+
+function failureDetail(e) {
+  let text = e.content;
+  let source = '';
+  try {
+    const p = JSON.parse(e.content);
+    source = typeof p.kind === 'string' ? p.kind : typeof p.tool === 'string' ? p.tool : '';
+    text = p.error || p.message || p.text || p.content || JSON.stringify(p);
+  } catch {
+    /* 原文 */
   }
-  const head = el('h3', `失败记录（${events.length}）`);
-  head.style.fontSize = '14px';
-  box.append(head);
-  if (!events.length) {
-    box.append(el('p', '最近没有失败记录，一切顺利。', 'hint'));
+  return { source: source || '运行', text: String(text) };
+}
+
+function buildFailureSection() {
+  const section = el('div', undefined, 'failure-section');
+  const head = el('div', undefined, 'failure-head');
+  const toggle = el('button', undefined, 'failure-toggle');
+  toggle.type = 'button';
+  toggle.id = 'failure-toggle-all';
+  toggle.onclick = () => {
+    failureState.open = !failureState.open;
+    renderFailureList();
+  };
+  head.append(toggle);
+
+  const tools = el('div', undefined, 'failure-tools');
+  const input = el('input', undefined, 'failure-search');
+  input.type = 'search';
+  input.placeholder = '筛选错误…';
+  input.setAttribute('aria-label', '筛选错误记录');
+  input.value = failureState.query;
+  input.oninput = () => {
+    failureState.query = input.value;
+    failureState.open = true;
+    renderFailureList();
+  };
+  const expandBtn = el('button', '全部展开', 'btn ghost small');
+  expandBtn.type = 'button';
+  expandBtn.onclick = () => {
+    failureState.open = true;
+    for (const e of failureState.events) failureState.expanded.add(e.id);
+    renderFailureList();
+  };
+  const collapseBtn = el('button', '全部收起', 'btn ghost small');
+  collapseBtn.type = 'button';
+  collapseBtn.onclick = () => {
+    failureState.expanded.clear();
+    renderFailureList();
+  };
+  tools.append(input, expandBtn, collapseBtn);
+  const list = el('div', undefined, 'failure-list');
+  list.id = 'failure-list';
+  section.append(head, tools, list);
+  return section;
+}
+
+function renderFailureList() {
+  const list = document.querySelector('#footprint-panel .failure-list');
+  const headBtn = $('failure-toggle-all');
+  if (!list || !headBtn) return;
+  const events = failureState.events
+    .slice()
+    .sort((a, b) => b.created_at - a.created_at)
+    .slice(0, 50)
+    .map((e) => ({ e, ...failureDetail(e) }));
+  const q = failureState.query.trim().toLowerCase();
+  const shown = q
+    ? events.filter((x) => x.text.toLowerCase().includes(q) || x.source.toLowerCase().includes(q))
+    : events;
+
+  headBtn.replaceChildren(
+    el('span', failureState.open ? '▾' : '▸', 'failure-chevron'),
+    el('span', `最近失败记录（${events.length}）`, 'failure-head-title'),
+    el('span', failureState.open ? '点击收起' : '点击展开', 'hint'),
+  );
+  const tools = list.parentElement.querySelector('.failure-tools');
+  if (tools) tools.hidden = !failureState.open;
+  list.hidden = !failureState.open;
+
+  list.replaceChildren();
+  if (!shown.length) {
+    list.append(
+      el('p', q ? '没有匹配的错误。' : '最近没有失败记录，一切顺利。', 'sandbox-empty-hint'),
+    );
     return;
   }
-  for (const e of [...events].reverse()) {
-    let txt = e.content;
-    try {
-      const p = JSON.parse(e.content);
-      txt = p.error || p.text || JSON.stringify(p);
-    } catch {
-      /* 原文 */
-    }
-    const item = el('div', undefined, 'entry');
-    item.append(el('div', txt, 'entry-body'), el('div', timeText(e.created_at), 'entry-time'));
-    box.append(item);
+  for (const item of shown.slice(0, 30)) {
+    const { e, source, text } = item;
+    const open = failureState.expanded.has(e.id) || Boolean(q);
+    const row = el('div', undefined, 'failure-item' + (open ? ' open' : ''));
+    const headBtnItem = el('button', undefined, 'failure-item-head');
+    headBtnItem.type = 'button';
+    headBtnItem.setAttribute('aria-expanded', String(open));
+    headBtnItem.append(
+      el('span', open ? '▾' : '▸', 'failure-chevron'),
+      el('span', source, 'tag'),
+      el('span', timeText(e.created_at), 'entry-time'),
+      el('span', text.slice(0, 64) + (text.length > 64 ? '…' : ''), 'failure-summary'),
+    );
+    headBtnItem.onclick = () => {
+      if (failureState.expanded.has(e.id)) failureState.expanded.delete(e.id);
+      else failureState.expanded.add(e.id);
+      renderFailureList();
+    };
+    row.append(headBtnItem);
+    if (open) row.append(el('div', text.slice(0, 1200), 'failure-full'));
+    list.append(row);
   }
+}
+
+async function loadFootprint() {
+  const deedsBox = $('deeds-panel');
+  if (deedsBox) {
+    const deeds = await api('/api/footprint').catch(() => []);
+    deedsBox.replaceChildren();
+    const labeled = deeds.filter((d) => d.label).slice(0, 10);
+    if (!labeled.length) deedsBox.append(el('p', '最近还没用工具做点什么。', 'hint'));
+    for (const d of labeled) {
+      const item = el('div', undefined, 'entry');
+      item.append(
+        el(
+          'div',
+          `${d.ok ? '✓' : '✗'} ${d.label}${d.summary ? `：${String(d.summary).slice(0, 80)}` : ''}`,
+          'entry-body',
+        ),
+        el('div', timeText(d.at), 'entry-time'),
+      );
+      deedsBox.append(item);
+    }
+  }
+
+  const box = $('footprint-panel');
+  if (!box) return;
+  const events = await api('/api/events?kinds=failure&limit=60').catch(() => []);
+  if (!failureState.rendered || !box.querySelector('#failure-list')) {
+    failureState.rendered = true;
+    box.replaceChildren(buildFailureSection());
+  }
+  failureState.events = events;
+  renderFailureList();
 }
 
 // ---------- 沙箱文件浏览 ----------
@@ -535,15 +684,14 @@ async function renderTreeLevel(parentEl, dir, depth) {
   for (const entry of data.entries || []) {
     const full = dir === '.' ? entry.name : `${dir}/${entry.name}`;
     const isDir = entry.kind === 'directory';
-    const row = el('div', undefined, 'entry');
-    row.style.paddingLeft = `${8 + depth * 16}px`;
-    row.style.display = 'flex';
-    row.style.justifyContent = 'space-between';
-    row.style.alignItems = 'center';
-    row.style.cursor = 'pointer';
+    const row = el('div', undefined, 'sandbox-file-row');
+    if (!isDir && sbSelected === full) row.classList.add('selected');
+    row.style.paddingLeft = '8px';
+    row.title = full;
     const label = el(
       'span',
       `${isDir ? (sbExpanded.has(full) ? '📂' : '📁') : '📄'} ${entry.name}`,
+      'sandbox-file-label',
     );
     row.append(label);
     row.onclick = async (ev) => {
@@ -581,7 +729,7 @@ async function renderTreeLevel(parentEl, dir, depth) {
     row.append(del);
     parentEl.append(row);
     if (isDir && sbExpanded.has(full)) {
-      const sub = el('div');
+      const sub = el('div', undefined, 'sandbox-subtree');
       parentEl.append(sub);
       try {
         await renderTreeLevel(sub, full, depth + 1);
@@ -600,6 +748,9 @@ async function openSandboxFile(path) {
   }
   const seq = ++sbOpenSeq;
   sbSelected = path;
+  for (const n of document.querySelectorAll('#sandbox-files .sandbox-file-row')) {
+    n.classList.toggle('selected', n.title === path);
+  }
   sbPreviewDirty = false;
   preview.replaceChildren(el('p', '读取中…', 'hint'));
   try {
@@ -616,6 +767,7 @@ async function openSandboxFile(path) {
     preview.replaceChildren();
     preview.append(el('p', path, 'row-title'));
     const ta = el('textarea');
+    ta.className = 'sandbox-preview-body';
     ta.rows = 14;
     ta.style.width = '100%';
     ta.value = r.content || '';
@@ -822,8 +974,15 @@ export function bindSystem(refreshConfig) {
     root.replaceChildren();
     if (!hits.length) return empty(root, `没找到名字含「${q}」的文件`);
     for (const h of hits) {
-      const row = el('div', `${h.isDir ? '📁' : '📄'} ${h.path}`, 'entry');
-      row.style.cursor = 'pointer';
+      const row = el('div', undefined, 'sandbox-file-row');
+      const label = el(
+        'span',
+        `${h.isDir ? '📁' : '📄'} ${h.path.split('/').pop()}`,
+        'sandbox-file-label',
+      );
+      label.append(el('span', h.path, 'sandbox-file-sub'));
+      row.append(label);
+      row.title = h.path;
       row.onclick = async () => {
         sbDir = h.dir;
         renderBreadcrumb();

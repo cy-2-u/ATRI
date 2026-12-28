@@ -779,7 +779,7 @@ test('调度：一次性到点事项处理成功后自动了结不再每 2 小�
       channel: 'primary',
     }),
     {},
-    { sleep: async () => {} },
+    { sleep: async () => {}, now: () => clockRef.now },
   );
   const bridge = {
     doorClosed: false,

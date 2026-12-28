@@ -137,7 +137,7 @@ export class ModelGateway {
     const callerSignal = options.signal;
     // deadlineAt 真正落到 HTTP 请求上：到点取消正在跑的流，且视为「预算超时」而非「外部取消」以便切换备用渠道
     const budgetSignal = AbortSignal.timeout(
-      Math.max(5_000, Math.min(3_600_000, deadlineAt - Date.now())),
+      Math.max(5_000, Math.min(3_600_000, deadlineAt - this.now())),
     );
     const opts: RequestOptions & { deadlineAt: number; callerSignal?: AbortSignal } = {
       ...options,
@@ -273,7 +273,7 @@ export class ModelGateway {
           : { reasoningEffort }),
       };
       const attemptCtrl = new AbortController();
-      const attemptBudgetMs = Math.max(5_000, Math.min(3_600_000, deadlineAt - Date.now()));
+      const attemptBudgetMs = Math.max(5_000, Math.min(3_600_000, deadlineAt - this.now()));
       const attemptTimer = setTimeout(() => attemptCtrl.abort(), attemptBudgetMs);
       attemptTimer.unref?.();
       const reqOptions: RequestOptions & { _channel?: ChannelName } = {

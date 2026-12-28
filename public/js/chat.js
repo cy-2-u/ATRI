@@ -219,13 +219,41 @@ export function jumpToBottom() {
 }
 
 let lastIssues = [];
+
+const issueKey = (it) => `${it.id}:${it.status}:${it.last_error || ''}`;
+
+function issuesSeen() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('issuesSeen') || '[]');
+    return new Set(Array.isArray(raw) ? raw.filter((x) => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function markIssuesSeen() {
+  try {
+    localStorage.setItem('issuesSeen', JSON.stringify(lastIssues.map(issueKey)));
+  } catch {
+    /* 写不进去就让红点常亮 */
+  }
+}
+
+function drawerIssuesOpen() {
+  const d = $('drawer-issues');
+  return Boolean(d && !d.hidden);
+}
+
 export async function refreshIssues() {
   const list = await api('/api/deliveries').catch(() => []);
   lastIssues = list;
+  if (drawerIssuesOpen()) markIssuesSeen();
   const bell = $('issues-count');
   if (bell) {
-    bell.hidden = !list.length;
-    if (list.length) bell.textContent = String(list.length);
+    const seen = issuesSeen();
+    const unseen = list.filter((it) => !seen.has(issueKey(it)));
+    bell.hidden = !unseen.length;
+    if (unseen.length) bell.textContent = String(unseen.length);
   }
   renderIssueList(list);
   return list;
@@ -241,32 +269,41 @@ export function renderIssueList(items = lastIssues) {
   }
   for (const it of items) {
     const card = el('div', undefined, 'entry');
-    card.append(
-      el(
-        'div',
-        it.part?.text || `[表情/图片 ${it.part?.slug || it.part?.path || ''}]`,
-        'entry-body',
-      ),
+    const part = it.part || {};
+    const text =
+      part.text ||
+      (part.type === 'sticker' || part.slug
+        ? `表情${part.slug ? `「${part.slug}」` : ''}`
+        : part.path
+          ? `图片 ${part.path}`
+          : '一条消息');
+    card.append(el('div', text, 'entry-body'));
+    // failed 与 unknown（v7 写 unknown，兼容旧 uncertain）分开说人话
+    const failed = it.status === 'failed';
+    const statusLabel = failed ? '发送失败' : '发送结果未知';
+    const meta = el(
+      'div',
+      `${statusLabel}${it.last_error ? ` · ${it.last_error}` : ''} · ${timeText(it.created_at)}`,
+      'entry-time issue-meta',
     );
-    card.append(
-      el('div', `${it.status} · ${it.last_error || ''} · ${timeText(it.created_at)}`, 'entry-time'),
-    );
+    card.append(meta);
     const row = el('div', undefined, 'actions');
-    for (const st of ['sent', 'failed']) {
-      const b = el('button', st === 'sent' ? '标记已送达' : '确认未送达', 'btn ghost small');
-      b.type = 'button';
-      b.onclick = async () => {
-        try {
+    // 已判死的失败件没有「可能已发出」的歧义，只给「确认未送达」并二次确认；未知件才给二选一
+    const statuses = failed ? ['failed'] : ['sent', 'failed'];
+    for (const st of statuses) {
+      const b = confirmButton(
+        st === 'sent' ? '标记已送达' : failed ? '确认未送达' : '确认未送达',
+        '确定这样处理？',
+        async () => {
           await api(`/api/deliveries/${enc(it.id)}/resolve`, {
             method: 'POST',
             body: { status: st },
           });
           await refreshIssues();
           toast('已处理');
-        } catch (e) {
-          toast(e.message, true);
-        }
-      };
+        },
+      );
+      b.className = 'btn ghost small';
       row.append(b);
     }
     card.append(row);
@@ -354,23 +391,55 @@ export async function refreshWechatDrawer() {
   const cl = $('contact-list');
   if (cl) {
     cl.replaceChildren();
+    if (!contacts.length) {
+      empty(cl, '还没有联系人出现。让 TA 给这个账号发一条消息。');
+      return;
+    }
     for (const c of contacts) {
-      const row = el('div', undefined, 'entry');
-      row.append(el('span', `${c.address}${c.approved ? '（已绑定）' : ''}`));
+      // 微信 ID 是 40+ 字符不可读串：保留两端，title 里有全名
+      const short = !c.address
+        ? ''
+        : c.address.length <= 24
+          ? c.address
+          : `${c.address.slice(0, 11)}…${c.address.slice(-8)}`;
+      const card = el('div', undefined, 'row contact-card' + (c.approved ? ' contact-bound' : ''));
+      const head = el('div', undefined, 'row-title');
+      head.append(
+        el('span', undefined, 'contact-dot' + (c.approved ? ' ok' : '')),
+        el('span', short || c.address || '未知'),
+        el('span', c.approved ? '已绑定' : '敲门中', 'tag'),
+      );
+      head.title = c.address || '';
+      card.append(head);
+      card.append(
+        el(
+          'p',
+          c.approved
+            ? '她只属于这一个人——对话、记忆与心事，都只与你进行。'
+            : '有人来找她说话。批准后，她的世界就只有这一个人。',
+          'contact-note',
+        ),
+      );
       if (!c.approved) {
-        const b = el('button', '绑定为唯一联系人', 'btn ghost small');
+        const row = el('div', undefined, 'actions');
+        const b = el('button', '允许使用', 'btn primary small');
         b.type = 'button';
         b.onclick = async () => {
+          b.disabled = true;
           try {
             await api('/api/wechat/approve', { method: 'POST', body: { address: c.address } });
+            toast('已绑定。她会在十分钟内开口。');
             refreshWechatDrawer();
           } catch (e) {
             toast(e.message, true);
+          } finally {
+            b.disabled = false;
           }
         };
         row.append(b);
+        card.append(row);
       }
-      cl.append(row);
+      cl.append(card);
     }
   }
 }

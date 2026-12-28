@@ -776,13 +776,17 @@
                 </div>
               </div>
 
-              <!-- 5. 运行状态：删掉工具成功失败统计块，保留有用用量与可折叠失败记录 -->
+              <!-- 5. 运行状态：模型用量、做成的事、可折叠筛选的失败记录 -->
               <div class="sys-panel" data-sys-panel="status" hidden>
                 <div class="card">
                   <h2>模型用量（近 7 天）</h2>
                   <p id="usage-kpis" class="usage-kpis"></p>
                   <div id="usage-chart" class="usage-chart" aria-label="每日输入 Token 趋势"></div>
                   <div id="usage-grid" class="usage-grid"></div>
+                </div>
+                <div class="card">
+                  <h2>最近做成的事</h2>
+                  <div id="deeds-panel" class="deeds-panel"></div>
                 </div>
                 <div class="card">
                   <h2>失败记录</h2>
@@ -792,24 +796,26 @@
                   <div id="footprint-panel" class="footprint-panel"></div>
                 </div>
               </div>
+
+              <!-- 6. 模型实况：必须放在 .sys-content 内，与其他五个分区同列 -->
+              <div class="sys-panel" data-sys-panel="live" hidden>
+                <div class="card">
+                  <div class="card-head-row">
+                    <div>
+                      <h2>模型调用实况</h2>
+                      <p class="hint card-subhint">
+                        最近每一次模型请求的真实结果，含截断扩容与主备切换记录。
+                      </p>
+                    </div>
+                    <button type="button" class="btn ghost small" id="live-refresh">刷新</button>
+                  </div>
+                  <div id="live-kpis" class="usage-kpis"></div>
+                  <div id="live-list" class="failure-list"></div>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div class="sys-panel" data-sys-panel="live">
-            <div class="card">
-              <div class="card-head-row">
-                <div>
-                  <h2>模型调用实况</h2>
-                  <p class="hint card-subhint">
-                    最近每一次模型请求的真实结果，含截断扩容与主备切换记录。
-                  </p>
-                </div>
-                <button type="button" class="btn ghost small" id="live-refresh">刷新</button>
-              </div>
-              <div id="live-kpis" class="usage-kpis"></div>
-              <div id="live-list" class="failure-list"></div>
-            </div>
-          </div>
           <div class="system-savebar" id="system-savebar" hidden>
             <span id="save-system-hint" class="hint">有未保存的修改</span>
             <div class="savebar-btns">
@@ -822,13 +828,13 @@
 
       <!-- 微信连接：非阻塞侧板——点外面收起，不罩全页遮罩 -->
       <div id="drawer-connection" class="drawer" hidden>
+        <div class="drawer-head">
+          <h2>微信连接</h2>
+          <button class="icon-btn" type="button" data-close aria-label="关闭">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          </button>
+        </div>
         <div class="drawer-body" role="dialog" aria-modal="false" aria-label="微信连接">
-          <div class="drawer-head">
-            <h2>微信连接</h2>
-            <button class="icon-btn" type="button" data-close aria-label="关闭">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
-            </button>
-          </div>
           <div class="drawer-body-inner stack-tight">
             <div id="wechat-status" class="row"></div>
             <div id="wechat-qr" class="qr" hidden></div>
@@ -843,13 +849,13 @@
 
       <!-- 待办 -->
       <div id="drawer-issues" class="drawer" hidden>
+        <div class="drawer-head">
+          <h2>待处理事项</h2>
+          <button class="icon-btn" type="button" data-close aria-label="关闭">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          </button>
+        </div>
         <div class="drawer-body" role="dialog" aria-modal="false" aria-label="待处理事项">
-          <div class="drawer-head">
-            <h2>待处理事项</h2>
-            <button class="icon-btn" type="button" data-close aria-label="关闭">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
-            </button>
-          </div>
           <div id="issues-list" class="drawer-body-inner stack-tight"></div>
         </div>
       </div>

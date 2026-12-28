@@ -190,54 +190,64 @@ function renderThoughts(list) {
 function renderFootsteps(events, calls, ledger = []) {
   const box = $('journal-list');
   box.replaceChildren();
-  const toolPanel = el('div', undefined, 'card');
-  toolPanel.style.marginBottom = '14px';
-  toolPanel.append(
-    el('h2', '她最近做的事'),
-    el('p', '真实执行过的工具动作（取色、画画、写日记、查资料、记住事情等）。', 'hint'),
+  const makeSection = (title, desc) => {
+    const panel = el('section', undefined, 'journal-panel');
+    const head = el('div', undefined, 'journal-panel-head');
+    head.append(el('h3', title), el('p', desc, 'hint'));
+    panel.append(head);
+    return panel;
+  };
+
+  const toolPanel = makeSection(
+    `她最近做的事（${ledger.length}）`,
+    '真实执行过的工具动作（取色、画画、写日记、查资料、记住事情等）。',
   );
   if (!ledger.length) toolPanel.append(el('p', '最近还没有用工具做过事。', 'hint'));
   for (const t of ledger.slice(0, 25)) {
-    const row = el('div', undefined, 'entry');
+    const row = el('article', undefined, 'entry');
     row.append(
       el(
         'div',
-        `${t.label || t.name} · ${t.ok ? '做成了' : '没做成'} · ${t.summary || ''}`.slice(0, 220),
+        `${t.ok ? '✓' : '✗'} ${t.label || t.name}${t.summary ? ` · ${t.summary}` : ''}`.slice(
+          0,
+          260,
+        ),
         'entry-body',
       ),
+      el('div', `${t.ok ? '做成了' : '没做成'} · ${timeText(t.at)}`, 'entry-time'),
     );
-    row.append(el('div', timeText(t.at), 'entry-time'));
     toolPanel.append(row);
   }
   box.append(toolPanel);
 
-  const panel = el('div', undefined, 'card');
-  panel.style.marginBottom = '14px';
-  panel.append(
-    el('h2', '最近的模型调用'),
-    el('p', '每一次思考、工具往返和截断扩容都会记在这里。', 'hint'),
+  const callPanel = makeSection(
+    `最近的模型调用（${calls.length}）`,
+    '每一次思考、工具往返和截断扩容都会记在这里。',
   );
-  if (!calls.length) panel.append(el('p', '最近还没有模型调用。', 'hint'));
+  if (!calls.length) callPanel.append(el('p', '最近还没有模型调用。', 'hint'));
   for (const c of calls.slice(0, 20)) {
-    const row = el('div', undefined, 'entry');
+    const row = el('article', undefined, 'entry');
     row.append(
       el(
         'div',
-        `${c.purpose} · ${c.channel} · ${(c.latency_ms / 1000).toFixed(1)}s · 输出 ${c.output} tok${c.cached ? `（缓存 ${c.cached}）` : ''}`,
+        `${c.ok ? '✓' : '✗'} ${c.purpose} · ${c.channel} · ${(c.latency_ms / 1000).toFixed(1)}s · 输出 ${c.output} tok${c.cached ? `（缓存 ${c.cached}）` : ''}`,
         'entry-body',
       ),
-    );
-    row.append(
       el(
         'div',
-        `${c.ok ? '成功' : '未完成'} · ${c.finish || ''} ${c.detail || ''} · ${timeText(c.at)}`,
+        `${c.ok ? '成功' : '未完成'}${c.finish ? ` · ${c.finish}` : ''}${c.detail ? ` · ${String(c.detail).slice(0, 80)}` : ''} · ${timeText(c.at)}`,
         'entry-time',
       ),
     );
-    panel.append(row);
+    callPanel.append(row);
   }
-  box.append(panel);
+  box.append(callPanel);
 
+  if (!events.length) return;
+  const eventPanel = makeSection(
+    `心声与社交（${events.length}）`,
+    '她最近冒出来的念头，以及和别人说的话。',
+  );
   for (const r of [...events].reverse().slice(0, 150)) {
     const p = parseObj(r.content);
     const card = el('article', undefined, 'entry');
@@ -246,12 +256,13 @@ function renderFootsteps(events, calls, ledger = []) {
     else if (r.kind === 'social')
       text = `${p.dir === 'in' ? '收到' + p.who + '的话' : '对' + p.who + '说'}：${p.text || ''}`;
     else text = p.content || p.text || r.content;
-    card.append(el('div', text, 'entry-body'));
     card.append(
+      el('div', text, 'entry-body'),
       el('div', `${r.kind === 'muse' ? '心声' : '社交'} · ${timeText(r.created_at)}`, 'entry-time'),
     );
-    box.append(card);
+    eventPanel.append(card);
   }
+  box.append(eventPanel);
 }
 
 export function bindJournalTabs() {
