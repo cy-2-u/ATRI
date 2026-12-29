@@ -17,7 +17,7 @@ import {
   type InboundMediaRef,
   type WeixinMessage,
 } from './media.js';
-import { causeCode } from '../../net.js';
+import { causeCode, ipv4Fetch } from '../../net.js';
 
 export interface WechatSession {
   token: string;
@@ -114,7 +114,7 @@ export class WechatClient {
 
   constructor(
     private readonly session?: WechatSession,
-    private readonly fetcher: typeof fetch = fetch,
+    private readonly fetcher: typeof fetch = ipv4Fetch,
     private readonly cdnBaseUrl: string = DEFAULT_CDN,
     /** CDN 5xx 重试间隔（测试注入用，生产走常量）。 */
     private readonly uploadRetryMs: number = CDN_UPLOAD_RETRY_MS,

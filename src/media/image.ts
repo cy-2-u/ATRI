@@ -1,5 +1,5 @@
 import { sniffMediaMime } from '../external/wechat/media.js';
-import { isPrivateHostLiteral } from '../net.js';
+import { ipv4Fetch, isPrivateHostLiteral } from '../net.js';
 
 /** OpenAI 兼容 images/generations 客户端：她的画笔。画好的字节由工具
  *  落进沙箱 pictures/，之后的路（image 气泡 → readFile → 微信图片通道）
@@ -19,7 +19,7 @@ export class ImagePainter {
       model?: string;
       nai?: { baseUrl: string; apiKey: string; model: string; steps: number };
     },
-    private readonly fetcher: typeof fetch = fetch,
+    private readonly fetcher: typeof fetch = ipv4Fetch,
   ) {}
 
   get configured(): boolean {

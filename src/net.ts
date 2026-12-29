@@ -1,9 +1,88 @@
 import dns from 'node:dns';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
+import { Readable } from 'node:stream';
 
-// Node 24.23 的 autoSelectFamily 竞速在无 IPv6 路由的环境会让 fetch 卡死，
-// 这里显式先 IPv4，同时仍允许 IPv4 不通时回退 IPv6。
+// Node 24 默认开启 Happy Eyeballs（autoSelectFamily），在只有 IPv4 路由、
+// IPv6 地址结构可达却全部黑洞的环境（如本机容器网络）里，竞速会让 fetch /
+// https.request 每次都在 ~2.26s 报 ETIMEDOUT（curl 正常）。这里先调整全局顺序，
+// 并对非流式出站请求提供关闭 autoSelectFamily 且优先 IPv4 的 ipv4Fetch。
 dns.setDefaultResultOrder('ipv4first');
+
+/** 优先取 IPv4 地址，没有 A 记录才回退 IPv6。 */
+const lookupIpv4First: net.LookupFunction = (hostname, _options, callback) => {
+  dns.lookup(hostname, { all: true }, (err, addrs) => {
+    if (err) return callback(err, '', 4);
+    const pick = addrs.find((a) => a.family === 4) ?? addrs[0];
+    if (!pick) return callback(new Error(`DNS 无解析结果：${hostname}`), '', 4);
+    callback(null, pick.address, pick.family);
+  });
+};
+
+/** 与 fetch 兼容、但走关闭 Happy Eyeballs 的 node:https/http 请求（支持流式响应与 AbortSignal）。 */
+export const ipv4Fetch: typeof fetch = async (input, init) => {
+  const reqUrl = input instanceof Request ? input.url : String(input);
+  const url = new URL(reqUrl);
+  const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+  const rawBody =
+    init?.body !== undefined && init.body !== null
+      ? Buffer.from(await new Response(init.body).arrayBuffer())
+      : input instanceof Request && input.body
+        ? Buffer.from(await input.arrayBuffer())
+        : undefined;
+  const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+  signal?.throwIfAborted();
+
+  const headers: Record<string, string | string[]> = {};
+  const rawHeaders = init?.headers ?? (input instanceof Request ? input.headers : undefined);
+  new Headers(rawHeaders).forEach((value, key) => {
+    headers[key] = value;
+  });
+  if (rawBody && headers['content-length'] === undefined)
+    headers['content-length'] = String(rawBody.byteLength);
+
+  const transport = url.protocol === 'http:' ? http : https;
+  return new Promise<Response>((resolve, reject) => {
+    const req = transport.request(
+      url,
+      {
+        method,
+        headers,
+        autoSelectFamily: false,
+        lookup: lookupIpv4First,
+      } as https.RequestOptions,
+      (res) => {
+        const h = new Headers();
+        for (const [k, v] of Object.entries(res.headers)) {
+          if (Array.isArray(v)) for (const item of v) h.append(k, item);
+          else if (v !== undefined) h.set(k, v);
+        }
+        const cleanup = () => signal?.removeEventListener('abort', onAbort);
+        res.on('close', cleanup);
+        const body =
+          method === 'HEAD' || res.statusCode === 204 || res.statusCode === 304
+            ? null
+            : (Readable.toWeb(res) as ReadableStream<Uint8Array>);
+        resolve(
+          new Response(body, {
+            status: res.statusCode ?? 200,
+            statusText: res.statusMessage ?? '',
+            headers: h,
+          }),
+        );
+      },
+    );
+    const onAbort = () => {
+      const reason = signal?.reason ?? new Error('aborted');
+      req.destroy(reason instanceof Error ? reason : new Error(String(reason)));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    req.on('error', (err) => reject(err));
+    if (rawBody?.length) req.write(rawBody);
+    req.end();
+  });
+};
 
 export function causeCode(error: unknown): string {
   const chain: unknown[] = [];
