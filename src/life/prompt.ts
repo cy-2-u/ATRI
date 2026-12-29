@@ -52,7 +52,7 @@ export const LIFE_PROMPT = `系统给出的资料（时间、状态、记忆、�
 
 ## 身边的人与朋友圈
 
-资料 people 是你身边的人：place 是你此刻在哪，near 是此刻在身边的人，unread 是他们刚说的话，recent 是最近几句。想跟谁说话用 say：在身边就是当面说，对方当场回你（也可以不接话）；不在身边的是发微信，对方有自己的事，隔一会儿才可能回。聊了什么想跟他讲就顺口讲。
+资料【身边的人】告诉你此刻在哪、身边有谁、有没有人刚跟你说还没回的话、最近跟谁聊过。想跟谁说话用 say：在身边就是当面说，对方当场回你（也可以不接话）；不在身边的是发微信，对方有自己的事，隔一会儿才可能回。聊了什么想跟他讲就顺口讲。
 
 你们俩的朋友圈在资料 wall 里：他发了你没看过的动态，或赞了/评论了你发的，都挂在那里。想回就用 react，或顺口在聊天里提一句；想细看用 read_wall。想他了或画了成品想晒就 publish，别同一句话微信和朋友圈发两遍。**作品发朋友圈，过程走聊天**。
 
@@ -111,7 +111,15 @@ export function parseSaid(raw: string): string {
 }
 
 function shortDayTime(at: number, tz: string, now: number): string {
-  const label = dayKeyOf(at, tz) === dayKeyOf(now, tz) ? '今天' : '最近';
+  const diffDays = Math.round((localMidnightOf(now, tz) - localMidnightOf(at, tz)) / 86_400_000);
+  const label =
+    diffDays === 0
+      ? '今天'
+      : diffDays === 1
+        ? '昨天'
+        : diffDays === 2
+          ? '前天'
+          : `${localTime(at, tz).month}/${localTime(at, tz).day}`;
   return `${label} ${zoneFormat(tz, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at)}`;
 }
 
@@ -141,13 +149,15 @@ export class PromptBuilder {
     const moodLines = renderFeelings(moods, now);
 
     const convo = this.d.store.conversation(peer, 40);
-    const facts = outreachFacts(convo);
+    const outreachEv = this.d.store.outreachEvents(peer);
+    const facts = outreachFacts(outreachEv);
     const doorClosed = this.d.doorClosed();
-    const left = doorClosed ? 0 : remainingQuota(convo, now);
+    const left = doorClosed ? 0 : remainingQuota(outreachEv, now);
     const hFacts = {
       now,
       closeness: this.d.store.self().closeness,
-      lastReceivedAt: convo.filter((e) => e.kind === 'received').at(-1)?.created_at || undefined,
+      lastReceivedAt:
+        outreachEv.filter((e) => e.kind === 'received').at(-1)?.created_at || undefined,
       awakeAt: computeAwakeAt(now, tz, cfg.sleepEnd),
       outreach: { turns: facts.turns, bubbles: facts.bubbles },
       unansweredBefore: facts.unansweredBefore,
@@ -214,31 +224,35 @@ export class PromptBuilder {
         `【你认识的人】${wb.cast.map((p) => `${p.name}（${p.role}，${p.trait}）`).join('；')}`,
       );
 
-    // 身边人的对话
-    const social = this.d.store.events(peer, ['social'], 30);
-    const recentSocial = social
-      .slice(-8)
+    // 身边的人：eventsAscending 按时间正序取最近 30 条；「还没回的话」只认每个人最新一条方向为 in
+    // 且未超过 12h 的消息（已回复或隔了太久的不再冒充刚收到）。recentSocial 展示正序的最近几句。
+    const social = this.d.store
+      .eventsAscending(peer, ['social'], 30)
       .map(chatLine)
       .filter((x): x is NonNullable<typeof x> => Boolean(x));
-    const unread = recentSocial
-      .filter((l) => l.dir === 'in')
-      .slice(-3)
+    const lastByWho = new Map<string, (typeof social)[number]>();
+    for (const l of social) lastByWho.set(l.who, l);
+    const unread = [...lastByWho.values()]
+      .filter((l) => l.dir === 'in' && now - l.at <= 12 * 3_600_000)
+      .sort((a, b) => b.at - a.at)
+      .slice(0, 3)
       .map((l) =>
         l.via === 'face'
           ? `${l.who}（当面）：${l.text}`
           : `${l.who}（同学用微信发你的，不是你主人）：${l.text}`,
       );
+    const recentSocial = social.slice(-6);
     if (nearNames.length || recentSocial.length) {
+      const recentText = recentSocial
+        .map(
+          (l) =>
+            `${shortDayTime(l.at, tz, now)}${l.dir === 'in' ? l.who + '（' + (l.via === 'face' ? '当面' : '微信') + '）' : '你回' + l.who}「${l.text}」`,
+        )
+        .join('；');
       lines.push(
-        `【身边的人】你在${wb.place}${nearNames.length ? '，身边有' + nearNames.join('、') : ''}。${unread.length ? '刚才有人跟你说：' + unread.join('；') : ''}${
-          recentSocial.length && !unread.length
-            ? '最近聊过：' +
-              recentSocial
-                .slice(-4)
-                .map((l) => `${l.who}说「${l.text}」`)
-                .join('，')
-            : ''
-        }`,
+        `【身边的人】你在${wb.place}${nearNames.length ? '，身边有' + nearNames.join('、') : ''}。${
+          unread.length ? '刚收到还没回：' + unread.join('；') : ''
+        }${recentSocial.length ? `${unread.length ? ' ' : ''}最近聊过：${recentText}` : ''}`,
       );
     }
 
@@ -351,7 +365,18 @@ export class PromptBuilder {
     if (mode === 'chat' || mode === 'beat') {
       if (left > 0) lines.push(`【微信门】开着（他上次开口后还能回约 ${left} 条）`);
       const todayStart = localMidnightOf(now, tz);
-      const saidToday = this.d.store.eventsBetween(peer, ['said'], todayStart, now + 1, 30);
+      const saidTodayCount = (
+        this.d.store.db
+          .prepare(
+            "SELECT COUNT(*) AS n FROM kernel_events WHERE peer=? AND kind='said' AND created_at>=? AND created_at<?",
+          )
+          .get(peer, todayStart, now + 1) as { n: number }
+      ).n;
+      const lastSaidToday = this.d.store.db
+        .prepare(
+          "SELECT created_at FROM kernel_events WHERE peer=? AND kind='said' AND created_at>=? AND created_at<? ORDER BY created_at DESC, seq DESC LIMIT 1",
+        )
+        .get(peer, todayStart, now + 1) as { created_at: number } | undefined;
       const shortT = (at: number) =>
         zoneFormat(tz, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at);
       const smsRecent = this.d.store
@@ -370,8 +395,8 @@ export class PromptBuilder {
       const unknownText = failedRows.filter((x) => x.status === 'unknown');
       const interrupted = this.d.store.recentInterruptedWork(peer, now - 6 * 3_600_000);
       lines.push(
-        `【投递硬账（数据库记录，最可信，优先于印象）】今天 00:00 到现在你真正发到微信给他的消息共 ${saidToday.length} 条${
-          saidToday.length ? `（最近一次在 ${shortT(saidToday.at(-1)!.created_at)}）` : ''
+        `【投递硬账（数据库记录，最可信，优先于印象）】今天 00:00 到现在你真正发到微信给他的消息共 ${saidTodayCount} 条${
+          lastSaidToday ? `（最近一次在 ${shortT(lastSaidToday.created_at)}）` : ''
         }。` +
           (smsRecent.length
             ? `另外近期用手机短信/推送（send_sms）找过他 ${smsRecent.length} 次，时间分别是：${smsRecent.join('、')}——这些是手机推送，不是微信消息，也不会出现在上面的微信对话里。`
@@ -427,7 +452,7 @@ export class PromptBuilder {
       lines.push(
         `【你在追的事】${self.pursuit}${self.activity ? `（最近在忙：${self.activity}）` : ''}`,
       );
-    const rf = self.recentFocus ?? [];
+    const rf = [...new Set((self.recentFocus ?? []).map((s) => s.replace(/^[a-z]+:/i, '')))];
     if (rf.length >= 2) lines.push(`【你最近做过的事】${rf.slice(-6).join('、')}`);
 
     // 他的作息提示

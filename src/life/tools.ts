@@ -558,9 +558,7 @@ export class ToolBox {
           parts.push(
             '相关日记印象：\n' +
               diaries
-                .map(
-                  (x) => `- ${new Date(x.at).toISOString().slice(0, 10)}：${clipText(x.text, 160)}`,
-                )
+                .map((x) => `- ${dayKeyOf(x.at, ctx.tz)}：${clipText(x.text, 160)}`)
                 .join('\n'),
           );
         out = {
@@ -583,7 +581,7 @@ export class ToolBox {
             ? rows
                 .map(
                   (r) =>
-                    `${new Date(r.created_at).toLocaleTimeString('zh-CN', { timeZone: ctx.tz, hour: '2-digit', minute: '2-digit', hour12: false })} ${r.kind === 'received' ? '他' : '你'}：${this.eventText(r.content)}`,
+                    `${dayKeyOf(r.created_at, ctx.tz) === dayKeyOf(ctx.now(), ctx.tz) ? '今天' : new Date(r.created_at).toLocaleDateString('zh-CN', { timeZone: ctx.tz, month: '2-digit', day: '2-digit' })} ${new Date(r.created_at).toLocaleTimeString('zh-CN', { timeZone: ctx.tz, hour: '2-digit', minute: '2-digit', hour12: false })} ${r.kind === 'received' ? '他' : '你'}：${this.eventText(r.content)}`,
                 )
                 .join('\n')
             : '没找到对应的聊天记录。',
@@ -1243,7 +1241,9 @@ export class ToolBox {
 
   private noteFocus(tag: string, label: string): void {
     const self = this.d.store.self();
-    const list = [...(self.recentFocus ?? []), `${tag}:${label}`].slice(-8);
+    const item = `${tag}:${label}`;
+    // 同类活动连续做只保留一次（移到最新位置），不把 recentFocus 挤成一串重复「draw:在画画」
+    const list = [...(self.recentFocus ?? []).filter((s) => s !== item), item].slice(-8);
     self.recentFocus = list;
     self.activity = label;
     self.activitySince = this.d.now?.() ?? Date.now();

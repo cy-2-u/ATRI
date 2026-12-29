@@ -282,7 +282,10 @@ export class Settings {
         typeof patch.persona === 'string' && patch.persona.trim()
           ? patch.persona.trim()
           : prev.persona,
-      webSearchKey: typeof patch.webSearchKey === 'string' ? patch.webSearchKey : prev.webSearchKey,
+      webSearchKey:
+        typeof patch.webSearchKey === 'string' && patch.webSearchKey.trim()
+          ? patch.webSearchKey.trim()
+          : prev.webSearchKey,
       sandbox: (() => {
         const s = isRecord(patch.sandbox) ? { ...prev.sandbox, ...patch.sandbox } : prev.sandbox;
         return {

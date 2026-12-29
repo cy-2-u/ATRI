@@ -34,7 +34,9 @@ export function heart(f: HeartFacts): Heart {
       : Math.max(0, f.now - Math.max(f.lastReceivedAt, f.awakeAt ?? 0));
   const pout = clamp(Math.max(current, tail * Math.exp(-since / POUT_TAIL_MS)) + f.sulking);
   const longing = f.lastReceivedAt === undefined ? 0.5 : clamp(since / (20 * 3_600_000));
-  const satiety = clamp(0.35 * f.outreach.bubbles);
+  // 饱足感只反映「单方面连发」的腻劲，且封顶 0.6：正常回他几句话不该把想念直接清零，
+  // 更不该在后来他很久没来（longing 拉满）时还继续压死。
+  const satiety = clamp(0.25 * Math.max(0, f.outreach.turns - 1), 0, 0.6);
   const urge = clamp(
     (0.3 + 0.7 * closeness) * (0.45 + 0.55 * longing) * (1 - satiety) * (1 - 0.85 * pout),
   );
@@ -79,16 +81,21 @@ export function outreachFacts(events: { kind: string; created_at: number }[]): {
     const prev = after[i - 1];
     if (!prev || after[i]!.created_at - prev.created_at >= 5 * 60_000) turns++;
   }
-  // 他上次开口前连续没接的轮数（保留一点残余小情绪）
+  // 上一次他开口前，她在他两次开口之间一共主动说了几轮（>1 说明中间有几轮他晾着没回）。
   let unansweredBefore = 0;
   if (lastIn > 0) {
     const before = events.filter((e) => e.created_at < lastIn);
-    const saidBefore = before.filter((e) => e.kind === 'said');
     const prevIn = before.reduce(
       (m, e) => (e.kind === 'received' && e.created_at > m ? e.created_at : m),
       0,
     );
-    if (saidBefore.some((e) => e.created_at > prevIn)) unansweredBefore = 1;
+    const saidBetween = before
+      .filter((e) => e.kind === 'said' && e.created_at > prevIn)
+      .sort((a, b) => a.created_at - b.created_at);
+    for (let i = 0; i < saidBetween.length; i++) {
+      const prev = saidBetween[i - 1];
+      if (!prev || saidBetween[i]!.created_at - prev.created_at >= 5 * 60_000) unansweredBefore++;
+    }
   }
   return {
     turns,
@@ -98,7 +105,8 @@ export function outreachFacts(events: { kind: string; created_at: number }[]): {
   };
 }
 
-/** 他的消息在当前窗口里给了 10 条额度，用完由 bridge.doorClosed 物理兜底。 */
+/** 他的消息给 10 条平台额度；调用方须传锚定真实最近一条 received 的事件序列（store.outreachEvents），
+ *  不能传会被连发刷掉锚点的固定条数窗口。物理门关由 bridge.doorClosed 兜底。 */
 export function remainingQuota(
   events: { kind: string; created_at: number }[],
   now: number,

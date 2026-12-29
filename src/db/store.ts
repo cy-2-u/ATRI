@@ -500,6 +500,28 @@ export class Store {
     return this.eventsAscending(peer, ['received', 'said'], limit);
   }
 
+  /** 心动/主动开口账本专用：锚定真实最近一条 received（不被她后续连发刷出窗口），
+   *  附带锚点前后各一段上下文（供计算上一轮未接轮数与她主动说的全部轮数/条数）。 */
+  outreachEvents(peer: string, beforeLimit = 40, afterLimit = 200): EventRow[] {
+    const lastInRow = this.stmt(
+      "SELECT COALESCE(MAX(created_at), 0) m FROM kernel_events WHERE peer=? AND kind='received'",
+    ).get(peer) as { m: number };
+    const lastIn = lastInRow.m;
+    const anchorAndAfter = this.stmt(
+      `SELECT seq,id,kind,content,created_at,turn_id FROM (
+         SELECT seq,id,kind,content,created_at,turn_id FROM kernel_events
+         WHERE peer=? AND kind IN ('received','said') AND created_at>=? ORDER BY seq DESC LIMIT ?
+       ) ORDER BY seq ASC`,
+    ).all(peer, lastIn, afterLimit) as unknown as EventRow[];
+    const recentBefore = this.stmt(
+      `SELECT seq,id,kind,content,created_at,turn_id FROM (
+         SELECT seq,id,kind,content,created_at,turn_id FROM kernel_events
+         WHERE peer=? AND kind IN ('received','said') AND created_at<? ORDER BY seq DESC LIMIT ?
+       ) ORDER BY seq ASC`,
+    ).all(peer, lastIn, beforeLimit) as unknown as EventRow[];
+    return [...recentBefore, ...anchorAndAfter];
+  }
+
   /** 他最后一条 received 之后没有任何成功发出的 said：说明还有话没接上，重启/看门狗恢复时用来补 chat 拍。 */
   hasUnansweredIncoming(peer: string): boolean {
     const row = this.stmt(
@@ -1290,7 +1312,7 @@ export class Store {
       'DELETE FROM kernel_embeddings WHERE NOT EXISTS (SELECT 1 FROM kernel_events e WHERE e.id=kernel_embeddings.id) AND NOT EXISTS (SELECT 1 FROM kernel_memories m WHERE m.id=kernel_embeddings.id)',
     ).run();
     this.stmt(
-      "DELETE FROM kernel_outbox WHERE status IN ('sent','failed','cancelled') AND created_at < ?",
+      "DELETE FROM kernel_outbox WHERE status IN ('sent','failed','cancelled','unknown') AND created_at < ?",
     ).run(this.now() - 7 * 86_400_000);
     this.stmt(
       "DELETE FROM kernel_turns WHERE state IN ('done','failed','interrupted','superseded') AND created_at < ?",
