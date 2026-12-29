@@ -795,7 +795,7 @@ export class ToolBox {
                 ? res.reply
                   ? `${who}（当面）回你：「${res.reply}」`
                   : `${who}（当面）听了，没接话，忙自己的去了。`
-                : `给 ${who} 发了微信：「${text}」，对方有自己的事，可能过一阵才回。`,
+                : `给 ${who} 发了微信：「${text}」，对方有自己的事，可能过一阵才回。（注意：${who} 是你的同学/朋友，这条微信是发给同学的，不是发给他。）`,
           };
           break;
         }
@@ -1132,7 +1132,9 @@ export class ToolBox {
           });
           await res.body?.cancel().catch(() => undefined);
           if (!res.ok) return { text: `短信通道拒绝了（HTTP ${res.status}），没发出去。` };
-          out = { text: `短信发出去了：${content}` };
+          out = {
+            text: `手机短信/推送发出去了（这不是微信消息，不会出现在你们微信聊天记录里）：${content}`,
+          };
           break;
         }
         default:

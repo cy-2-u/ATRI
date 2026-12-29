@@ -540,7 +540,7 @@ test('盲区 B8b：note 拒绝非法时间/超大 inMinutes 不落脏库；周�
   assert.match(r4.text, /之后按周期重复/);
   const wlist = w.store.worries(PEER);
   assert.equal(wlist.length, 1);
-  assert.ok(wlist[0]!.dueAt! > Date.now() && Number.isFinite(wlist[0]!.dueAt));
+  assert.ok(wlist[0]!.dueAt! > w.ctx().now() && Number.isFinite(wlist[0]!.dueAt));
 
   // 连续了结超过 1600 条心事 + 推进 3 小时 + 新增 20 条：已了结的绝不因 settled 截断而复活
   for (let i = 0; i < 1600; i++) {

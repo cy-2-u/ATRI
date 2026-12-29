@@ -50,10 +50,14 @@ export class LifeRuntime {
   private readonly sleep: (ms: number) => Promise<void>;
 
   private timer?: ReturnType<typeof setTimeout>;
+  private timerId = 0;
   private dueAt = Infinity;
   private working = false;
   private dirty = false;
   private stopped = false;
+  /** 兜底看门狗：即使某条外部 Promise 卡死或定时器状态异常，每 30s 也能把过期任务重新拉起。 */
+  private watchdog?: ReturnType<typeof setInterval>;
+  private loopStartedAt = 0;
 
   /** 每 peer 一把逻辑锁：不取消已排队的回复，只在跑完当前轮后接着跑新消息。 */
   private readonly peerBusy = new Set<string>();
@@ -84,12 +88,18 @@ export class LifeRuntime {
     this.ensureBaselineJobs();
     this.pumpOutbox().catch((e) => this.d.onError?.(e));
     this.kick(this.now() + 500);
+    if (!this.watchdog) {
+      this.watchdog = setInterval(() => this.watchdogTick(), 30_000);
+      this.watchdog.unref?.();
+    }
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
+    if (this.watchdog) clearInterval(this.watchdog);
+    this.watchdog = undefined;
     for (const t of this.typingTimers.values()) clearTimeout(t);
     this.typingTimers.clear();
     await this.d.bridge.stop();
@@ -145,9 +155,10 @@ export class LifeRuntime {
 
   kick(at: number): void {
     if (this.stopped || !Number.isFinite(at)) return;
+    // working 期间外部 kick 一律置 dirty，由当前 runLoop 在本轮结束后按最新 jobs 表统一排期，
+    // 绝不在思考途中改动 this.timer / this.dueAt（避免与定时器回调互相覆盖句柄）。
     if (this.working) {
-      if (at <= this.now()) this.dirty = true;
-      else this.arm(at);
+      this.dirty = true;
       return;
     }
     this.arm(at);
@@ -158,12 +169,41 @@ export class LifeRuntime {
     if (this.timer) clearTimeout(this.timer);
     this.dueAt = at;
     const delayMs = Math.max(0, Math.min(2_147_483_647, at - this.now()));
-    this.timer = setTimeout(() => {
+    const myId = ++this.timerId;
+    const myTimer = setTimeout(() => {
+      // 身份守卫：只有“当前这一只”定时器触发才允许清空 this.timer/dueAt；
+      // 迟到或被替换的旧定时器回调绝不能抹掉新定时器。
+      if (this.timer !== myTimer || this.timerId !== myId) return;
       this.timer = undefined;
       this.dueAt = Infinity;
       this.runLoop().catch((e) => this.d.onError?.(e));
     }, delayMs);
+    this.timer = myTimer;
+    this.timerId = myId;
     this.timer.unref?.();
+  }
+
+  private watchdogTick(): void {
+    if (this.stopped) return;
+    const now = this.now();
+    // 一轮思考正常有 turnTimeoutMs 兜底，超过它再多给 2 分钟仍卡着，强制释放 working 锁重新调度
+    const turnTimeout = this.d.settings.get().turnTimeoutMs || 360_000;
+    if (this.working && now - this.loopStartedAt > turnTimeout + 120_000) {
+      this.d.onError?.(
+        new Error(
+          `调度循环超过 ${Math.round((now - this.loopStartedAt) / 1000)}s 未完成，看门狗强制重排`,
+        ),
+      );
+      this.working = false;
+      this.dirty = true;
+      for (const p of this.peerBusy) this.peerBusy.delete(p);
+    }
+    const jobs = this.d.store.jobs();
+    const nextDue = jobs.length ? Math.min(...jobs.map((j) => j.due_at)) : Infinity;
+    // 无定时器或已有任务过期超过 15s 还没被接走：立即 kick
+    if (!this.timer || (Number.isFinite(nextDue) && nextDue <= now - 15_000)) {
+      this.kick(Math.min(now, Number.isFinite(nextDue) ? nextDue : now));
+    }
   }
 
   private async runLoop(): Promise<void> {
@@ -172,6 +212,7 @@ export class LifeRuntime {
       return;
     }
     this.working = true;
+    this.loopStartedAt = this.now();
     try {
       do {
         this.dirty = false;
@@ -182,10 +223,22 @@ export class LifeRuntime {
           this.d.onError?.(e);
           nextAt = this.now() + 5_000;
         }
-        if (nextAt !== undefined && nextAt > this.now()) this.arm(nextAt);
+        // 必须以 tick 完成后的当前时刻重新核对 jobs 表：防止 tick 内计算出的 nextAt 已被新 kick 超越
+        const all = this.d.store.jobs();
+        const jobDue = all.length ? Math.min(...all.map((j) => j.due_at)) : Infinity;
+        const target = Math.min(nextAt ?? Infinity, jobDue);
+        if (Number.isFinite(target)) this.arm(target);
       } while (this.dirty && !this.stopped);
     } finally {
       this.working = false;
+      // 收尾保险：working 转 false 后，若数据库里仍有未来/已到期任务却没有任何定时器在等，立刻补一个
+      if (!this.stopped && !this.timer) {
+        const all = this.d.store.jobs();
+        if (all.length) {
+          const due = Math.min(...all.map((j) => j.due_at));
+          this.arm(Math.min(due, this.now() + 5_000));
+        }
+      }
     }
   }
 

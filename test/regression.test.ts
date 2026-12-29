@@ -185,7 +185,8 @@ test('工具层：send_sms 已注册且受通道/权限约束（深夜也可发�
       ctx,
       noop,
     );
-    assert.match(nightSms.text, /短信发出去了/);
+    assert.match(nightSms.text, /发出去了/);
+    assert.match(nightSms.text, /这不是微信消息/);
     assert.equal(pushedUrls.length, 1);
   } finally {
     globalThis.fetch = origFetch;

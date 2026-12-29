@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import type { Store } from '../db/store.js';
-import { dayKeyOf, dayStart, localMidnightOf, minutesOfDay } from '../time.js';
+import { dayKeyOf, dayStart, localMidnightOf, minutesOfDay, zoneFormat } from '../time.js';
 
 /** 她的世界（游戏式低成本模拟）：她周围的人与校园生活。三条原则——
  *  玩家视线外的世界不渲染（她的拍就是世界的钟，step 只在 beat 拍推进，
@@ -72,7 +72,7 @@ export interface WorldData {
   cast: WorldCast[];
   terms: WorldTerm[];
   arcs: WorldArc[];
-  drips: { text: string; where: Scene }[];
+  drips: { text: string; where: Scene; when?: 'morning' | 'day' | 'evening' }[];
   /** 她常逛的贴吧（吧名）：隔几个小时替她刷一眼，热帖浮进她的世界。 */
   forums: string[];
 }
@@ -238,9 +238,13 @@ function parseWorld(raw: unknown, source: string): WorldData {
     const drip = item as Record<string, unknown>;
     if (typeof drip.text !== 'string' || !drip.text.trim())
       throw new TypeError(`${source}: drips[${index}].text 必须是非空字符串`);
+    const when = drip.when as string | undefined;
+    if (when !== undefined && !['morning', 'day', 'evening'].includes(when))
+      throw new TypeError(`${source}: drips[${index}].when 只能是 morning/day/evening`);
     return {
       text: drip.text as string,
       where: sceneOf(drip.where, source, `drips[${index}].where`),
+      ...(when ? { when: when as 'morning' | 'day' | 'evening' } : {}),
     };
   });
   const forums = (Array.isArray(data.tieba) ? data.tieba : []).map((name, index) => {
@@ -349,8 +353,14 @@ export class WorldSim {
         }
       }
     }
+    const atMin = minutesOfDay(now, timeZone);
+    const curSlot = atMin < 11 * 60 ? 'morning' : atMin < 17 * 60 + 30 ? 'day' : 'evening';
     const pool = this.data.drips
-      .filter((drip) => drip.where === term.scene)
+      .filter(
+        (drip) =>
+          drip.where === term.scene &&
+          (!drip.when || drip.when === curSlot || (drip.when === 'morning' && atMin < 13 * 60)),
+      )
       .map((drip) => drip.text);
     if (state.dripsToday < DRIPS_PER_DAY && this.random() < DRIP_PER_BEAT) {
       const fresh = pool.filter((drip) => !state.drips.includes(drip));
@@ -419,6 +429,7 @@ export class WorldSim {
     cast: { name: string; role: string; trait: string }[];
     schedule: string;
     today: string[];
+    yesterday: string[];
     arcs: { title: string; stage: string; days: number }[];
   } {
     const state = this.load(now, timeZone);
@@ -454,7 +465,8 @@ export class WorldSim {
         .filter((person) => person.where === term.scene)
         .map(({ name, role, trait }) => ({ name, role, trait })),
       schedule: this.scheduleNow(now, timeZone, term),
-      today: state.events.map((event) => event.text),
+      today: state.events.map((event) => this.stampEvent(event, now, timeZone)),
+      yesterday: state.previous.map((event) => this.stampEvent(event, now, timeZone)),
       arcs,
     };
   }
@@ -470,6 +482,27 @@ export class WorldSim {
     const state = this.load(now, timeZone);
     return [...state.previous, ...state.events]
       .filter((event) => now - event.at <= 36 * 3_600_000 && event.at <= now)
-      .map((event) => event.text);
+      .map((event) => this.stampEvent(event, now, timeZone));
+  }
+
+  /** 给世界事件标注“今天/昨天 + 几点几分”，防止早上发生的事被说成“昨晚”、几天前的事冒充今天。 */
+  private stampEvent(event: WorldEvent, now: number, timeZone: string): string {
+    const sameDay = dayKeyOf(event.at, timeZone) === dayKeyOf(now, timeZone);
+    const prevDay = dayKeyOf(event.at, timeZone) === dayKeyOf(now - 86_400_000, timeZone);
+    const dayLabel = sameDay
+      ? '今天'
+      : prevDay
+        ? '昨天'
+        : new Date(event.at).toLocaleDateString('zh-CN', {
+            timeZone,
+            month: 'numeric',
+            day: 'numeric',
+          });
+    const hhmm = zoneFormat(timeZone, {
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).format(event.at);
+    return `${dayLabel} ${hhmm}：${event.text}`;
   }
 }
