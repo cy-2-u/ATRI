@@ -500,6 +500,14 @@ export class Store {
     return this.eventsAscending(peer, ['received', 'said'], limit);
   }
 
+  /** 他最后一条 received 之后没有任何成功发出的 said：说明还有话没接上，重启/看门狗恢复时用来补 chat 拍。 */
+  hasUnansweredIncoming(peer: string): boolean {
+    const row = this.stmt(
+      "SELECT MAX(CASE WHEN kind='received' THEN created_at ELSE 0 END) lastIn, MAX(CASE WHEN kind='said' THEN created_at ELSE 0 END) lastSaid FROM kernel_events WHERE peer=? AND kind IN ('received','said')",
+    ).get(peer) as { lastIn: number | null; lastSaid: number | null } | undefined;
+    return Boolean(row?.lastIn && row.lastIn > (row.lastSaid ?? 0));
+  }
+
   markSaid(peer: string, turnId: string | null, part: Bubble, at = this.now()): void {
     this.appendRawEvent(peer, 'said', JSON.stringify(part), turnId, at);
     const self = this.self();
@@ -511,7 +519,7 @@ export class Store {
   enqueueBubbles(peer: string, turnId: string, parts: Bubble[]): OutboxItem[] {
     const clean = parts
       .filter((p) => (p.type === 'text' ? Boolean(p.text?.trim()) : Boolean(p.slug || p.path)))
-      .slice(0, 6);
+      .slice(0, 8);
     return this.tx(() => {
       const out: OutboxItem[] = [];
       const baseOrdinal = Number(
@@ -561,22 +569,32 @@ export class Store {
     ).run(lastError.slice(0, 200), id);
   }
 
-  /** 某时刻后最终失败（status='failed'）的投递，用于投递硬账如实提醒她。 */
-  recentFailedOutbox(sinceAt: number): { at: number; part: Bubble; error: string }[] {
+  /** 某时刻后最终失败（failed）或送达未知（unknown）的投递，用于投递硬账如实提醒她。 */
+  recentFailedOutbox(
+    sinceAt: number,
+  ): { at: number; part: Bubble; error: string; status: 'failed' | 'unknown' }[] {
     const rows = this.stmt(
-      "SELECT part, last_error, created_at, delivered_at FROM kernel_outbox WHERE status='failed' AND created_at >= ? ORDER BY created_at DESC LIMIT 20",
+      "SELECT part, last_error, created_at, delivered_at, status FROM kernel_outbox WHERE (status='failed' OR status='unknown') AND created_at >= ? ORDER BY created_at DESC LIMIT 20",
     ).all(sinceAt) as unknown as {
       part: string;
       last_error: string | null;
       created_at: number;
       delivered_at: number | null;
+      status: 'failed' | 'unknown';
     }[];
     return rows
-      .filter((r) => !['门关着未发出', '人工标记失败'].includes(r.last_error || ''))
+      .filter(
+        (r) =>
+          r.status === 'unknown' ||
+          !['门关着未发出', '人工标记失败', '门关着，存为没说出口的话'].includes(
+            r.last_error || '',
+          ),
+      )
       .map((r) => ({
         at: r.created_at,
         part: JSON.parse(r.part) as Bubble,
         error: r.last_error || '投递失败',
+        status: r.status,
       }));
   }
 
@@ -687,11 +705,37 @@ export class Store {
     }[];
   }
 
-  /** 启动时把上次进程退出遗留的 running 轮次标为 interrupted，避免永远显示 running。 */
-  reapRunningTurns(): number {
-    return Number(
-      this.stmt("UPDATE kernel_turns SET state='interrupted' WHERE state='running'").run().changes,
-    );
+  /** 启动时把上次进程退出遗留的 running 轮次标为 interrupted，避免永远显示 running。
+   *  返回被中断轮次的明细，供调度器补回被删掉且未完成的 chat 拍。 */
+  reapRunningTurns(): { id: string; peer: string; kind: string }[] {
+    const rows = this.stmt(
+      "SELECT id, peer, kind FROM kernel_turns WHERE state='running'",
+    ).all() as unknown as { id: string; peer: string; kind: string }[];
+    if (rows.length)
+      this.stmt("UPDATE kernel_turns SET state='interrupted' WHERE state='running'").run();
+    return rows;
+  }
+
+  /** 最近被中断或失败的轮次及其已做的工具摘要：让下一轮她知道自己干到哪一步断了，别装没发生。 */
+  recentInterruptedWork(
+    peer: string,
+    sinceAt: number,
+  ): { at: number; state: string; tools: string[] }[] {
+    const rows = this.stmt(
+      "SELECT id, state, created_at FROM kernel_turns WHERE peer=? AND kind IN ('chat','beat') AND state IN ('interrupted','failed') AND created_at>=? ORDER BY created_at DESC LIMIT 3",
+    ).all(peer, sinceAt) as unknown as { id: string; state: string; created_at: number }[];
+    return rows
+      .map((r) => {
+        const tools = this.stmt(
+          'SELECT summary, ok FROM tool_ledger WHERE turn_id=? ORDER BY at ASC LIMIT 8',
+        ).all(r.id) as unknown as { summary: string; ok: number }[];
+        return {
+          at: r.created_at,
+          state: r.state,
+          tools: tools.map((t) => `${t.ok ? '' : '（失败）'}${t.summary}`),
+        };
+      })
+      .filter((x) => x.tools.length > 0);
   }
 
   beginTurn(peer: string, kind: string): { id: string } {
@@ -1068,6 +1112,13 @@ export class Store {
     ).run(key, peer, turnId, sig, 'running', this.now());
   }
 
+  /** 执行前先占位 running：若进程在副作用途中被杀，重启后同参数重放能看到 running 台账而不是盲发第二次。 */
+  toolRunReserve(key: string, peer: string, turnId: string, sig: string): void {
+    this.stmt(
+      "INSERT INTO kernel_tool_runs(id,peer,turn_id,signature,status,at) VALUES(?,?,?,?, 'running', ?) ON CONFLICT(id) DO NOTHING",
+    ).run(key, peer, turnId, sig, this.now());
+  }
+
   toolRunFinish(key: string, ok: boolean, result: unknown): void {
     this.stmt('UPDATE kernel_tool_runs SET status=?, result=?, at=? WHERE id=?').run(
       ok ? 'done' : 'failed',
@@ -1075,6 +1126,20 @@ export class Store {
       this.now(),
       key,
     );
+  }
+
+  toolRunsInTurn(turnId: string, name: string): { status: string }[] {
+    return this.stmt('SELECT status FROM kernel_tool_runs WHERE turn_id=? AND signature=?').all(
+      turnId,
+      name,
+    ) as unknown as { status: string }[];
+  }
+
+  /** 执行前占位后若工具自身抛错，必须把 running 收成 failed，否则下次重试被永久当成「执行途中断过」。 */
+  toolRunMarkFailed(key: string): void {
+    this.stmt(
+      "UPDATE kernel_tool_runs SET status='failed', result=? WHERE id=? AND status='running'",
+    ).run(JSON.stringify({ text: '执行时抛出异常，未确认完成' }), key);
   }
 
   logTool(turnId: string | null, name: string, args: unknown, summary: string, ok: boolean): void {

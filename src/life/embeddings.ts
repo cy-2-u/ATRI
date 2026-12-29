@@ -2,6 +2,8 @@
  *  向量只影响召回排序：任何失败都降级为纯词面（bigram），聊天主链路
  *  不因此中断；待补语料从数据本身派生（缺嵌入行的语料永远是待补）。 */
 
+import { ipv4Fetch } from '../net.js';
+
 function decodeEmbedding(value: unknown): Float32Array {
   if (Array.isArray(value)) {
     if (!value.length || value.some((n) => typeof n !== 'number' || !Number.isFinite(n)))
@@ -31,7 +33,7 @@ export class EmbeddingClient {
       model?: string;
       timeoutMs?: number;
     },
-    private readonly fetcher: typeof fetch = fetch,
+    private readonly fetcher: typeof fetch = ipv4Fetch,
     now: () => number = Date.now,
   ) {
     this.now = now;

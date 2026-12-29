@@ -68,6 +68,8 @@ export class LifeRuntime {
   private dripRunning = false;
   private maintenanceRunning = false;
   private readonly typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** 正在跑的轮次取消控制器：看门狗强杀或 stop() 时必须真正 abort，否则旧轮次后台继续画/发。 */
+  private activeTurn?: { abort: AbortController; startedAt: number; peer: string; mode: string };
 
   constructor(private readonly d: RuntimeDeps) {
     this.now = d.now ?? Date.now;
@@ -83,7 +85,13 @@ export class LifeRuntime {
   start(): void {
     this.stopped = false;
     // 上次进程被杀留下的 running 轮次与超 30 分钟工具记录回收，避免永远「进行中」
-    this.d.store.reapRunningTurns();
+    const interrupted = this.d.store.reapRunningTurns();
+    for (const t of interrupted) {
+      if (t.kind !== 'chat') continue;
+      // tick 是先删 chat job 再跑轮次：进程中途被杀 chat 拍就彻底丢了；只在他还有话没被回上时补回。
+      if (this.d.store.hasUnansweredIncoming(t.peer))
+        this.d.store.schedule(t.peer, 'chat', this.now() + 2_000);
+    }
     this.d.store.pruneOperational();
     seedCloseness(this.d.store, this.d.settings.get().closeness);
     this.d.bridge.start(this);
@@ -104,6 +112,7 @@ export class LifeRuntime {
     this.watchdog = undefined;
     for (const t of this.typingTimers.values()) clearTimeout(t);
     this.typingTimers.clear();
+    this.activeTurn?.abort.abort(new Error('运行时停止，主动取消当前轮次'));
     await this.d.bridge.stop();
   }
 
@@ -196,9 +205,20 @@ export class LifeRuntime {
           `调度循环超过 ${Math.round((now - this.loopStartedAt) / 1000)}s 未完成，看门狗强制重排`,
         ),
       );
+      // 先真掐断仍在跑的模型流/工具信号，防旧轮次在后台继续产副作用
+      this.activeTurn?.abort.abort(new Error('看门狗判定整轮卡死，强制取消'));
       this.working = false;
       this.dirty = true;
       for (const p of this.peerBusy) this.peerBusy.delete(p);
+      // 卡死轮次可能吃掉过 chat 拍，确认库里还有没有没发的消息；有未回应来信就补排 chat。
+      for (const peer of this.d.store.peers()) {
+        if (
+          !this.d.store.jobs().some((j) => j.peer === peer && j.kind === 'chat') &&
+          this.d.store.hasUnansweredIncoming(peer)
+        ) {
+          this.d.store.schedule(peer, 'chat', now + 1_000);
+        }
+      }
     }
     const jobs = this.d.store.jobs();
     const nextDue = jobs.length ? Math.min(...jobs.map((j) => j.due_at)) : Infinity;
@@ -538,21 +558,64 @@ export class LifeRuntime {
     const startedAt = this.now();
     let totalText = '';
     let turn: { id: string } | undefined;
+    const turnBudgetMs = Math.max(30_000, cfg.turnTimeoutMs);
     // 整轮真实可取消：到 turnTimeoutMs 立刻掐断正在跑的 HTTP 流与沙箱命令，不只检查下一轮
     const turnAbort = new AbortController();
     const turnTimer = setTimeout(
       () => turnAbort.abort(new Error(`整轮思考超过 ${cfg.turnTimeoutMs}ms 超时`)),
-      Math.max(30_000, cfg.turnTimeoutMs),
+      turnBudgetMs,
     );
     turnTimer.unref?.();
+
+    // 正文与工具产出的气泡放到 try 外层声明：超时/异常中断时也能把已做好的话与图落库，不再整批丢光。
+    const emitted: Bubble[] = [];
+    const spokenParts: Bubble[] = [];
+    const enqueuedKeys = new Set<string>();
+    const canSpeak = mode === 'chat' || mode === 'beat';
+    let diarySaved = false;
+    const enqueueProduced = (finalPass: boolean): string => {
+      if (!turn) return '';
+      if (mode === 'diary') {
+        if (!finalPass || diarySaved) return '';
+        diarySaved = true;
+        const diaryText = spokenParts
+          .filter((b) => b.type === 'text')
+          .map((b) => b.text ?? '')
+          .join('\n\n')
+          .trim();
+        if (diaryText && !this.d.store.hasToolInTurn(turn.id, 'write_journal')) {
+          this.d.store.appendEvent(peer, 'diary', { content: diaryText, emotion: 0 }, turn.id);
+        }
+        return '';
+      }
+      if (!canSpeak || (!spokenParts.length && !emitted.length)) return '';
+      const finalBubbles = orderBubbles(spokenParts, emitted).filter((b) => {
+        const key = `${b.type}:${b.text ?? b.path ?? b.slug ?? ''}`;
+        if (enqueuedKeys.has(key)) return false;
+        enqueuedKeys.add(key);
+        return true;
+      });
+      if (!finalBubbles.length) return '';
+      // 微信门/额度检查：beat 门关着时，想说的话存成 unsaid 心事攒着，不丢也不硬撞
+      if (this.d.bridge.doorClosed && mode === 'beat') {
+        for (const b of finalBubbles) {
+          if (b.type === 'text' && b.text)
+            this.d.store.addWorry(peer, { content: b.text.slice(0, 200), unsaid: true }, turn.id);
+        }
+        return '';
+      }
+      this.d.store.enqueueBubbles(peer, turn.id, finalBubbles);
+      return finalBubbles
+        .filter((b) => b.text)
+        .map((b) => b.text)
+        .join(' ');
+    };
+    this.activeTurn = { abort: turnAbort, startedAt, peer, mode };
 
     try {
       turn = this.d.store.beginTurn(peer, mode);
       const { messages } = await this.d.prompt.build(peer, mode, extra);
 
-      const emitted: Bubble[] = [];
-      const spokenParts: Bubble[] = [];
-      const canSpeak = mode === 'chat' || mode === 'beat';
       const ctx: ToolContext = {
         peer,
         turnId: turn.id,
@@ -573,11 +636,27 @@ export class LifeRuntime {
       ];
       const tools = TOOL_DEFS.filter((t) => canSpeak || !dreamOnlyBlocked.includes(t.name));
 
+      const absorbText = (rawText: string, keepNonText: boolean) => {
+        const speech = parseSpeech(rawText || '', (q) => this.d.stickers.resolve(q));
+        void keepNonText;
+        for (const b of speech.bubbles) {
+          if (b.type !== 'text') {
+            // 中间轮内联表情同样保留原位（orderBubbles 统一收敛全文最多 1 个表情）
+            if (b.type === 'sticker') spokenParts.push(b);
+            continue;
+          }
+          if (!b.text) continue;
+          if (spokenParts.some((x) => x.type === 'text' && x.text === b.text)) continue;
+          spokenParts.push(b);
+        }
+      };
+
       const maxRounds = 8;
+      let lastHadToolCalls = false;
       for (let round = 0; round < maxRounds; round++) {
         if (turnAbort.signal.aborted) throw new Error('整轮思考超时，已中断本轮');
         const deadlineAt = Math.min(
-          startedAt + Math.max(30_000, cfg.turnTimeoutMs),
+          startedAt + turnBudgetMs,
           this.now() + Math.max(60_000, cfg.primary.timeoutMs * 2),
         );
         const completion = await this.d.gateway.complete(messages, tools, {
@@ -587,20 +666,10 @@ export class LifeRuntime {
           signal: turnAbort.signal,
         });
 
-        const speech = parseSpeech(completion.text || '', (q) => this.d.stickers.resolve(q));
         // 一边调工具一边说的正文（比如「等我一下 [表情：眨眼]」）连同它的原位表情留住；
         // 表情跨轮统一由 orderBubbles 收敛为全文最多 1 个，图片则只从工具产出或最终轮产出。
-        if (speech.bubbles.length) {
-          for (const b of speech.bubbles) {
-            if (b.type !== 'text') {
-              if (b.type === 'sticker' || !completion.calls.length) spokenParts.push(b);
-              continue;
-            }
-            if (!b.text) continue;
-            if (spokenParts.some((x) => x.type === 'text' && x.text === b.text)) continue;
-            spokenParts.push(b);
-          }
-        }
+        absorbText(completion.text || '', !completion.calls.length);
+        lastHadToolCalls = completion.calls.length > 0;
         if (!completion.calls.length) break;
 
         // 工具多轮往返：assistant 带 calls + 每个工具一条 tool 回执（图放进 tool.images 由 http 层转成 user 视觉块）
@@ -615,6 +684,7 @@ export class LifeRuntime {
           })),
         });
         for (const call of completion.calls) {
+          if (turnAbort.signal.aborted) throw new Error('整轮思考超时，工具调用已中断');
           const out: ToolOutput = await this.d.tools.execute(
             call.name,
             call.arguments,
@@ -632,60 +702,70 @@ export class LifeRuntime {
         }
       }
 
-      // 梦境模式：把日记正文兜底落库（若她没调 write_journal）
-      if (mode === 'diary' && spokenParts.length) {
-        const diaryText = spokenParts
-          .filter((b) => b.type === 'text')
-          .map((b) => b.text ?? '')
-          .join('\n\n')
-          .trim();
-        const alreadyWrote = this.d.store.hasToolInTurn(turn.id, 'write_journal');
-        if (diaryText && !alreadyWrote) {
-          this.d.store.appendEvent(peer, 'diary', { content: diaryText, emotion: 0 }, turn.id);
+      // 跑满工具轮数上限后还想着继续干活：补一次不带工具的收尾调用，别干了活一句话不交代。
+      if (lastHadToolCalls && !turnAbort.signal.aborted) {
+        try {
+          const wrap = await this.d.gateway.complete(messages, [], {
+            purpose: mode === 'chat' ? 'chat' : mode,
+            turnId: turn.id,
+            deadlineAt: Math.min(startedAt + turnBudgetMs, this.now() + 45_000),
+            signal: turnAbort.signal,
+          });
+          absorbText(wrap.text || '', true);
+        } catch (e) {
+          this.d.onError?.(e);
         }
-      } else if ((mode === 'chat' || mode === 'beat') && (spokenParts.length || emitted.length)) {
-        // 保留正文内联表情的原位，再把工具发出的图/文字穿插进来，最多 6 条
-        const finalBubbles = orderBubbles(spokenParts, emitted);
+      }
 
-        // 微信门/额度检查：beat 门关着时，想说的话存成 unsaid 心事攒着，不丢也不硬撞
-        const blockedByDoor = this.d.bridge.doorClosed;
-        if (blockedByDoor && mode === 'beat') {
-          for (const b of finalBubbles) {
-            if (b.type === 'text' && b.text)
-              this.d.store.addWorry(peer, { content: b.text.slice(0, 200), unsaid: true }, turn.id);
-          }
-        } else {
-          // 新消息在思考期间到达：不取消她已写好的气泡，照常入队！
-          this.d.store.enqueueBubbles(peer, turn.id, finalBubbles);
-          totalText = finalBubbles
-            .filter((b) => b.text)
-            .map((b) => b.text)
-            .join(' ');
-          this.d.store.settleMentionedWorries(
-            peer,
-            finalBubbles.filter((b) => b.type === 'text').map((b) => b.text ?? ''),
-            tz,
-          );
-          this.scheduleWorryWake(peer);
-        }
-      } else if (mode === 'beat') {
+      totalText = enqueueProduced(true);
+      if (mode === 'beat' && !totalText && !emitted.length) {
         // 独处安静的一拍也是真实生活
         const self = this.d.store.self();
         if (!self.activity) self.activity = '发了一会儿呆';
         this.d.store.saveSelf(self);
       }
+      if (mode === 'chat' || mode === 'beat') {
+        const allSpoken = orderBubbles(spokenParts, emitted);
+        this.d.store.settleMentionedWorries(
+          peer,
+          allSpoken.filter((b) => b.type === 'text').map((b) => b.text ?? ''),
+          tz,
+        );
+        this.scheduleWorryWake(peer);
+      }
 
-      this.d.store.endTurn(turn!.id, 'done');
+      this.d.store.endTurn(turn.id, 'done');
       this.log(
         `${mode} 完成（${((this.now() - startedAt) / 1000).toFixed(1)}s，正文气泡 ${spokenParts.length} 个）`,
       );
       this.pumpOutbox().catch((e) => this.d.onError?.(e));
       return { bubbles: spokenParts, text: totalText };
     } catch (error) {
+      // 中断/超时前已产出的文字和图照常入队（只补未入队部分），不让一句话都没留下。
+      try {
+        enqueueProduced(false);
+      } catch (flushError) {
+        this.d.onError?.(flushError);
+      }
       const msg = errorMessage(error).slice(0, 400);
-      if (turn) this.d.store.endTurn(turn.id, 'failed', msg);
-      // 连续聊天失败时给她安排一次有退避的重试（不把失败写进对话历史污染上下文）
-      if (mode === 'chat') {
+      if (turn) {
+        this.d.store.endTurn(
+          turn.id,
+          turnAbort.signal.aborted ? 'interrupted' : 'failed',
+          turnAbort.signal.aborted ? undefined : msg,
+        );
+        if (turnAbort.signal.aborted) {
+          this.d.store.appendEvent(
+            peer,
+            'failure',
+            `上一拍思考中断：${msg}（已完成的话/图已照常入队）`,
+            turn.id,
+          );
+        }
+      }
+      // 连续聊天失败时给她安排一次有退避的重试（不把失败写进对话历史污染上下文）；
+      // 超时中断不自动立刻重排 chat，防陷入「反复超时磨稿」死循环（恢复由启动收割与看门狗兜底）。
+      if (mode === 'chat' && !turnAbort.signal.aborted && this.stopped === false) {
         const streak = this.d.store.failedChatStreak(peer);
         const retryDelay = Math.min(180_000, 15_000 * Math.max(1, streak));
         if (streak <= 4) this.d.store.schedule(peer, 'chat', this.now() + retryDelay);
@@ -693,6 +773,7 @@ export class LifeRuntime {
       throw error;
     } finally {
       clearTimeout(turnTimer);
+      if (this.activeTurn?.abort === turnAbort) this.activeTurn = undefined;
       this.peerBusy.delete(peer);
       if (this.peerChatDirty.has(peer)) {
         this.peerChatDirty.delete(peer);
@@ -858,12 +939,26 @@ function dedupeBubbles(list: Bubble[]): Bubble[] {
   }
   return out;
 }
-/** 正文序列（含内联表情）保持原位相对顺序；工具发出的图片插在第一段文字后，
- *  它的 caption 紧跟图片；工具 send_sticker 只在正文没带内联表情时补到末尾（全文最多 1 个表情）。 */
+/** 正文序列（含内联表情）保持原位相对顺序；工具发出的图片跟在正文后（正文为空时也在图片后再放 caption），
+ *  caption 紧跟图片；工具 send_sticker 只在正文没带内联表情时补到末尾（全文最多 1 个表情）。 */
 function orderBubbles(text: Bubble[], extra: Bubble[]): Bubble[] {
-  const body = dedupeBubbles(text).slice(0, 6);
+  // 正文气泡超量时合并尾部而不是 slice 截断：最后一句总结常被工具碎片挤掉，绝不能丢。
+  const deduped = dedupeBubbles(text);
+  const body = deduped.slice(0, 5);
+  const tailText = deduped
+    .slice(5)
+    .filter((b) => b.type === 'text')
+    .map((b) => b.text ?? '')
+    .join('\n\n')
+    .trim();
+  if (tailText) {
+    const last = body.at(-1);
+    if (last && last.type === 'text')
+      body[body.length - 1] = { type: 'text', text: `${last.text}\n\n${tailText}` };
+    else body.push({ type: 'text', text: tailText });
+  }
   const captions = extra.filter((b) => b.type === 'text' && b.text?.trim());
-  const images = dedupeBubbles(extra.filter((b) => b.type === 'image')).slice(0, 2);
+  const images = dedupeBubbles(extra.filter((b) => b.type === 'image')).slice(0, 3);
   const toolStickers = dedupeBubbles(extra.filter((b) => b.type === 'sticker')).slice(0, 1);
 
   const out: Bubble[] = [];
@@ -882,9 +977,9 @@ function orderBubbles(text: Bubble[], extra: Bubble[]): Bubble[] {
     }
   }
   if (!insertedMedia && (images.length || captions.length)) {
-    out.unshift(...captions);
-    out.unshift(...images);
+    out.push(...images);
+    out.push(...captions);
   }
   if (!stickerCount && toolStickers.length) out.push(toolStickers[0]!);
-  return dedupeBubbles(out).slice(0, 6);
+  return dedupeBubbles(out).slice(0, 8);
 }

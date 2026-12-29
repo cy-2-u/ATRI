@@ -3,7 +3,7 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
-import { isPrivateAddress } from '../net.js';
+import { ipv4Fetch, isPrivateAddress } from '../net.js';
 
 /** 联网资料工具：Tavily 搜索与公开网页读取。地址私网拦截、大小与时长
  *  全部有界，动态页面可能读不到——失败时如实报错，不编造结果。 */
@@ -116,13 +116,14 @@ async function fetchPublicPage(
   }
   if (!addresses.length || addresses.some((a) => !isPublicAddress(a.address)))
     throw new Error('该地址不是允许读取的公开网页');
-  const address = addresses[0];
+  const address = addresses.find((a) => a.family === 4) ?? addresses[0]!;
   const result = await new Promise<{ body: string; location?: string; status: number }>(
     (resolve, reject) => {
       const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(
         url,
         {
           signal: combined,
+          autoSelectFamily: false,
           headers: {
             'user-agent': 'ATRI/4.0 (web reader)',
             accept: 'text/html,text/plain,application/json',
@@ -133,7 +134,7 @@ async function fetchPublicPage(
             options?.all
               ? callback(null, [address])
               : callback(null, address.address, address.family)) as any,
-        },
+        } as import('node:https').RequestOptions,
         (response) => {
           if (
             response.statusCode &&
@@ -218,7 +219,7 @@ export function timeRangeParam(freshness?: string): string | undefined {
 export class TavilyWeb implements WebTools {
   constructor(
     private readonly getKey: () => string,
-    private readonly fetcher: typeof fetch = fetch,
+    private readonly fetcher: typeof fetch = ipv4Fetch,
   ) {}
   async search(query: string, freshness?: string, signal?: AbortSignal): Promise<WebResult[]> {
     const apiKey = this.getKey();

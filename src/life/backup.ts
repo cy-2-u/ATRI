@@ -6,6 +6,9 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { WebDavConfig } from '../settings.js';
 import { dayKeyOf, hourOf } from '../time.js';
+import { ipv4Fetch } from '../net.js';
+
+/** WebDAV 客户端可注入 fetch（测试走桩），生产默认走关闭 Happy Eyeballs 的 ipv4Fetch。 */
 import { nestHomeOf } from '../external/sandbox.js';
 
 /** 远端 URL 路径分段编码（保留斜杠结构，中文/空格/#/? 文件名不会被 WebDAV 截断或误解码）。 */
@@ -63,6 +66,7 @@ export class WebDavBackup {
     /** 她的工作目录（compose 部署里窝的 /work 就是它）：作品所在。她的家
      *  在它旁边（nest-home），备份认同一份推导。 */
     private readonly sandboxDir?: string,
+    private readonly fetcher: typeof fetch = ipv4Fetch,
   ) {}
 
   get state(): BackupState {
@@ -251,7 +255,7 @@ export class WebDavBackup {
     let lastError: Error = new Error('未知错误');
     for (let attempt = 0; attempt <= RETRIES; attempt++) {
       try {
-        const res = await fetch(url, {
+        const res = await this.fetcher(url, {
           method,
           headers: { authorization: auth },
           ...(body ? { body: new Uint8Array(body) } : {}),
@@ -286,7 +290,7 @@ export class WebDavBackup {
   private async listBackupDays(url: string, auth: string): Promise<string[]> {
     // 自家网盘：GET 直接给 JSON 日期数组。
     try {
-      const res = await fetch(`${url}/atri-backup/`, {
+      const res = await this.fetcher(`${url}/atri-backup/`, {
         headers: { authorization: auth },
         redirect: 'manual',
         signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -306,7 +310,7 @@ export class WebDavBackup {
       /* 降级 PROPFIND */
     }
     // 标准 WebDAV：PROPFIND 多状态，正则钉死 YYYY-MM-DD 目录。
-    const res = await fetch(`${url}/atri-backup/`, {
+    const res = await this.fetcher(`${url}/atri-backup/`, {
       method: 'PROPFIND',
       headers: { authorization: auth, depth: '1' },
       redirect: 'manual',

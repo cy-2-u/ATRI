@@ -44,7 +44,7 @@ export class Recollection {
     let semantic: { model: string; vector: Float32Array } | undefined;
     if (this.embeddings?.configured && query.trim()) {
       try {
-        const [v] = await this.embeddings.embed([query]);
+        const [v] = await this.embeddings.embed([query], AbortSignal.timeout(8_000));
         if (v) semantic = { model: this.embeddings.model, vector: v };
       } catch {
         /* 降级纯词面召回，不阻塞她思考 */

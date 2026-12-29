@@ -600,8 +600,7 @@ test('盲区 B11：WebDAV 备份用 VACUUM INTO 一致快照（不写主库 wal 
   writeFileSync(join(sandboxDir, '子目录 a', '笔记 #1.txt'), 'hello');
 
   const puts: { url: string; bytes: Buffer }[] = [];
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+  const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
     const u = String(url);
     if (method === 'PUT')
@@ -613,8 +612,7 @@ test('盲区 B11：WebDAV 备份用 VACUUM INTO 一致快照（不写主库 wal 
     if (method === 'GET') return new Response('not json', { status: 404 });
     return new Response('', { status: method === 'MKCOL' ? 201 : 200 });
   }) as typeof fetch;
-  t.after(async () => {
-    globalThis.fetch = origFetch;
+  t.after(() => {
     s.close();
     rmSync(dir, { recursive: true, force: true });
   });
@@ -625,6 +623,7 @@ test('盲区 B11：WebDAV 备份用 VACUUM INTO 一致快照（不写主库 wal 
     () => 'Asia/Shanghai',
     () => {},
     sandboxDir,
+    fakeFetch,
   );
   await backup.run(Date.now(), '2026-12-28');
   assert.ok(

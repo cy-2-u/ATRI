@@ -110,6 +110,11 @@ export function parseSaid(raw: string): string {
   return raw;
 }
 
+function shortDayTime(at: number, tz: string, now: number): string {
+  const label = dayKeyOf(at, tz) === dayKeyOf(now, tz) ? '今天' : '最近';
+  return `${label} ${zoneFormat(tz, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at)}`;
+}
+
 export class PromptBuilder {
   constructor(private readonly d: PromptDeps) {}
 
@@ -216,9 +221,13 @@ export class PromptBuilder {
       .map(chatLine)
       .filter((x): x is NonNullable<typeof x> => Boolean(x));
     const unread = recentSocial
-      .filter((l) => l.dir === 'in' && l.via === 'face')
+      .filter((l) => l.dir === 'in')
       .slice(-3)
-      .map((l) => `${l.who}（当面）：${l.text}`);
+      .map((l) =>
+        l.via === 'face'
+          ? `${l.who}（当面）：${l.text}`
+          : `${l.who}（同学用微信发你的，不是你主人）：${l.text}`,
+      );
     if (nearNames.length || recentSocial.length) {
       lines.push(
         `【身边的人】你在${wb.place}${nearNames.length ? '，身边有' + nearNames.join('、') : ''}。${unread.length ? '刚才有人跟你说：' + unread.join('；') : ''}${
@@ -270,6 +279,25 @@ export class PromptBuilder {
                     ? `想发直接用 send_photo，path 填 ${w.path}`
                     : '想细看用 read_file'
                 }；更多用 find_works 搜）`,
+            )
+            .join('\n')}`,
+        );
+      // 最近刚做的作品固定列两三件：不靠关键词联想碰运气，防刚画完断档/重启后彻底忘了自己画过。
+      const recentWorks = this.d.works
+        .alive(
+          this.d.sandboxRoot,
+          this.d.works
+            .list()
+            .sort((a, b) => b.at - a.at)
+            .slice(0, 3),
+        )
+        .filter((w) => w.kind === 'image' && !hits.some((h) => h.path === w.path));
+      if (recentWorks.length)
+        lines.push(
+          `【你最近刚做好的图】（刚画完的都在这里，就算中断了也能直接用 send_photo 发，不用重画）\n${recentWorks
+            .map(
+              (w) =>
+                `- ${w.path}：${w.desc}（${shortDayTime(w.at, tz, now)}），想发用 send_photo 填这个 path`,
             )
             .join('\n')}`,
         );
@@ -334,9 +362,13 @@ export class PromptBuilder {
           (t) =>
             `${dayKeyOf(t.at, tz) === dayKeyOf(now, tz) ? '今天' : `${localTime(t.at, tz).month}/${localTime(t.at, tz).day}`} ${shortT(t.at)}`,
         );
-      const failedMedia = this.d.store
-        .recentFailedOutbox(now - 24 * 3_600_000)
-        .filter((x) => x.part.type === 'image' || x.part.type === 'sticker');
+      const failedRows = this.d.store.recentFailedOutbox(now - 24 * 3_600_000);
+      const failedMedia = failedRows.filter(
+        (x) => x.part.type === 'image' || x.part.type === 'sticker',
+      );
+      const failedText = failedRows.filter((x) => x.part.type === 'text').slice(0, 4);
+      const unknownText = failedRows.filter((x) => x.status === 'unknown');
+      const interrupted = this.d.store.recentInterruptedWork(peer, now - 6 * 3_600_000);
       lines.push(
         `【投递硬账（数据库记录，最可信，优先于印象）】今天 00:00 到现在你真正发到微信给他的消息共 ${saidToday.length} 条${
           saidToday.length ? `（最近一次在 ${shortT(saidToday.at(-1)!.created_at)}）` : ''
@@ -347,8 +379,23 @@ export class PromptBuilder {
           (failedMedia.length
             ? `注意：近 24 小时有 ${failedMedia.length} 张图片/表情最终没能发到微信（最后一次在 ${shortT(failedMedia[0]!.at)}，原因：${failedMedia[0]!.error}），他那边没收到，别说“图已经发你了”，想给他看就重新用 send_photo 发。`
             : '') +
+          (failedText.length
+            ? `近 24 小时还有 ${failedText.length} 条文字没能发出去（最近一条：「${(failedText[0]!.part.text ?? '').slice(0, 40)}」，原因：${failedText[0]!.error}），这些他也没收到，别当他已经看过。`
+            : '') +
+          (unknownText.length
+            ? `另有 ${unknownText.length} 条消息发送时断线、结果未知（不确定他收没收到，最近一条在 ${shortT(unknownText[0]!.at)}）：不要当他一定看过了，也别原样复读刷屏，先问一句或自然接着聊。`
+            : '') +
           `若被问“早上的消息没发出来”，先核对这条账本再回答，不要猜“半路被吞了”。`,
       );
+      if (interrupted.length)
+        lines.push(
+          `【上一轮干到一半断了】你最近在 ${shortT(interrupted[0]!.at)} 有一轮思考被中断/没正常收尾，那一轮里你已经做过的工具动作有：${interrupted[0]!.tools
+            .slice(0, 5)
+            .map((s) => `「${s}」`)
+            .join(
+              '、',
+            )}。已经画好的图在【你最近刚做好的图】里还在——没发的直接用 send_photo 发，别当没画过又从头画一遍。`,
+        );
     }
 
     // 墙

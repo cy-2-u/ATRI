@@ -106,6 +106,57 @@ const cdnUploadUrl = (cdn: string, uploadParam: string, filekey: string) =>
 const cdnDownloadUrl = (cdn: string, encryptedQueryParam: string) =>
   `${cdn.replace(/\/$/, '')}/download?encrypted_query_param=${encodeURIComponent(encryptedQueryParam)}`;
 
+function retCodeOf(raw: unknown): number | string | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const v = raw as { ret?: unknown; errcode?: unknown };
+  const code = v.ret !== undefined && v.ret !== 0 ? v.ret : v.errcode;
+  if (typeof code === 'number' && code !== 0) return code;
+  if (typeof code === 'string' && code.trim() && Number(code) !== 0) return code;
+  return undefined;
+}
+
+/** 读取响应体并尝试解析 JSON：非 JSON（如网关 HTML 502 页冒充 200）单独报错，
+ *  不混进「连接失败」把确定性的协议异常误标成 uncertain。 */
+async function readJsonBody(
+  response: Response,
+  nonJsonUncertain: boolean,
+): Promise<Record<string, unknown>> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new WechatError('微信接口响应为空', false);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > 4 * 1024 * 1024) {
+        await reader.cancel();
+        throw new WechatError('微信接口响应过大', false);
+      }
+      chunks.push(chunk.value);
+    }
+  } catch (error) {
+    if (error instanceof WechatError) throw error;
+    // 读流中途超时或断连：响应没收全，发送结果确实不确定。
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      throw new Error('not object');
+    return parsed as Record<string, unknown>;
+  } catch {
+    throw new WechatError(
+      `微信接口返回非 JSON 内容（HTTP ${response.status}，疑似网关错误页）`,
+      nonJsonUncertain,
+    );
+  }
+}
+
 export class WechatClient {
   /** typing_ticket 单缓存：联系人是个位数，无需淘汰（TTL 读时判定）。 */
   private typingTicket?: { ticket: string; expiresAt: number };
@@ -147,36 +198,25 @@ export class WechatClient {
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
+      const raw = await readJsonBody(response, sending && response.status >= 500);
       if (!response.ok) {
-        await response.body?.cancel();
+        // 非 2xx 也可能是微信业务拒绝（如 ret=-14 门额度用完）：先读 JSON 拒绝码再报 HTTP。
+        const code = retCodeOf(raw);
+        if (code !== undefined) {
+          throw new WechatError(
+            `微信接口拒绝请求（HTTP ${response.status}，ret ${String(code)}）`,
+            false,
+            Number(code) === -14,
+            Number(code),
+          );
+        }
         throw new WechatError(
-          `微信接口 HTTP ${response.status}`,
+          `微信接口 HTTP ${response.status}${raw ? '（非 JSON 响应）' : ''}`,
           sending && response.status >= 500,
           response.status === 401 || response.status === 403,
         );
       }
-      const reader = response.body?.getReader();
-      if (!reader) throw new WechatError('微信接口响应为空', sending);
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      try {
-        for (;;) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          size += chunk.value.byteLength;
-          if (size > 4 * 1024 * 1024) {
-            await reader.cancel();
-            throw new WechatError('微信接口响应过大', sending);
-          }
-          chunks.push(chunk.value);
-        }
-      } finally {
-        reader.releaseLock();
-      }
-      const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-        throw new WechatError('微信接口响应无效', sending);
-      const value = parsed as Reply;
+      const value = raw as Reply;
       const code = value.ret !== undefined && value.ret !== 0 ? value.ret : value.errcode;
       if (code !== undefined && code !== 0)
         // 拒绝码随错误走：此前一律报「微信接口拒绝请求」，主动推送被

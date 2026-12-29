@@ -14,6 +14,7 @@ import type { WorldSim } from '../life/world.js';
 import { chatLine } from '../life/people.js';
 import { feltIntensity, liveFeelings, minutesUntilFade, renderFeelings } from '../life/mood.js';
 import { dayKeyOf, inSleepWindow, minutesOfDay } from '../time.js';
+import { ipv4Fetch } from '../net.js';
 import { REPLY_PER_DAY } from '../external/tieba.js';
 import type { LifeRuntime } from '../life/runtime.js';
 import type { WebDavBackup } from '../life/backup.js';
@@ -262,7 +263,7 @@ ${signedIn ? `<div id="lightbox" hidden><img alt="朋友圈里的图片" src="">
       const base = emb.baseUrl.replace(/\/+$/, '').replace(/\/embeddings$/, '');
       const url = `${/\/v\d+$/.test(base) ? base : base + '/v1'}/embeddings`;
       const started = Date.now();
-      const res = await fetch(url, {
+      const res = await ipv4Fetch(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${emb.apiKey}` },
         body: JSON.stringify({ model: emb.model, input: ['测试'] }),
@@ -288,7 +289,7 @@ ${signedIn ? `<div id="lightbox" hidden><img alt="朋友圈里的图片" src="">
     const base = ep.baseUrl.replace(/\/+$/, '');
     const v1 = base.endsWith('/v1') ? base : base + '/v1';
     try {
-      const res = await fetch(`${v1}/models`, {
+      const res = await ipv4Fetch(`${v1}/models`, {
         headers: { authorization: `Bearer ${ep.apiKey}` },
         signal: AbortSignal.timeout(20_000),
         redirect: 'error',
@@ -317,7 +318,7 @@ ${signedIn ? `<div id="lightbox" hidden><img alt="朋友圈里的图片" src="">
     if (!base) return { models: [], error: '先填地址' };
     const v1 = base.endsWith('/v1') ? base : base + '/v1';
     try {
-      const res = await fetch(`${v1}/models`, {
+      const res = await ipv4Fetch(`${v1}/models`, {
         headers: { authorization: `Bearer ${key}` },
         signal: AbortSignal.timeout(20_000),
         redirect: 'error',

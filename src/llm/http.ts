@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { causeCode } from '../net.js';
+import { causeCode, ipv4Fetch } from '../net.js';
 import {
   LlmError,
   type Completion,
@@ -663,7 +663,7 @@ export const httpTransport = async (
 
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await ipv4Fetch(url, {
       method: 'POST',
       headers: buildHeaders(endpoint),
       body: JSON.stringify(buildRequestBody(endpoint, messages, tools, maxTokens, options, stream)),

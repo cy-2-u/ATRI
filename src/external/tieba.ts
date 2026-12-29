@@ -39,7 +39,7 @@ export interface TiebaFloor {
 
 /** 各拍共用一份世界：她每次逛吧都抓列表，短 TTL 缓存兜住短时间重复抓。 */
 const FEED_TTL_MS = 10 * 60_000;
-const APP_HOST = 'http://c.tieba.baidu.com';
+const APP_HOST = 'https://c.tieba.baidu.com';
 const CLIENT_VERSION = '12.59.1.0';
 /** App 接口的身份串：curl 直带的 UA 实测通过，保持朴素。 */
 const APP_UA = `bdtb for Android ${CLIENT_VERSION}`;
@@ -510,7 +510,7 @@ export class Tieba {
 
   /** 她的消息中心（c/u/feed/replyme + agreeme）：回复我的与赞我的。两个
    *  App 读接口把 BDUSS 放进签名参数即认登录态（真机实证 GET/表单同收，
-   *  取 GET——与吧列表同一通道）。打开贴吧才拉，频率由她的动作决定；
+   *  传参——一律 POST 表单传，绝不挂 URL query 或走明文 HTTP）。打开贴吧才拉，频率由她的动作决定；
    *  两个接口并发一次拿全，同刻双打由 once 去重。 */
   async notices(): Promise<TiebaNotice[]> {
     this.assertOpen();
@@ -526,18 +526,22 @@ export class Tieba {
   }
 
   /** 消息单接口：error_code 非 0 照常报人话；列表缺省视为空（平台的空
-   *  消息中心就是不返回这个 key）。 */
+   *  消息中心就是不返回这个 key）。BDUSS 走 POST 表单，不挂进 URL query。 */
   private async feedMe(
     path: string,
     bduss: string,
     key: string,
     map: (list: unknown[]) => TiebaNotice[],
   ): Promise<TiebaNotice[]> {
-    const { body } = await this.app(path, {
-      BDUSS: bduss,
-      _client_version: CLIENT_VERSION,
-      _phone_imei: '000000000000000',
-    });
+    const { body } = await this.app(
+      path,
+      {
+        BDUSS: bduss,
+        _client_version: CLIENT_VERSION,
+        _phone_imei: '000000000000000',
+      },
+      { post: true },
+    );
     const data = body as { error_code?: unknown; error_msg?: unknown };
     if (data.error_code !== undefined && Number(data.error_code) !== 0)
       throw new Error(

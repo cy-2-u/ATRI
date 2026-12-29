@@ -35,6 +35,7 @@ function cleanMarkupText(
   resolveSticker?: StickerResolver,
 ): { text: string; inline: Bubble[] } {
   const r = inlineMarkupBubbles(raw, resolveSticker, true);
+
   const texts: string[] = [];
   const inline: Bubble[] = [];
   for (const b of r) {
@@ -50,12 +51,10 @@ function inlineMarkupBubbles(
   resolveSticker?: StickerResolver,
   flatten = false,
 ): Bubble[] {
-  let text = raw
+  const text = stripToolMarkup(raw)
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .replace(/【你在\s*[^】\n]{0,30}通过微信发出】\s*/g, '')
-    .replace(/【他于\s*[^】\n]{0,30}发来】\s*/g, '')
-    .replace(/^```(?:markdown|text|json)?\s*/i, '')
-    .replace(/\s*```$/i, '');
+    .replace(/【他于\s*[^】\n]{0,30}发来】\s*/g, '');
 
   // 所有命中的 [表情：…] 标记都从正文剥除；解析成功的才生成表情 Bubble 占位，绝不外泄协议标记。
   const tokens: { at: number; len: number; bubble?: Bubble }[] = [];
@@ -119,6 +118,14 @@ function inlineMarkupBubbles(
   return out;
 }
 
+/** 剥除模型偶发混进正文的工具调用伪协议（<tool_call>…</tool_call>、DSML/特殊 token）。 */
+function stripToolMarkup(text: string): string {
+  return text
+    .replace(/<\|[^|]{0,40}\|>/g, '')
+    .replace(/<tool_call\b[^>]*>[\s\S]*?<\/tool_call>/gi, '')
+    .replace(/<tool_call\b[^>]*>[\s\S]*$/gi, '');
+}
+
 /** 从截断的 JSON 文本片段里只捞出「完整闭合的字符串字面量」，绝不带出残壳。 */
 function salvageQuotedStrings(fragment: string): string[] {
   const out: string[] = [];
@@ -178,6 +185,38 @@ export function parseSpeech(raw: string, resolveSticker?: StickerResolver): Pars
   let bubbles: Bubble[] = [];
   let working = (raw ?? '').trim();
 
+  // 模型偶发把工具调用协议标签当正文吐出来：整块剥除，绝不能让 <tool_call> 出现在用户微信里。
+  working = stripToolMarkup(working).trim();
+
+  // 顶层 JSON 数组（[{"type":"text","text":"..."}]）同样按气泡信封拆解，不当纯文本外发。
+  const tryParseBubbleArray = (text: string): Bubble[] | undefined => {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (!Array.isArray(parsed)) return undefined;
+      if (!parsed.every((x) => typeof x === 'string' || isRecord(x))) return undefined;
+      const bs = parsed.flatMap((p) => {
+        if (isRecord(p) && 'name' in p && 'arguments' in p) return [];
+        const b = toBubble(p, resolveSticker);
+        return b ? [b] : [];
+      });
+      return bs;
+    } catch {
+      return undefined;
+    }
+  };
+  if (working.startsWith('[')) {
+    const arrStripped = working
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    const bs = tryParseBubbleArray(arrStripped);
+    if (bs) {
+      bubbles = bs;
+      working = '';
+      warnings.push('模型输出了 JSON 数组信封，已拆解为气泡');
+    }
+  }
+
   if (working.startsWith('{') || (working.startsWith('```') && working.includes('{'))) {
     const stripped = working
       .replace(/^```(?:json)?\s*/i, '')
@@ -223,7 +262,26 @@ export function parseSpeech(raw: string, resolveSticker?: StickerResolver): Pars
         warnings.push('模型套了旧 JSON 信封，已自动拆解还原为自然气泡');
         working = '';
       } else if (typeof obj.text === 'string' || typeof obj.content === 'string') {
-        working = String(obj.text ?? obj.content);
+        const singleBubble =
+          obj.type === 'image' || obj.type === 'sticker' || obj.type === 'text'
+            ? toBubble(obj, resolveSticker)
+            : undefined;
+        if (singleBubble) {
+          bubbles = [singleBubble];
+          working = '';
+          warnings.push('模型输出了单个气泡 JSON 对象，已拆解还原');
+        } else {
+          working = String(obj.text ?? obj.content);
+        }
+      } else if (obj.type === 'image' || obj.type === 'sticker') {
+        const singleBubble = toBubble(obj, resolveSticker);
+        if (singleBubble) {
+          bubbles = [singleBubble];
+          working = '';
+          warnings.push('模型输出了单个气泡 JSON 对象，已拆解还原');
+        } else {
+          working = '';
+        }
       } else {
         warnings.push('模型输出了不含正文的 JSON 对象，已拦截避免外发');
         working = '';
@@ -270,8 +328,11 @@ export function parseSpeech(raw: string, resolveSticker?: StickerResolver): Pars
   }
 
   if (!bubbles.length && working) {
-    const segments = working
-      .replace(/```(?:markdown|text)?\s*/gi, '')
+    // 只剥最外层的代码围栏：正文中间正常的 ``` 代码块保留原样，不把内容拼行毁掉。
+    const unfenced = working
+      .replace(/^```(?:markdown|text|json)?\s*\n/i, '')
+      .replace(/\n```\s*$/i, '');
+    const segments = unfenced
       .split(/\n\s*\n+/)
       .map((s) => s.trim())
       .filter(Boolean);
@@ -279,6 +340,15 @@ export function parseSpeech(raw: string, resolveSticker?: StickerResolver): Pars
       if (seg.startsWith('{') && seg.endsWith('}')) {
         try {
           const parsed: unknown = JSON.parse(seg);
+          // 段内若是被模型当文本写进来的工具调用伪 JSON（{"name":"send_photo","arguments":...}），绝不外发
+          if (
+            isRecord(parsed) &&
+            'name' in parsed &&
+            ('arguments' in parsed || 'parameters' in parsed)
+          ) {
+            warnings.push('段内疑似工具调用 JSON，已拦截');
+            continue;
+          }
           const b = toBubble(parsed, resolveSticker);
           if (b) bubbles.push(b);
           else if (!isRecord(parsed) || !('type' in parsed)) {

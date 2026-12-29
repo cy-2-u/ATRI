@@ -11,7 +11,7 @@ import { Readable } from 'node:stream';
 dns.setDefaultResultOrder('ipv4first');
 
 /** 优先取 IPv4 地址，没有 A 记录才回退 IPv6。 */
-const lookupIpv4First: net.LookupFunction = (hostname, _options, callback) => {
+export const lookupIpv4First: net.LookupFunction = (hostname, _options, callback) => {
   dns.lookup(hostname, { all: true }, (err, addrs) => {
     if (err) return callback(err, '', 4);
     const pick = addrs.find((a) => a.family === 4) ?? addrs[0];
@@ -58,24 +58,28 @@ export const ipv4Fetch: typeof fetch = async (input, init) => {
           if (Array.isArray(v)) for (const item of v) h.append(k, item);
           else if (v !== undefined) h.set(k, v);
         }
-        const cleanup = () => signal?.removeEventListener('abort', onAbort);
-        res.on('close', cleanup);
         const body =
           method === 'HEAD' || res.statusCode === 204 || res.statusCode === 304
             ? null
             : (Readable.toWeb(res) as ReadableStream<Uint8Array>);
-        resolve(
-          new Response(body, {
-            status: res.statusCode ?? 200,
-            statusText: res.statusMessage ?? '',
-            headers: h,
-          }),
-        );
+        const response = new Response(body, {
+          status: res.statusCode ?? 200,
+          statusText: res.statusMessage ?? '',
+          headers: h,
+        });
+        // 响应头到达后 signal 若中止，同步掐断响应流（原生 fetch 语义，防 SSE 流悬挂）。
+        const abortStream = () => {
+          if (!res.destroyed) res.destroy(reasonOf(signal));
+          signal?.removeEventListener('abort', abortStream);
+        };
+        if (signal?.aborted) abortStream();
+        else signal?.addEventListener('abort', abortStream, { once: true });
+        res.on('close', () => signal?.removeEventListener('abort', abortStream));
+        resolve(response);
       },
     );
     const onAbort = () => {
-      const reason = signal?.reason ?? new Error('aborted');
-      req.destroy(reason instanceof Error ? reason : new Error(String(reason)));
+      req.destroy(reasonOf(signal));
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     req.on('error', (err) => reject(err));
@@ -83,6 +87,11 @@ export const ipv4Fetch: typeof fetch = async (input, init) => {
     req.end();
   });
 };
+
+function reasonOf(signal?: AbortSignal): Error {
+  const r = signal?.reason;
+  return r instanceof Error ? r : new Error(r === undefined ? 'aborted' : String(r));
+}
 
 export function causeCode(error: unknown): string {
   const chain: unknown[] = [];

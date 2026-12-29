@@ -102,6 +102,7 @@ test('工具层：send_sms 已注册且受通道/权限约束（深夜也可发�
   const people = { knows: () => false } as unknown as People;
   const painter = { configured: false } as unknown as ImagePainter;
   const web = { search: async () => [], open: async () => '' } as never;
+  let smsFetch: typeof fetch | undefined;
   const tools = new ToolBox({
     store,
     memory,
@@ -115,6 +116,7 @@ test('工具层：send_sms 已注册且受通道/权限约束（深夜也可发�
     painter,
     settings,
     now: () => clock,
+    fetcher: (input, init) => smsFetch!(input, init),
   });
   const ctx: ToolContext = {
     peer: PEER,
@@ -172,25 +174,20 @@ test('工具层：send_sms 已注册且受通道/权限约束（深夜也可发�
     'Asia/Shanghai',
   );
   settings.update({ notify: { channel: 'timelynotify', deviceKey: 'test-device-key' } });
-  const origFetch = globalThis.fetch;
   const pushedUrls: string[] = [];
-  globalThis.fetch = (async (input: string | URL | Request) => {
+  smsFetch = (async (input: string | URL | Request) => {
     pushedUrls.push(String(input));
     return new Response('ok', { status: 200 });
   }) as typeof fetch;
-  try {
-    const nightSms = await tools.execute(
-      'send_sms',
-      { content: '半夜想到你了，发条短信' },
-      ctx,
-      noop,
-    );
-    assert.match(nightSms.text, /发出去了/);
-    assert.match(nightSms.text, /这不是微信消息/);
-    assert.equal(pushedUrls.length, 1);
-  } finally {
-    globalThis.fetch = origFetch;
-  }
+  const nightSms = await tools.execute(
+    'send_sms',
+    { content: '半夜想到你了，发条短信' },
+    ctx,
+    noop,
+  );
+  assert.match(nightSms.text, /发出去了/);
+  assert.match(nightSms.text, /这不是微信消息/);
+  assert.equal(pushedUrls.length, 1);
 });
 
 test('记忆向量闭环：dripBackfill 写入记忆向量后，recallSemantic 能命中词面零重合的语义记忆；向量服务挂了降级词面', async (t) => {
