@@ -52,6 +52,8 @@ function inlineMarkupBubbles(
 ): Bubble[] {
   let text = raw
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/【你在\s*[^】\n]{0,30}通过微信发出】\s*/g, '')
+    .replace(/【他于\s*[^】\n]{0,30}发来】\s*/g, '')
     .replace(/^```(?:markdown|text|json)?\s*/i, '')
     .replace(/\s*```$/i, '');
 

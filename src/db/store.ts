@@ -554,6 +554,32 @@ export class Store {
     return rows.map((r) => ({ ...r, part: JSON.parse(r.part) as Bubble }));
   }
 
+  /** 图片/表情因瞬时上传失败退回 pending 重试（保持原 created_at 顺序优先）。 */
+  requeueOutbox(id: string, lastError: string): void {
+    this.stmt(
+      "UPDATE kernel_outbox SET status='pending', last_error=?, claimed_at=NULL WHERE id=? AND status IN ('sending','failed')",
+    ).run(lastError.slice(0, 200), id);
+  }
+
+  /** 某时刻后最终失败（status='failed'）的投递，用于投递硬账如实提醒她。 */
+  recentFailedOutbox(sinceAt: number): { at: number; part: Bubble; error: string }[] {
+    const rows = this.stmt(
+      "SELECT part, last_error, created_at, delivered_at FROM kernel_outbox WHERE status='failed' AND created_at >= ? ORDER BY created_at DESC LIMIT 20",
+    ).all(sinceAt) as unknown as {
+      part: string;
+      last_error: string | null;
+      created_at: number;
+      delivered_at: number | null;
+    }[];
+    return rows
+      .filter((r) => !['门关着未发出', '人工标记失败'].includes(r.last_error || ''))
+      .map((r) => ({
+        at: r.created_at,
+        part: JSON.parse(r.part) as Bubble,
+        error: r.last_error || '投递失败',
+      }));
+  }
+
   /** 乐观领取一条待发件（记录真实领取时刻）。 */
   claimOutbox(id: string): boolean {
     return (

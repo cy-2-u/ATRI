@@ -58,6 +58,8 @@ export class LifeRuntime {
   /** 兜底看门狗：即使某条外部 Promise 卡死或定时器状态异常，每 30s 也能把过期任务重新拉起。 */
   private watchdog?: ReturnType<typeof setInterval>;
   private loopStartedAt = 0;
+  /** 已因 CDN 瞬时上传失败自动重试过一次的图片/表情 outbox id，防无限重发。 */
+  private readonly mediaRetriedIds = new Set<string>();
 
   /** 每 peer 一把逻辑锁：不取消已排队的回复，只在跑完当前轮后接着跑新消息。 */
   private readonly peerBusy = new Set<string>();
@@ -771,6 +773,16 @@ export class LifeRuntime {
                 if (status === 'unknown') {
                   // 标 unknown 但立即尝试放行后续队列（TTL 两分钟后自清理，绝不卡死）
                   this.d.store.finishOutbox(next.id, 'unknown', message);
+                } else if (
+                  (next.part.type === 'image' || next.part.type === 'sticker') &&
+                  /CDN 上传|ETIMEDOUT|ECONNRESET|超时|连接失败/.test(message) &&
+                  this.mediaRetriedIds.size < 64 &&
+                  !this.mediaRetriedIds.has(next.id)
+                ) {
+                  // 图片上传阶段失败时消息必然未送达（不会重复发）：延迟 6s 退回 pending 自动重试一次
+                  this.d.store.requeueOutbox(next.id, message);
+                  this.mediaRetriedIds.add(next.id);
+                  await this.sleep(6_000);
                 } else {
                   this.d.store.finishOutbox(next.id, 'failed', message);
                 }

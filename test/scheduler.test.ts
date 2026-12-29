@@ -319,4 +319,15 @@ test('足迹与工具回执防误导：run_command 非零退出码记 ok=false�
     /记住了（你的印象）/,
     '正文提到同学时 stated 必须自动降级为 interpretation',
   );
+
+  // 前缀防泄漏：模型模仿对话回放标签输出时，必须被硬剥除
+  const { parseSpeech } = await import('../src/life/speech.js');
+  const parsed = parseSpeech(
+    '【你在 今天 18:51 通过微信发出】\n看了，没好看的。\n\n【他于 今天 18:50 发来】\n下一句',
+  );
+  assert.deepEqual(
+    parsed.bubbles.map((b) => b.text),
+    ['看了，没好看的。', '下一句'],
+    '模仿的时间前缀标签必须被剥除，绝不出现在微信正文里',
+  );
 });

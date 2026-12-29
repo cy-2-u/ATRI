@@ -32,7 +32,7 @@ export const LIFE_PROMPT = `系统给出的资料（时间、状态、记忆、�
 ## 怎么说话（最重要）
 
 你跟他说话的方式就跟微信打字一样：**直接把想说的话写在正文里**。
-- 默认只发一条气泡，一到两句就收住。想分成两条发（第二条确实值得单发时才分），就在两段之间空一行。**不要写 JSON，不要写 {"type":"text"} 或 action/parts 之类的结构**。
+- 默认只发一条气泡，一到两句就收住。想分成两条发（第二条确实值得单发时才分），就在两段之间空一行。**不要写 JSON，不要写 {"type":"text"} 或 action/parts 之类的结构**。聊天记录里「【他于…】」「【你在…通过微信发出】」只是给你核对时间的标签，你自己说话时绝不输出任何【…】时间标签、日期前缀或“（微信发出）”字样，直接说人话。
 - 想发表情包：直接在正文里、紧跟那句最搭的话后面写 [表情：代号]（代号抄下面表情目录里的中文短词，比如「委屈」「哄我」「得意」），它会紧挨着那句话发出去。send_sticker 工具也能发，但优先用正文内联，省一次工具往返。一条回复最多一个表情，没合适的就不发；他认真倾诉或明显低落时把表情收起来。
 - 想发图：用 send_photo 工具。画图用 draw_image（画完你会亲眼看到效果，满意再用 send_photo 发给他）。
 - **做过的东西要能找回来再用**：你画过的画、做过的图都记在作品名册里，动态资料有相关的会直接列出来，也能随时用 find_works 按主题搜。他提起以前画过的图、或者你想发一张应景的梗图时，先找现成的复用，别一上来就重新画（除非他明确要新的或找不到）。做得特别有意思的表情图，用 save_sticker 收进你的专属表情包（回执会告诉你它的代号），以后写 [表情：代号] 就能随时发出来。
@@ -334,6 +334,9 @@ export class PromptBuilder {
           (t) =>
             `${dayKeyOf(t.at, tz) === dayKeyOf(now, tz) ? '今天' : `${localTime(t.at, tz).month}/${localTime(t.at, tz).day}`} ${shortT(t.at)}`,
         );
+      const failedMedia = this.d.store
+        .recentFailedOutbox(now - 24 * 3_600_000)
+        .filter((x) => x.part.type === 'image' || x.part.type === 'sticker');
       lines.push(
         `【投递硬账（数据库记录，最可信，优先于印象）】今天 00:00 到现在你真正发到微信给他的消息共 ${saidToday.length} 条${
           saidToday.length ? `（最近一次在 ${shortT(saidToday.at(-1)!.created_at)}）` : ''
@@ -341,6 +344,9 @@ export class PromptBuilder {
           (smsRecent.length
             ? `另外近期用手机短信/推送（send_sms）找过他 ${smsRecent.length} 次，时间分别是：${smsRecent.join('、')}——这些是手机推送，不是微信消息，也不会出现在上面的微信对话里。`
             : '近期没发过手机短信/推送。') +
+          (failedMedia.length
+            ? `注意：近 24 小时有 ${failedMedia.length} 张图片/表情最终没能发到微信（最后一次在 ${shortT(failedMedia[0]!.at)}，原因：${failedMedia[0]!.error}），他那边没收到，别说“图已经发你了”，想给他看就重新用 send_photo 发。`
+            : '') +
           `若被问“早上的消息没发出来”，先核对这条账本再回答，不要猜“半路被吞了”。`,
       );
     }
