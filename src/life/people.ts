@@ -72,10 +72,14 @@ export function speakIntent(args: {
   if (hour < 8) return undefined;
   if (last?.dir === 'out' && last.via === 'text') {
     const waited = now - last.at;
-    if (waited < REPLY_DELAY_MS || waited > GIVE_UP_MS) return undefined;
-    return random() < (chat.reply ?? 0.75) * REPLY_PER_BEAT * Math.exp(-waited / REPLY_DECAY_MS)
-      ? 'reply'
-      : undefined;
+    // 4 分钟内不秒回；4 分钟到 6 小时之间按概率回她这条微信；
+    // 超过 6 小时（GIVE_UP_MS）是「这条翻篇不再等回复」，落回下面另起话头分支——
+    // 绝不能 return undefined 把对方永久判成不再主动开口。
+    if (waited < REPLY_DELAY_MS) return undefined;
+    if (waited <= GIVE_UP_MS)
+      return random() < (chat.reply ?? 0.75) * REPLY_PER_BEAT * Math.exp(-waited / REPLY_DECAY_MS)
+        ? 'reply'
+        : undefined;
   }
   // 当面说过的话当场就回过了（或没接）：没有待回的信，只看话头还热不热。
   if (last && now - last.at < (near ? FACE_GAP_MS : THREAD_GAP_MS)) return undefined;

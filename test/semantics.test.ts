@@ -13,6 +13,7 @@ import { ToolBox } from '../src/life/tools.js';
 import { WorkIndex } from '../src/life/works.js';
 import { PromptBuilder } from '../src/life/prompt.js';
 import { evolveCloseness } from '../src/life/relation.js';
+import { speakIntent } from '../src/life/people.js';
 import { heart, outreachFacts, remainingQuota, WECHAT_QUOTA } from '../src/life/heart.js';
 import type { People } from '../src/life/people.js';
 import type { ImagePainter } from '../src/media/image.js';
@@ -339,5 +340,29 @@ test('工具与设置边角：noteFocus 连续同类只记一次；日记检索�
     (env.store.db.prepare('SELECT COUNT(*) n FROM kernel_outbox').get() as { n: number }).n,
     0,
     '超期 unknown 投递单应一并清理',
+  );
+});
+
+test('同学社交开口：微信发出去超过 6 小时没回只是翻篇，不会把对方永久判成不再主动开口', () => {
+  const base = {
+    near: false,
+    now: Date.UTC(2026, 11, 29, 10, 0, 0), // 18:00 +8
+    hour: 18,
+    chat: { reply: 0.9, initiate: 1, style: '正常' },
+    random: () => 0.01,
+  };
+  const mk = (ageMs: number) => ({
+    dir: 'out' as const,
+    who: '妈妈',
+    text: '吃了吗',
+    via: 'text' as const,
+    at: base.now - ageMs,
+  });
+  assert.equal(speakIntent({ ...base, last: mk(2 * 60_000) }), undefined, '2 分钟内不秒回');
+  assert.equal(speakIntent({ ...base, last: mk(30 * 60_000) }), 'reply', '30 分钟后对方回她这条');
+  assert.equal(
+    speakIntent({ ...base, last: mk(36 * 3_600_000) }),
+    'start',
+    '超 6h 应翻篇并允许重新起头，而不是永久禁言',
   );
 });
