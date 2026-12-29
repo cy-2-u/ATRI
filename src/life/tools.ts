@@ -35,6 +35,8 @@ export interface ToolContext {
 export interface ToolOutput {
   text: string;
   images?: string[];
+  /** 内部结算成败标记（不改回执正文）：如 run_command 退出码非 0 时记 false，让足迹账本如实显示没做成。 */
+  ok?: boolean;
 }
 
 /** 工具侧顺手产出的气泡（send_photo / send_sticker / draw_image 勾选发送）。 */
@@ -77,7 +79,7 @@ export const TOOL_DEFS: ToolDef[] = [
           type: 'string',
           enum: ['stated', 'interpretation', 'identity'],
           description:
-            'stated=他亲口说的；interpretation=你的观察推断；identity=定义你是谁的核心认识',
+            'stated=仅限主人在微信/手机短信里亲口说的（同学周言、林小雨说的话不算）；interpretation=你的观察推断（包括同学告诉你的事、你自己总结的规律）；identity=定义你是谁的核心认识',
         },
         importance: s('number', '0–1，长期偏好/约定接近 1，随口一提 0.3 左右'),
         emotion: s('number', '-1 到 1，想起这件事的情绪色彩'),
@@ -264,7 +266,8 @@ export const TOOL_DEFS: ToolDef[] = [
   },
   {
     name: 'read_file',
-    description: '读你工作目录里的文件；如果是图片并且你有眼睛，会直接看到画面。',
+    description:
+      '读你工作目录里的文件；如果是图片，画面会直接附在回执后面让你亲眼看到（你有眼睛，直接看画面本身）。',
     parameters: objSchema({ path: s('string', '文件路径') }, ['path']),
   },
   {
@@ -463,8 +466,11 @@ export class ToolBox {
         case 'remember': {
           const content = textArg(args.content, 'content');
           const gist = str(args.gist).trim() || content.slice(0, 24);
-          const kind =
+          let kind: 'stated' | 'interpretation' | 'identity' =
             args.kind === 'stated' || args.kind === 'identity' ? args.kind : 'interpretation';
+          // 防串世界：正文提到同学/室友时，不允许标成“他亲口说的 stated”，自动降为 interpretation
+          if (kind === 'stated' && /周言|林小雨|陈默|同学|室友/.test(content))
+            kind = 'interpretation';
           const m = this.d.memory.remember(ctx.peer, {
             content: clipText(content, 1800),
             gist: clipText(gist, 120),
@@ -826,6 +832,7 @@ export class ToolBox {
               `退出码 ${res.code}${timedOut ? `（超过 ${Math.round(timeoutMs / 1000)}s 超时已终止）` : ''}，耗时 ${(res.durationMs / 1000).toFixed(1)}s\n${body}${hint}`,
               6000,
             ),
+            ...(res.ok && !timedOut ? {} : { ok: false }),
           };
           this.noteFocus('code', '在电脑上捣鼓东西');
           break;
@@ -854,7 +861,7 @@ export class ToolBox {
               if (mime?.startsWith('image/')) {
                 out = ctx.vision
                   ? {
-                      text: `打开了 ${f.path}（这就是它的画面）：`,
+                      text: `打开了 ${f.path}，下面附图就是它的真实画面（直接用眼睛看画面本身，不用跑像素脚本猜）：`,
                       images: [`data:${mime};base64,${f.bytes.toString('base64')}`],
                     }
                   : {
@@ -1143,11 +1150,12 @@ export class ToolBox {
           };
       }
 
+      const ok = out.ok !== false;
       if (sideEffect) {
         this.d.store.toolRunStart(ledgerKey, ctx.peer, ctx.turnId, name);
-        this.d.store.toolRunFinish(ledgerKey, true, out);
+        this.d.store.toolRunFinish(ledgerKey, ok, out);
       }
-      this.d.store.logTool(ctx.turnId, name, args, out.text.slice(0, 160), true);
+      this.d.store.logTool(ctx.turnId, name, args, out.text.slice(0, 160), ok);
       return out;
     } catch (error) {
       const message = errorMessage(error);

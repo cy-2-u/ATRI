@@ -245,3 +245,78 @@ test('上下文防幻觉：对话带来源时间戳、投递硬账反映当天�
     '今天的生活块不能混入昨晚或早上的旧事',
   );
 });
+
+test('足迹与工具回执防误导：run_command 非零退出码记 ok=false、read_file 回执明确有画面、同学的话不许标 stated', async (t) => {
+  const { ToolBox } = await import('../src/life/tools.js');
+  const { Recollection } = await import('../src/life/memory.js');
+  const clock = Date.now();
+  const dir = mkdtempSync(join(tmpdir(), 'atri-tb-'));
+  const store = new Store(join(dir, 'atri.db'), () => clock);
+  store.ensurePeer(PEER);
+  const settings = new Settings(store, '你叫亚托莉。');
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const png1x1 = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const sandbox = {
+    enabled: true,
+    run: async () => ({
+      ok: false,
+      code: 1,
+      stdout: '',
+      stderr: 'ModuleNotFoundError',
+      timedOut: false,
+      durationMs: 100,
+    }),
+    readFile: async (p: string) => ({ path: p, bytes: png1x1 }),
+  };
+  const memory = new Recollection(store, () => clock);
+  const tools = new ToolBox({
+    store,
+    settings,
+    sandbox: sandbox as never,
+    memory,
+    works: undefined,
+  } as never);
+  const ctx = {
+    peer: PEER,
+    turnId: 'turn-tb-1',
+    vision: true,
+    canSpeak: true,
+    tz: 'Asia/Shanghai',
+    now: () => clock,
+  };
+
+  const r1 = await tools.execute(
+    'run_command',
+    { command: 'python3 -c "import numpy"' },
+    ctx,
+    () => {},
+  );
+  assert.equal(r1.ok, false, 'run_command 非零退出码应带内部 ok=false');
+  const recent = store.recentTools(5);
+  assert.equal(recent[0]?.ok, 0, '足迹账本 run_command 失败必须落 ok=0');
+  assert.match(String(recent[0]?.summary), /退出码 1/);
+
+  const r2 = await tools.execute('read_file', { path: 'pictures/a.png' }, ctx, () => {});
+  assert.ok(r2.images?.length === 1, '有眼睛时 read_file 图片必须附图');
+  assert.match(r2.text, /下面附图就是它的真实画面/);
+  assert.ok(!r2.text.includes('这就是它的画面'));
+
+  const r3 = await tools.execute(
+    'remember',
+    { content: '周言当面答应周五陪她过英语', gist: '周言周五对英语', kind: 'stated' },
+    ctx,
+    () => {},
+  );
+  assert.match(
+    r3.text,
+    /记住了（你的印象）/,
+    '正文提到同学时 stated 必须自动降级为 interpretation',
+  );
+});
