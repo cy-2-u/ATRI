@@ -4,33 +4,37 @@ import https from 'node:https';
 import net from 'node:net';
 import { Readable } from 'node:stream';
 
-// Node 24 默认开启 Happy Eyeballs（autoSelectFamily），在只有 IPv4 路由、
-// IPv6 地址结构可达却全部黑洞的环境（如本机容器网络）里，竞速会让 fetch /
-// https.request 每次都在 ~2.26s 报 ETIMEDOUT（curl 正常）。这里先调整全局顺序，
-// 并对非流式出站请求提供关闭 autoSelectFamily 且优先 IPv4 的 ipv4Fetch。
+// Node 24 的 Happy Eyeballs 会在 IPv6 黑洞环境里制造固定的连接延迟。
+// 新版所有出站适配器统一使用这个传输层，优先 IPv4 并关闭地址族竞速。
 dns.setDefaultResultOrder('ipv4first');
 
-/** 优先取 IPv4 地址，没有 A 记录才回退 IPv6。 */
 export const lookupIpv4First: net.LookupFunction = (hostname, _options, callback) => {
-  dns.lookup(hostname, { all: true }, (err, addrs) => {
-    if (err) return callback(err, '', 4);
-    const pick = addrs.find((a) => a.family === 4) ?? addrs[0];
-    if (!pick) return callback(new Error(`DNS 无解析结果：${hostname}`), '', 4);
-    callback(null, pick.address, pick.family);
+  dns.lookup(hostname, { all: true }, (error, addresses) => {
+    if (error) return callback(error, '', 4);
+    const selected = addresses.find((address) => address.family === 4) ?? addresses[0];
+    if (!selected) return callback(new Error(`DNS 无解析结果：${hostname}`), '', 4);
+    callback(null, selected.address, selected.family);
   });
 };
 
-/** 与 fetch 兼容、但走关闭 Happy Eyeballs 的 node:https/http 请求（支持流式响应与 AbortSignal）。 */
-export const ipv4Fetch: typeof fetch = async (input, init) => {
-  const reqUrl = input instanceof Request ? input.url : String(input);
-  const url = new URL(reqUrl);
+function abortReason(signal?: AbortSignal): Error {
+  const reason = signal?.reason;
+  return reason instanceof Error ? reason : new Error(reason === undefined ? 'aborted' : String(reason));
+}
+
+async function requestWithLookup(
+  input: string | URL | Request,
+  init: RequestInit | undefined,
+  lookup: net.LookupFunction,
+): Promise<Response> {
+  const requestUrl = input instanceof Request ? input.url : String(input);
+  const url = new URL(requestUrl);
   const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
-  const rawBody =
-    init?.body !== undefined && init.body !== null
-      ? Buffer.from(await new Response(init.body).arrayBuffer())
-      : input instanceof Request && input.body
-        ? Buffer.from(await input.arrayBuffer())
-        : undefined;
+  const body = init?.body !== undefined && init.body !== null
+    ? Buffer.from(await new Response(init.body).arrayBuffer())
+    : input instanceof Request && input.body
+      ? Buffer.from(await input.arrayBuffer())
+      : undefined;
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
   signal?.throwIfAborted();
 
@@ -39,66 +43,77 @@ export const ipv4Fetch: typeof fetch = async (input, init) => {
   new Headers(rawHeaders).forEach((value, key) => {
     headers[key] = value;
   });
-  if (rawBody && headers['content-length'] === undefined)
-    headers['content-length'] = String(rawBody.byteLength);
+  if (body && headers['content-length'] === undefined) headers['content-length'] = String(body.byteLength);
 
   const transport = url.protocol === 'http:' ? http : https;
   return new Promise<Response>((resolve, reject) => {
-    const req = transport.request(
+    const request = transport.request(
       url,
-      {
-        method,
-        headers,
-        autoSelectFamily: false,
-        lookup: lookupIpv4First,
-      } as https.RequestOptions,
-      (res) => {
-        const h = new Headers();
-        for (const [k, v] of Object.entries(res.headers)) {
-          if (Array.isArray(v)) for (const item of v) h.append(k, item);
-          else if (v !== undefined) h.set(k, v);
+      { method, headers, autoSelectFamily: false, lookup } as https.RequestOptions,
+      (response) => {
+        const responseHeaders = new Headers();
+        for (const [key, value] of Object.entries(response.headers)) {
+          if (Array.isArray(value)) for (const item of value) responseHeaders.append(key, item);
+          else if (value !== undefined) responseHeaders.set(key, value);
         }
-        const body =
-          method === 'HEAD' || res.statusCode === 204 || res.statusCode === 304
-            ? null
-            : (Readable.toWeb(res) as ReadableStream<Uint8Array>);
-        const response = new Response(body, {
-          status: res.statusCode ?? 200,
-          statusText: res.statusMessage ?? '',
-          headers: h,
+        const responseBody = method === 'HEAD' || response.statusCode === 204 || response.statusCode === 304
+          ? null
+          : (Readable.toWeb(response) as ReadableStream<Uint8Array>);
+        const result = new Response(responseBody, {
+          status: response.statusCode ?? 200,
+          statusText: response.statusMessage ?? '',
+          headers: responseHeaders,
         });
-        // 响应头到达后 signal 若中止，同步掐断响应流（原生 fetch 语义，防 SSE 流悬挂）。
         const abortStream = () => {
-          if (!res.destroyed) res.destroy(reasonOf(signal));
+          if (!response.destroyed) response.destroy(abortReason(signal));
           signal?.removeEventListener('abort', abortStream);
         };
         if (signal?.aborted) abortStream();
         else signal?.addEventListener('abort', abortStream, { once: true });
-        res.on('close', () => signal?.removeEventListener('abort', abortStream));
-        resolve(response);
+        response.on('close', () => signal?.removeEventListener('abort', abortStream));
+        resolve(result);
       },
     );
-    const onAbort = () => {
-      req.destroy(reasonOf(signal));
-    };
+    const onAbort = () => request.destroy(abortReason(signal));
     signal?.addEventListener('abort', onAbort, { once: true });
-    req.on('error', (err) => reject(err));
-    if (rawBody?.length) req.write(rawBody);
-    req.end();
+    request.on('error', (error) => {
+      signal?.removeEventListener('abort', onAbort);
+      reject(error);
+    });
+    if (body?.length) request.write(body);
+    request.end();
   });
-};
+}
 
-function reasonOf(signal?: AbortSignal): Error {
-  const r = signal?.reason;
-  return r instanceof Error ? r : new Error(r === undefined ? 'aborted' : String(r));
+export const ipv4Fetch: typeof fetch = (input, init) => requestWithLookup(input, init, lookupIpv4First);
+
+/** 读取模型返回的图片等不可信 URL：先解析所有地址并拒绝私网，再把同一地址钉死到连接，避免 DNS 竞态 SSRF。 */
+export async function publicIpv4Fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  const requestUrl = input instanceof Request ? input.url : String(input);
+  const url = new URL(requestUrl);
+  const hostname = url.hostname.replace(/^\[|\]$/g, '');
+  const addresses = net.isIP(hostname)
+    ? [{ address: hostname, family: net.isIP(hostname) }]
+    : await new Promise<Array<{ address: string; family: number }>>((resolve, reject) => {
+        dns.lookup(hostname, { all: true }, (error, values) => {
+          if (error) reject(error);
+          else resolve(values);
+        });
+      });
+  if (!addresses.length || addresses.some((item) => isPrivateAddress(item.address)))
+    throw new Error('该地址不是允许读取的公开地址');
+  const selected = addresses.find((item) => item.family === 4) ?? addresses[0]!;
+  const pinned: net.LookupFunction = (_host, _options, callback) =>
+    callback(null, selected.address, selected.family);
+  return requestWithLookup(input, init, pinned);
 }
 
 export function causeCode(error: unknown): string {
   const chain: unknown[] = [];
-  let cur: unknown = error;
-  for (let i = 0; i < 4 && cur; i++) {
-    chain.push(cur);
-    cur = (cur as { cause?: unknown })?.cause;
+  let current: unknown = error;
+  for (let index = 0; index < 4 && current; index++) {
+    chain.push(current);
+    current = (current as { cause?: unknown })?.cause;
   }
   for (const item of chain) {
     const code = (item as { code?: unknown } | null)?.code;
@@ -108,37 +123,19 @@ export function causeCode(error: unknown): string {
 }
 
 export function isPrivateAddress(ip: string): boolean {
-  const addr = ip.replace(/^::ffff:/i, '');
-  if (net.isIPv4(addr)) {
-    const parts = addr.split('.').map(Number);
-    const [a = 0, b = 0] = parts;
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      a >= 224
-    );
+  const address = ip.replace(/^::ffff:/i, '');
+  if (net.isIPv4(address)) {
+    const [a = 0, b = 0] = address.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+      || (a === 100 && b >= 64 && b <= 127) || a >= 224;
   }
-  const lower = addr.toLowerCase();
-  return (
-    lower === '::1' ||
-    lower === '::' ||
-    lower.startsWith('fc') ||
-    lower.startsWith('fd') ||
-    lower.startsWith('fe8') ||
-    lower.startsWith('fe9') ||
-    lower.startsWith('fea') ||
-    lower.startsWith('feb')
-  );
+  const lower = address.toLowerCase();
+  return lower === '::1' || lower === '::' || lower.startsWith('fc') || lower.startsWith('fd')
+    || lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb');
 }
 
 export function isPrivateHostLiteral(hostname: string): boolean {
   const clean = hostname.replace(/^\[|\]$/g, '');
-  return net.isIP(clean) !== 0
-    ? isPrivateAddress(clean)
-    : clean === 'localhost' || clean.endsWith('.local');
+  return net.isIP(clean) !== 0 ? isPrivateAddress(clean) : clean === 'localhost' || clean.endsWith('.local');
 }

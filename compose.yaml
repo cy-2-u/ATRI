@@ -1,45 +1,35 @@
-# 自托管模板（docker 引擎）：按需改路径与端口。密码不入库——
-# 在 .env 里设置 ADMIN_PASSWORD（至少 12 位）；未设置时首启生成到
-# 数据目录 admin-secret.txt。
-# 沙箱执行经引擎 socket 起「她的窝」容器，镜像无需特权。
 services:
-  atri:
-    build: .
-    image: atri:local
-    restart: unless-stopped
-    user: node # uid 1000，非 root
-    group_add: ['112'] # docker.sock 的宿主组（因机器而异：stat -c %g /var/run/docker.sock）
-    cap_drop: [ALL]
+  little-life:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: little-life
+    env_file:
+      - .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      DATA_DIR: /data
+      COOKIE_SECURE: "true"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - life-data:/data
     read_only: true
     tmpfs:
-      - /tmp:rw,nosuid,size=64m
+      - /tmp
+    init: true
+    restart: unless-stopped
     security_opt:
-      - no-new-privileges
-    env_file: .env
-    environment:
-      # 容器内路径固定跟着上面的数据卷走；覆盖 .env 里可能填的宿主路径，
-      # 否则程序会去写容器里不存在的目录。
-      ATRI_DATA_DIR: /data
-      ATRI_SANDBOX_DIR: /data/sandbox
-      ATRI_BIND: 0.0.0.0
-      ATRI_PORT: 3000
-      # 她的窝：配置镜像即启用常驻容器执行——固定名 atri-sandbox、崩溃
-      # 自拉起、cap 全卸 + pids/内存/CPU 三限。WORKS 是窝的 /work 在宿主上
-      # 的真实路径，必须就是数据目录下的 sandbox/（她的工作目录），属主
-      # 1000:1000——窝与文件工具才看的是同一份。她的家挂的是工作目录旁边
-      # 的 nest-home/（自动推导，不用另配）：镜像更新时窝自动重建，她的文件
-      # 和 pip 装进家的包都还在。
-      ATRI_SANDBOX_IMAGE: ${ATRI_SANDBOX_IMAGE:-atri:local}
-      ATRI_SANDBOX_WORKS: ${ATRI_SANDBOX_WORKS:-${ATRI_HOST_DATA_DIR:-/srv/atri/data}/sandbox}
-      DOCKER_HOST: unix:///var/run/docker.sock
-    ports:
-      - '${ATRI_BIND:-127.0.0.1}:${ATRI_PORT:-3000}:3000'
-    volumes:
-      - ${ATRI_HOST_DATA_DIR:-/srv/atri/data}:/data
-      - /var/run/docker.sock:/var/run/docker.sock
-    logging:
-      driver: json-file
-      options:
-        max-size: '10m'
-        max-file: '3'
-    stop_grace_period: 45s
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  life-data:

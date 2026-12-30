@@ -1,34 +1,21 @@
 {
-  "name": "atri",
-  "version": "7.0.0",
+  "name": "little-life",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=24.0.0"
   },
   "scripts": {
-    "dev": "node --env-file-if-exists=.env --import tsx src/index.ts",
-    "start": "node --env-file-if-exists=.env dist/index.js",
-    "build": "node scripts/build.mjs",
-    "typecheck": "tsc --noEmit",
+    "dev": "node --env-file-if-exists=.env --import tsx src/main.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node --env-file-if-exists=.env dist/main.js",
+    "typecheck": "tsc -p tsconfig.check.json",
     "test": "node --import tsx --test test/*.test.ts",
-    "format": "prettier --write .",
-    "format:check": "prettier --check .",
-    "check": "npm run typecheck && npm run format:check && npm test && npm run build",
-    "migrate": "node --import tsx scripts/migrate-from-v6.ts",
-    "backup": "node --import tsx scripts/backup.ts",
-    "restore": "node --import tsx scripts/restore.ts",
-    "simulate": "node --import tsx scripts/simulate-life.ts"
-  },
-  "dependencies": {
-    "fastify": "^5.6.0",
-    "qrcode": "^1.5.4"
+    "check": "npm run typecheck && npm test && npm run build"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
-    "@types/qrcode": "^1.5.5",
-    "esbuild": "^0.25.0",
-    "prettier": "^3.9.10",
     "tsx": "^4.20.0",
     "typescript": "^5.9.3"
   }

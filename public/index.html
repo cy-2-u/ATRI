@@ -3,868 +3,155 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light" />
-    <title>ATRI · 与她有关的一切</title>
-    <link rel="icon" href="/atri.webp" type="image/webp" />
-    <link rel="stylesheet" href="/app.css" />
+    <meta name="theme-color" content="#f3f0ea" />
+    <title>小栖 · 生活中</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" defer></script>
   </head>
   <body>
-    <main id="login" class="login">
-      <img class="login-art" src="/atri.webp" alt="亚托莉" />
-      <form id="login-form" class="login-card">
-        <h1>ATRI</h1>
-        <p class="login-sub">她醒着，等你回来。</p>
-        <label class="field">
-          <span>管理密码</span>
-          <input id="password" type="password" autocomplete="current-password" required />
-        </label>
-        <button class="btn primary block" type="submit">进入</button>
-      </form>
-    </main>
+    <section class="login-screen" id="login-screen" aria-labelledby="login-title">
+      <div class="login-card">
+        <div class="brand-mark" aria-hidden="true">栖</div>
+        <p class="eyebrow">A SMALL LIFE, KEPT CLOSE</p>
+        <h1 id="login-title">她在这里。</h1>
+        <p class="login-copy">不是一段临时对话。心情、记忆和日子都会留在本地的生活账本里。</p>
+        <form id="login-form" class="login-form">
+          <label for="password">进入生活空间</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" placeholder="管理密码" required />
+          <button class="button button-primary" type="submit">打开</button>
+          <p class="form-error" id="login-error" role="alert"></p>
+        </form>
+        <p class="setup-hint hidden" id="setup-hint">还没有设置管理密码。请先在服务的 <code>.env</code> 中填写 <code>ADMIN_PASSWORD</code>。</p>
+      </div>
+    </section>
 
-    <div id="dashboard" class="app" hidden>
+    <div class="app hidden" id="app">
       <header class="topbar">
-        <div class="brand">
-          <img src="/atri.webp" alt="" />
-          <span>ATRI</span>
-        </div>
-        <button
-          id="connection"
-          class="pill"
-          type="button"
-          data-drawer="drawer-connection"
-          aria-haspopup="dialog"
-          aria-controls="drawer-connection"
-        >
-          <span class="pill-dot" aria-hidden="true"></span>
-          <span id="connection-text">管理空间</span>
-        </button>
-        <div class="topbar-actions">
-          <button
-            id="issues-bell"
-            class="icon-btn"
-            type="button"
-            data-drawer="drawer-issues"
-            aria-haspopup="dialog"
-            aria-controls="drawer-issues"
-            aria-label="待处理事项"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-            </svg>
-            <span id="issues-count" class="bell-badge" hidden></span>
-          </button>
-          <button id="logout" class="icon-btn" type="button" aria-label="退出登录">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-              <path d="m16 17 5-5-5-5" />
-              <path d="M21 12H9" />
-            </svg>
-          </button>
+        <a class="wordmark" href="/" aria-label="小栖首页"><span class="wordmark-icon">栖</span><span>小栖 <small>她的生活</small></span></a>
+        <div class="top-actions">
+          <span class="status-chip"><i class="status-dot"></i><span id="presence">刚刚在这里</span></span>
+          <span class="refresh-state" id="refresh-state" role="alert"></span>
+          <button class="button button-soft hidden" id="refresh-button" type="button">重新加载</button>
+          <button class="button button-soft" id="think-button" type="button">给她一点独处时间</button>
+          <button class="icon-button" id="logout-button" type="button" aria-label="退出登录" title="退出">↗</button>
         </div>
       </header>
 
-      <div id="offline-banner" class="offline-banner" hidden>
-        连接中断，正在重试——她还在，别担心。
-      </div>
-
-      <nav id="nav" class="nav" role="tablist" aria-label="功能导航">
-        <button
-          class="nav-item selected"
-          id="tab-chat"
-          role="tab"
-          data-tab="chat"
-          aria-selected="true"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8z"
-            />
-          </svg>
-          <span>对话</span>
-        </button>
-        <button
-          class="nav-item"
-          id="tab-journal"
-          role="tab"
-          data-tab="journal"
-          aria-selected="false"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
-            <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
-          </svg>
-          <span>内心</span>
-        </button>
-        <button
-          class="nav-item"
-          id="tab-persona"
-          role="tab"
-          data-tab="persona"
-          aria-selected="false"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-            <circle cx="12" cy="7" r="4" />
-          </svg>
-          <span>人设</span>
-        </button>
-        <button
-          class="nav-item"
-          id="tab-stickers"
-          role="tab"
-          data-tab="stickers"
-          aria-selected="false"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="10" />
-            <path d="M8 14s1.5 2 4 2 4-2 4-2" />
-            <path d="M9 9h.01M15 9h.01" />
-          </svg>
-          <span>表情</span>
-        </button>
-        <a
-          class="nav-item"
-          href="/wall"
-          target="_blank"
-          rel="noopener"
-          title="留言墙（新标签打开）"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-            <circle cx="8.5" cy="8.5" r="1.5" />
-            <path d="m21 15-5-5L5 21" />
-          </svg>
-          <span>墙</span>
-        </a>
-        <button class="nav-item" id="tab-system" role="tab" data-tab="system" aria-selected="false">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="3" />
-            <path
-              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
-            />
-          </svg>
-          <span>系统</span>
-        </button>
-      </nav>
-
-      <div id="views" class="main">
-        <!-- 对话 -->
-        <section
-          id="view-chat"
-          class="view chat-view"
-          data-panel="chat"
-          role="tabpanel"
-          aria-labelledby="tab-chat"
-          hidden
-        >
-          <div class="chat-main">
-            <div id="chat-head" class="chat-head">
-              <img class="chat-head-avatar" src="/atri.webp" alt="" />
-              <div class="chat-head-info">
-                <span id="chat-head-name" class="chat-head-name">亚托莉</span>
-                <span id="chat-head-sub" class="chat-head-sub"></span>
-              </div>
-              <span id="chat-head-state" class="her-state-pill">此刻</span>
+      <main class="layout">
+        <section class="conversation panel" aria-labelledby="conversation-title">
+          <div class="panel-heading conversation-heading">
+            <div>
+              <p class="eyebrow">A REAL DAY, NOT A SCRIPT</p>
+              <h1 id="conversation-title">和她说说话</h1>
             </div>
-            <div id="chat-messages" class="messages" aria-live="polite"></div>
+            <span class="model-state" id="model-state"></span>
           </div>
-          <aside id="chat-side" class="chat-side" aria-label="她此刻">
-            <p class="side-title">她此刻</p>
-            <div id="self-chips" class="stack"></div>
-          </aside>
+          <div class="chat-list" id="chat-list" aria-live="polite" aria-relevant="additions text"></div>
+          <form class="composer" id="chat-form">
+            <label class="sr-only" for="message">写一条消息</label>
+            <textarea id="message" maxlength="2000" rows="2" placeholder="说点什么……按 Enter 发送，Shift + Enter 换行"></textarea>
+            <button class="send-button" id="send-button" type="submit" aria-label="发送消息">↑</button>
+          </form>
+          <p class="composer-note">她可以记住、忘记、画画，也可以有自己的脾气。</p>
         </section>
 
-        <!-- 内心 -->
-        <section
-          id="view-journal"
-          class="view"
-          data-panel="journal"
-          role="tabpanel"
-          aria-labelledby="tab-journal"
-          hidden
-        >
-          <div class="journal-intro">
-            <h2 class="page-title">她的内心</h2>
-            <p class="hint">她写下的、记住的与挂念着的——只属于她一个人的精神生活。</p>
-          </div>
-          <div class="subtabs" role="tablist" aria-label="内心分区">
-            <button class="subtab selected" data-journal="diary" role="tab" aria-selected="true">
-              日记
-            </button>
-            <button class="subtab" data-journal="memories" role="tab" aria-selected="false">
-              记忆
-            </button>
-            <button class="subtab" data-journal="thoughts" role="tab" aria-selected="false">
-              心事 · 约定
-            </button>
-            <button class="subtab" data-journal="footsteps" role="tab" aria-selected="false">
-              足迹
-            </button>
-          </div>
-          <div id="journal-list" class="journal-list" aria-live="polite"></div>
-        </section>
-
-        <!-- 人设 -->
-        <section
-          id="view-persona"
-          class="view"
-          data-panel="persona"
-          role="tabpanel"
-          aria-labelledby="tab-persona"
-          hidden
-        >
-          <div class="settings-columns">
-            <div class="settings-col persona-col">
-              <div class="card persona-card">
-                <h2>她是谁</h2>
-                <label class="field">
-                  <span>人格（她读到的自我描述）</span>
-                  <textarea id="persona-text" class="persona-textarea" rows="16"></textarea>
-                </label>
-                <p class="hint">人格在稳定前缀里：修改会重建模型缓存，属正常现象。</p>
-              </div>
+        <aside class="side-column">
+          <section class="panel mood-panel" aria-labelledby="mood-title">
+            <div class="panel-heading compact-heading">
+              <div><p class="eyebrow">INSIDE HER</p><h2 id="mood-title">此刻的她</h2></div>
+              <span class="mood-orb" id="mood-orb" aria-hidden="true"></span>
             </div>
-            <div class="settings-col">
-              <div class="card">
-                <h2>生理与节律</h2>
-                <label class="field field-check">
-                  <input id="heartbeat" type="checkbox" class="check" />
-                  <span>心跳（她的意识节拍）</span>
-                </label>
-                <label class="field">
-                  <span>黏人度种子</span>
-                  <input id="closeness" type="number" min="0" max="100" step="1" />
-                  <span class="hint">0–100，只在第一次启动时生效；此后由相处自己长</span>
-                </label>
-                <div class="grid-2">
-                  <label class="field">
-                    <span>入睡</span>
-                    <input id="sleep-start" type="text" inputmode="numeric" placeholder="01:00" />
-                    <span class="hint">几点睡（HH:MM）</span>
-                  </label>
-                  <label class="field">
-                    <span>醒来</span>
-                    <input id="sleep-end" type="text" inputmode="numeric" placeholder="07:00" />
-                    <span class="hint">几点起（HH:MM）</span>
-                  </label>
-                </div>
-                <div class="grid-2">
-                  <label class="field">
-                    <span>日记时刻</span>
-                    <input id="diary-hour" type="number" min="0" max="23" />
-                    <span class="hint">本地几点（24 小时制）</span>
-                  </label>
-                  <label class="field">
-                    <span>时区</span>
-                    <input id="timezone" type="text" />
-                    <span class="hint">IANA 名（Asia/Shanghai）</span>
-                  </label>
-                </div>
-                <div class="grid-2">
-                  <label class="field">
-                    <span>整轮思考超时（毫秒）</span>
-                    <input id="turn-timeout" type="number" min="60000" max="900000" step="1000" />
-                  </label>
-                  <label class="field">
-                    <span>连发合并（毫秒）</span>
-                    <input id="debounce" type="number" min="0" max="10000" step="100" />
-                  </label>
-                </div>
-                <button id="save-persona" class="btn primary">保存人设与节律</button>
-              </div>
+            <div class="mood-row"><strong id="mood-name">平静</strong><span id="mood-level">12%</span></div>
+            <p class="mood-reason" id="mood-reason">刚醒来，心情平稳</p>
+            <div class="need-list" id="need-list"></div>
+            <div class="token-line"><span>模型调用 · 最近 24 小时</span><strong id="token-usage">—</strong></div>
+            <div class="token-subline" id="token-subline"></div>
+          </section>
+
+          <section class="panel memory-panel" aria-labelledby="memory-title">
+            <div class="panel-heading compact-heading">
+              <div><p class="eyebrow">WHAT STAYS</p><h2 id="memory-title">她记得的事</h2></div>
+              <span class="count-badge" id="memory-count">0</span>
             </div>
-          </div>
-          <div class="persona-savebar" id="persona-savebar" hidden>
-            <span class="hint">人设或节律有未保存的修改</span>
-            <div class="savebar-btns">
-              <button id="discard-persona" class="btn ghost small" type="button">放弃</button>
-              <button id="save-persona-float" class="btn primary" type="button">保存</button>
+            <div class="memory-list" id="memory-list"></div>
+            <p class="empty-note hidden" id="memory-empty">目前还没有值得留下的事。</p>
+          </section>
+
+          <section class="panel works-panel" aria-labelledby="works-title">
+            <div class="panel-heading compact-heading">
+              <div><p class="eyebrow">MADE BY HER</p><h2 id="works-title">画笔</h2></div>
             </div>
-          </div>
-        </section>
+            <div class="work-list" id="work-list"></div>
+            <p class="empty-note" id="work-empty">她想画的时候，画会留在这里。</p>
+          </section>
 
-        <!-- 表情 -->
-        <section
-          id="view-stickers"
-          class="view"
-          data-panel="stickers"
-          role="tabpanel"
-          aria-labelledby="tab-stickers"
-          hidden
-        >
-          <div class="card">
-            <h2>她的表情</h2>
-            <p class="hint">
-              最多同时启用 32 个（其中自定义/她自制的最多 16
-              个，满了会自动把最旧的自定义表情先停用腾位）；停用的不进提示词目录。她也能用
-              save_sticker 工具把沙箱里的梗图自己收进来。
-            </p>
-            <div id="sticker-grid" class="sticker-grid"></div>
-          </div>
-          <div class="card">
-            <h2>添加自定义表情</h2>
-            <div class="grid-2">
-              <label class="field"
-                ><span>slug（小写字母/数字/连字符）</span><input id="sticker-slug" type="text"
-              /></label>
-              <label class="field"
-                ><span>含义（她看目录时读的文字）</span><input id="sticker-desc" type="text"
-              /></label>
+          <section class="panel delivery-panel" aria-labelledby="delivery-title">
+            <div class="panel-heading compact-heading">
+              <div><p class="eyebrow">REALITY</p><h2 id="delivery-title">现实通道</h2></div>
+              <span class="count-badge" id="delivery-count">0</span>
             </div>
-            <label class="field"
-              ><span>标签（逗号分隔，可选）</span><input id="sticker-tags" type="text"
-            /></label>
-            <label class="field"
-              ><span>图片（PNG/JPEG/GIF/WebP，≤3 MB）</span
-              ><input id="sticker-file" type="file" accept="image/*"
-            /></label>
-            <button id="add-sticker" class="btn primary">上传</button>
-          </div>
-        </section>
+            <div class="delivery-list" id="delivery-list"></div>
+            <p class="empty-note hidden" id="delivery-empty">她还没有把话交给现实。</p>
+          </section>
 
-        <!-- 系统：按用途分组的设置台，沙箱文件独立成完整工作区 -->
-        <section
-          id="view-system"
-          class="view sys-view"
-          data-panel="settings"
-          role="tabpanel"
-          aria-labelledby="tab-system"
-          hidden
-        >
-          <div class="sys-topbar">
-            <div class="journal-intro sys-intro">
-              <h2 class="page-title">系统</h2>
-              <p class="hint" id="system-intro-sub">渠道、她的手、外观与运行状况——这些只给你看。</p>
+          <section class="panel tieba-panel" aria-labelledby="tieba-title">
+            <div class="panel-heading compact-heading">
+              <div><p class="eyebrow">COMMUNITY EYE</p><h2 id="tieba-title">贴吧</h2></div>
+              <span class="body-state" id="tieba-state">未配置</span>
             </div>
-          </div>
-          <div class="sys-shell">
-            <nav class="sys-nav" aria-label="系统分区">
-              <button class="sys-nav-item selected" type="button" data-sys="models">
-                <span class="sys-nav-title">模型渠道</span>
-                <span class="sys-nav-sub" id="sys-nav-models-state">主渠道 · 备用</span>
-              </button>
-              <button class="sys-nav-item" type="button" data-sys="sandbox">
-                <span class="sys-nav-title">文件与沙箱</span>
-                <span class="sys-nav-sub" id="sys-nav-sandbox-state">她的文件</span>
-              </button>
-              <button class="sys-nav-item" type="button" data-sys="senses">
-                <span class="sys-nav-title">感官与世界</span>
-                <span class="sys-nav-sub">搜索 · 记忆 · 画笔 · 贴吧 · 通知</span>
-              </button>
-              <button class="sys-nav-item" type="button" data-sys="backup">
-                <span class="sys-nav-title">备份与恢复</span>
-                <span class="sys-nav-sub" id="sys-nav-backup-state">WebDAV</span>
-              </button>
-              <button class="sys-nav-item" type="button" data-sys="live">
-                <span class="sys-nav-title">模型实况</span>
-                <span class="sys-nav-sub">每次调用的耗时 · Token · 截断与主备切换</span>
-              </button>
-              <button class="sys-nav-item" type="button" data-sys="status">
-                <span class="sys-nav-title">运行状态</span>
-                <span class="sys-nav-sub" id="sys-nav-status-state">用量与失败记录</span>
-              </button>
-            </nav>
-
-            <div class="sys-content">
-              <!-- 1. 模型渠道 -->
-              <div class="sys-panel selected" data-sys-panel="models">
-                <div class="card">
-                  <div class="card-head-row">
-                    <div>
-                      <h2>主模型渠道</h2>
-                      <p class="hint card-subhint">她思考与说话用的模型。</p>
-                    </div>
-                    <div id="primary-channel-pill" class="channel-pill"></div>
-                  </div>
-                  <div class="grid-2">
-                    <label class="field"
-                      ><span>协议</span>
-                      <div class="dropdown-host" id="primary-format"></div>
-                    </label>
-                    <div class="field-with-action">
-                      <label class="field"
-                        ><span>模型</span><input id="primary-model" type="text"
-                      /></label>
-                      <button class="btn ghost" id="fetch-models" type="button">拉取模型</button>
-                    </div>
-                  </div>
-                  <label class="field"
-                    ><span>地址</span><input id="primary-url" type="text"
-                  /></label>
-                  <label class="field">
-                    <span>密钥<span id="primary-key-state" class="hint"></span></span>
-                    <input id="primary-key" type="password" autocomplete="new-password" />
-                  </label>
-                  <label class="field field-check"
-                    ><input id="primary-vision" type="checkbox" class="check" /><span
-                      >视觉（她能看图）</span
-                    ></label
-                  >
-                  <details class="advanced-block">
-                    <summary>高级参数（温度 / 超时 / 输出上限 / 重试次数）</summary>
-                    <div class="grid-4">
-                      <label class="field"
-                        ><span>温度<span class="hint">（默认 1）</span></span
-                        ><input id="primary-temp" type="number" min="0" max="2" step="0.1"
-                      /></label>
-                      <label class="field"
-                        ><span>超时 ms</span
-                        ><input id="primary-timeout" type="number" min="5" max="300" step="1000"
-                      /></label>
-                      <label class="field"
-                        ><span>输出上限</span
-                        ><input
-                          id="primary-max-tokens"
-                          type="number"
-                          min="256"
-                          max="65536"
-                          step="128"
-                      /></label>
-                      <label class="field"
-                        ><span>尝试次数<span class="hint">（含备用）</span></span
-                        ><input id="primary-retries" type="number" min="0" max="4" step="1"
-                      /></label>
-                    </div>
-                  </details>
-                  <div class="actions between">
-                    <button class="btn ghost" id="test-llm" type="button">测试模型连通</button>
-                  </div>
-                </div>
-
-                <div class="card">
-                  <div class="card-head-row">
-                    <div>
-                      <h2>备用渠道</h2>
-                      <p class="hint card-subhint">主渠道连续失败或凭证失效时接管。</p>
-                    </div>
-                    <div class="row-inline">
-                      <div id="fallback-channel-pill" class="channel-pill"></div>
-                      <label class="field field-check switch-inline"
-                        ><input id="fallback-on" type="checkbox" class="check" /><span
-                          >启用</span
-                        ></label
-                      >
-                    </div>
-                  </div>
-                  <div id="fallback-fields">
-                    <div class="grid-2">
-                      <label class="field"
-                        ><span>协议</span>
-                        <div class="dropdown-host" id="fallback-format"></div>
-                      </label>
-                      <div class="field-with-action">
-                        <label class="field"
-                          ><span>模型</span><input id="fallback-model" type="text"
-                        /></label>
-                        <button class="btn ghost" id="fetch-models-fallback" type="button">
-                          拉取模型
-                        </button>
-                      </div>
-                    </div>
-                    <label class="field"
-                      ><span>地址</span><input id="fallback-url" type="text"
-                    /></label>
-                    <label class="field">
-                      <span>密钥<span id="fallback-key-state" class="hint"></span></span>
-                      <input id="fallback-key" type="password" autocomplete="new-password" />
-                    </label>
-                    <label class="field field-check"
-                      ><input id="fallback-vision" type="checkbox" class="check" /><span
-                        >视觉（她能看图）</span
-                      ></label
-                    >
-                    <details class="advanced-block">
-                      <summary>高级参数</summary>
-                      <div class="grid-4">
-                        <label class="field"
-                          ><span>温度<span class="hint">（默认 1）</span></span
-                          ><input id="fallback-temp" type="number" min="0" max="2" step="0.1"
-                        /></label>
-                        <label class="field"
-                          ><span>超时 ms</span
-                          ><input id="fallback-timeout" type="number" min="5" max="300" step="1000"
-                        /></label>
-                        <label class="field"
-                          ><span>输出上限</span
-                          ><input
-                            id="fallback-max-tokens"
-                            type="number"
-                            min="256"
-                            max="65536"
-                            step="128"
-                        /></label>
-                        <label class="field"
-                          ><span>尝试次数</span
-                          ><input id="fallback-retries" type="number" min="0" max="4" step="1"
-                        /></label>
-                      </div>
-                    </details>
-                    <div class="actions between">
-                      <button class="btn ghost" id="test-llm-fallback" type="button">
-                        测试模型连通
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="card">
-                  <h2>渠道健康（近 24 小时）</h2>
-                  <div id="channel-health" class="channel-health"></div>
-                </div>
-              </div>
-
-              <!-- 2. 文件与沙箱：左边目录树可展开收起，右边预览/编辑 -->
-              <div class="sys-panel" data-sys-panel="sandbox" hidden>
-                <div class="card sandbox-card">
-                  <div class="sandbox-config-bar">
-                    <div class="sandbox-config-toggles">
-                      <label class="field field-check"
-                        ><input id="sandbox-on" type="checkbox" class="check" /><span
-                          >启用沙箱</span
-                        ></label
-                      >
-                      <label class="field field-check"
-                        ><input id="sandbox-net" type="checkbox" class="check" /><span
-                          >允许沙箱联网</span
-                        ></label
-                      >
-                    </div>
-                    <button
-                      type="button"
-                      class="btn ghost small"
-                      id="sandbox-advanced-toggle"
-                      aria-expanded="false"
-                    >
-                      容量与内存限制 ▾
-                    </button>
-                  </div>
-                  <div id="sandbox-advanced" class="sandbox-advanced" hidden>
-                    <div class="grid-2">
-                      <label class="field"
-                        ><span>容量上限 MB</span
-                        ><input id="sandbox-size" type="number" min="0" max="65536"
-                      /></label>
-                      <label class="field"
-                        ><span>内存上限 MB</span
-                        ><input id="sandbox-memory" type="number" min="0" max="65536"
-                      /></label>
-                    </div>
-                    <p class="hint">修改容量/联网/启用开关后需点底部保存条生效。</p>
-                  </div>
-                  <p id="sandbox-state" class="hint sandbox-meta"></p>
-
-                  <div id="sandbox-toolbar" class="sandbox-toolbar" hidden>
-                    <div class="sandbox-breadcrumb" id="sandbox-crumb">
-                      <button type="button" class="crumb-btn" data-crumb=".">全部文件</button>
-                    </div>
-                    <div class="sandbox-toolbar-actions">
-                      <button type="button" class="btn ghost small" id="sandbox-collapse-all">
-                        全部收起
-                      </button>
-                      <button type="button" class="btn ghost small" id="sandbox-refresh">
-                        刷新
-                      </button>
-                      <button type="button" class="btn ghost small" id="sandbox-new-folder">
-                        新建文件夹
-                      </button>
-                      <button type="button" class="btn ghost small" id="sandbox-new-file">
-                        新建文件
-                      </button>
-                      <button type="button" class="btn ghost small" id="sandbox-upload-btn">
-                        上传文件
-                      </button>
-                      <input id="sandbox-upload-input" type="file" multiple hidden />
-                    </div>
-                  </div>
-
-                  <div class="sandbox-body" id="sandbox-body">
-                    <div class="sandbox-side">
-                      <input
-                        id="sandbox-search"
-                        type="search"
-                        class="sandbox-search"
-                        placeholder="筛选文件名…"
-                        aria-label="筛选沙箱文件名"
-                      />
-                      <div id="sandbox-files" class="sandbox-explorer"></div>
-                    </div>
-                    <div id="sandbox-file-preview" class="sandbox-preview"></div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- 3. 感官与世界 -->
-              <div class="sys-panel" data-sys-panel="senses" hidden>
-                <div class="card">
-                  <h2>联网搜索与向量记忆</h2>
-                  <label class="field">
-                    <span>Tavily 搜索密钥<span id="web-key-state" class="hint"></span></span>
-                    <input id="web-key" type="password" autocomplete="new-password" />
-                  </label>
-                  <label class="field field-check"
-                    ><input id="embedding-on" type="checkbox" class="check" /><span
-                      >启用向量搜索（语义记忆）</span
-                    ></label
-                  >
-                  <div id="embedding-fields">
-                    <div class="grid-2">
-                      <label class="field"
-                        ><span>向量模型</span><input id="embedding-model" type="text"
-                      /></label>
-                      <label class="field"
-                        ><span>向量地址（留空复用主渠道）</span
-                        ><input id="embedding-url" type="text"
-                      /></label>
-                    </div>
-                    <label class="field">
-                      <span>向量密钥<span id="embedding-key-state" class="hint"></span></span>
-                      <input id="embedding-key" type="password" autocomplete="new-password" />
-                    </label>
-                  </div>
-                  <div class="actions">
-                    <button class="btn ghost" id="test-embedding" type="button">
-                      测试向量连通
-                    </button>
-                    <p id="embeddings-state" class="hint"></p>
-                  </div>
-                </div>
-
-                <div class="card">
-                  <div class="card-head-row">
-                    <h2>她的画笔：图片生成</h2>
-                    <label class="field field-check switch-inline"
-                      ><input id="image-on" type="checkbox" class="check" /><span>启用</span></label
-                    >
-                  </div>
-                  <div id="image-fields">
-                    <label class="field"
-                      ><span>画图引擎</span>
-                      <div class="dropdown-host" id="image-engine"></div>
-                    </label>
-                    <div id="image-gpt-fields">
-                      <div class="grid-2">
-                        <label class="field"
-                          ><span>画图模型</span><input id="image-model" type="text"
-                        /></label>
-                        <label class="field"
-                          ><span>画图地址（留空复用主渠道）</span><input id="image-url" type="text"
-                        /></label>
-                      </div>
-                      <label class="field">
-                        <span>画图密钥<span id="image-key-state" class="hint"></span></span>
-                        <input id="image-key" type="password" autocomplete="new-password" />
-                      </label>
-                    </div>
-                    <div id="image-nai-fields" hidden>
-                      <div class="grid-2">
-                        <label class="field"
-                          ><span>NAI 模型（默认 4.5-full）</span
-                          ><input id="image-nai-model" type="text"
-                        /></label>
-                        <label class="field"
-                          ><span>NAI 步数（免费上限 28）</span
-                          ><input id="image-nai-steps" type="number" min="1" max="28" value="28"
-                        /></label>
-                      </div>
-                      <label class="field"
-                        ><span>NAI 地址</span><input id="image-nai-url" type="text"
-                      /></label>
-                      <label class="field">
-                        <span>NAI 密钥<span id="image-nai-key-state" class="hint"></span></span>
-                        <input id="image-nai-key" type="password" autocomplete="new-password" />
-                      </label>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="card">
-                  <div class="card-head-row">
-                    <div>
-                      <h2>她的世界：贴吧</h2>
-                      <p class="hint card-subhint">她想逛就逛；公开回帖默认由你决定。</p>
-                    </div>
-                    <label class="field field-check switch-inline"
-                      ><input id="tieba-on" type="checkbox" class="check" /><span>开启</span></label
-                    >
-                  </div>
-                  <label class="field field-check"
-                    ><input id="tieba-reply" type="checkbox" class="check" /><span
-                      >允许回帖（公开发言）</span
-                    ></label
-                  >
-                  <label class="field">
-                    <span
-                      >凭证（BDUSS 或整套 Cookie）<span id="tieba-bduss-state" class="hint"></span
-                    ></span>
-                    <input id="tieba-bduss" type="password" autocomplete="new-password" />
-                  </label>
-                </div>
-
-                <div class="card">
-                  <div class="card-head-row">
-                    <div>
-                      <h2>她的声音：手机通知</h2>
-                      <p class="hint card-subhint">
-                        像手机短信一样：她想发就能发，微信联系不上时也能换这条路找你。
-                      </p>
-                    </div>
-                  </div>
-                  <label class="field">
-                    <span>通知方式</span>
-                    <div class="dropdown-host" id="notify-channel"></div>
-                  </label>
-                  <div id="notify-fields">
-                    <label class="field">
-                      <span>Device Key<span id="notify-key-state" class="hint"></span></span>
-                      <input id="notify-key" type="password" autocomplete="new-password" />
-                    </label>
-                    <div class="grid-2">
-                      <label class="field"
-                        ><span>推送地址</span
-                        ><input
-                          id="notify-url"
-                          type="text"
-                          placeholder="https://timelynotify.oicode.cn/push"
-                      /></label>
-                      <label class="field"
-                        ><span>通知标题</span><input id="notify-title" type="text" maxlength="100"
-                      /></label>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- 4. 备份 -->
-              <div class="sys-panel" data-sys-panel="backup" hidden>
-                <div class="card">
-                  <div class="card-head-row">
-                    <div>
-                      <h2>每日备份</h2>
-                      <p class="hint card-subhint">
-                        每天凌晨 4 点自动备份到 WebDAV，保留最近 30 份。
-                      </p>
-                    </div>
-                    <label class="field field-check switch-inline"
-                      ><input id="webdav-on" type="checkbox" class="check" /><span
-                        >启用</span
-                      ></label
-                    >
-                  </div>
-                  <div id="webdav-fields">
-                    <div class="grid-2">
-                      <label class="field"
-                        ><span>地址</span
-                        ><input
-                          id="webdav-url"
-                          type="text"
-                          placeholder="https://dav.jianguoyun.com/dav/"
-                      /></label>
-                      <label class="field"
-                        ><span>账号</span><input id="webdav-user" type="text" autocomplete="off"
-                      /></label>
-                    </div>
-                    <label class="field">
-                      <span>密码<span id="webdav-password-state" class="hint"></span></span>
-                      <input id="webdav-password" type="password" autocomplete="new-password" />
-                    </label>
-                    <p class="hint">支持坚果云、Alist、群晖等标准 WebDAV。</p>
-                    <div class="actions">
-                      <button class="btn ghost" id="backup-now" type="button">立即备份</button>
-                    </div>
-                  </div>
-                  <p id="backup-state" class="hint backup-status-line"></p>
-                </div>
-              </div>
-
-              <!-- 5. 运行状态：模型用量、做成的事、可折叠筛选的失败记录 -->
-              <div class="sys-panel" data-sys-panel="status" hidden>
-                <div class="card">
-                  <h2>模型用量（近 7 天）</h2>
-                  <p id="usage-kpis" class="usage-kpis"></p>
-                  <div id="usage-chart" class="usage-chart" aria-label="每日输入 Token 趋势"></div>
-                  <div id="usage-grid" class="usage-grid"></div>
-                </div>
-                <div class="card">
-                  <h2>最近做成的事</h2>
-                  <div id="deeds-panel" class="deeds-panel"></div>
-                </div>
-                <div class="card">
-                  <h2>失败记录</h2>
-                  <p class="hint card-subhint">
-                    近 24 小时她思考或动手失败的原因。默认收起，点标题展开，点单条看详情。
-                  </p>
-                  <div id="footprint-panel" class="footprint-panel"></div>
-                </div>
-              </div>
-
-              <!-- 6. 模型实况：必须放在 .sys-content 内，与其他五个分区同列 -->
-              <div class="sys-panel" data-sys-panel="live" hidden>
-                <div class="card">
-                  <div class="card-head-row">
-                    <div>
-                      <h2>模型调用实况</h2>
-                      <p class="hint card-subhint">
-                        最近每一次模型请求的真实结果，含截断扩容与主备切换记录。
-                      </p>
-                    </div>
-                    <button type="button" class="btn ghost small" id="live-refresh">刷新</button>
-                  </div>
-                  <div id="live-kpis" class="usage-kpis"></div>
-                  <div id="live-list" class="failure-list"></div>
-                </div>
-              </div>
+            <p class="body-note" id="tieba-note">她可以浏览公开内容；账号写操作需要你明确打开。</p>
+            <form class="tieba-form" id="tieba-credential-form">
+              <label for="tieba-cookie">一次性录入登录态</label>
+              <input id="tieba-cookie" type="password" autocomplete="off" placeholder="Cookie 或 BDUSS（不会回显）" />
+              <button class="button button-soft" type="submit">保存并检查</button>
+            </form>
+            <div class="tieba-actions">
+              <button class="button button-soft" id="tieba-check" type="button">检查登录</button>
+              <button class="button button-soft" id="tieba-clear" type="button">清除账号</button>
             </div>
-          </div>
+            <label class="toggle-row"><input id="tieba-enabled" type="checkbox" /> 打开贴吧眼睛</label>
+            <label class="toggle-row"><input id="tieba-reply-enabled" type="checkbox" /> 允许回帖、点赞、签到</label>
+            <form class="tieba-form" id="tieba-browse-form">
+              <label for="tieba-forum">浏览一个吧</label>
+              <div class="inline-form"><input id="tieba-forum" maxlength="80" placeholder="吧名" required /><button class="button button-soft" type="submit">浏览</button></div>
+            </form>
+            <div class="tieba-thread-list" id="tieba-thread-list"></div>
+            <div class="tieba-floor-list" id="tieba-floor-list"></div>
+            <form class="tieba-form hidden" id="tieba-action-form">
+              <label for="tieba-action-text">对选中的主题/楼层做一件明确的事</label>
+              <input id="tieba-action-tid" type="hidden" />
+              <input id="tieba-action-pid" type="hidden" />
+              <select id="tieba-action-kind"><option value="reply">回帖</option><option value="like">点赞</option><option value="sign">签到</option></select>
+              <textarea id="tieba-action-text" maxlength="200" rows="2" placeholder="回帖内容；点赞和签到可留空"></textarea>
+              <button class="button button-soft" type="submit">执行明确动作</button>
+            </form>
+            <button class="button button-soft tieba-notice-button" id="tieba-notices" type="button">读取回复我 / 赞我</button>
+            <div class="tieba-notice-list" id="tieba-notice-list"></div>
+          </section>
 
-          <div class="system-savebar" id="system-savebar" hidden>
-            <span id="save-system-hint" class="hint">有未保存的修改</span>
-            <div class="savebar-btns">
-              <button id="discard-system" class="btn ghost small" type="button">放弃改动</button>
-              <button id="save-system-float" class="btn primary" type="button">保存修改</button>
+          <section class="panel day-panel" aria-labelledby="day-title">
+            <div class="panel-heading compact-heading">
+              <div><p class="eyebrow">LITTLE THINGS</p><h2 id="day-title">她自己的时间</h2></div>
             </div>
-          </div>
-        </section>
-      </div>
+            <div class="life-feed" id="life-feed"></div>
+            <p class="empty-note hidden" id="feed-empty">暂时还没有新的生活片段。</p>
+          </section>
 
-      <!-- 微信连接：非阻塞侧板——点外面收起，不罩全页遮罩 -->
-      <div id="drawer-connection" class="drawer" hidden>
-        <div class="drawer-head">
-          <h2>微信连接</h2>
-          <button class="icon-btn" type="button" data-close aria-label="关闭">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
-          </button>
-        </div>
-        <div class="drawer-body" role="dialog" aria-modal="false" aria-label="微信连接">
-          <div class="drawer-body-inner stack-tight">
-            <div id="wechat-status" class="row"></div>
-            <div id="wechat-qr" class="qr" hidden></div>
-            <div class="actions">
-              <button id="wechat-login" class="btn primary">扫码登录</button>
-              <button id="wechat-logout" class="btn ghost danger">退出微信</button>
+          <section class="panel body-panel" aria-labelledby="body-title">
+            <div class="panel-heading compact-heading">
+              <div><p class="eyebrow">HER BODY</p><h2 id="body-title">她的手</h2></div>
+              <span class="body-state" id="sandbox-state">未启用</span>
             </div>
-            <div id="contact-list" class="peer-list"></div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 待办 -->
-      <div id="drawer-issues" class="drawer" hidden>
-        <div class="drawer-head">
-          <h2>待处理事项</h2>
-          <button class="icon-btn" type="button" data-close aria-label="关闭">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
-          </button>
-        </div>
-        <div class="drawer-body" role="dialog" aria-modal="false" aria-label="待处理事项">
-          <div id="issues-list" class="drawer-body-inner stack-tight"></div>
-        </div>
-      </div>
+            <p class="body-note" id="sandbox-note">隔离沙箱没有接好时，她不会直接碰宿主电脑。</p>
+            <div class="body-meta">
+              <span id="sandbox-network">网络：—</span>
+              <span id="sandbox-usage">工作目录：—</span>
+            </div>
+          </section>
+        </aside>
+      </main>
+      <footer class="footer">所有状态与记忆保存在自己的数据目录中。真实短信只会在配置通道且她主动选择时发送。</footer>
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
     </div>
-
-    <!-- toast 必须在 #dashboard 外：登录页 dashboard 隐藏时，[hidden] 会连子树一起吞掉错误提示。 -->
-    <div id="notice" class="toast" hidden></div>
-    <script type="module" src="/js/main.js"></script>
   </body>
 </html>

@@ -1,203 +1,218 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { Store } from '../src/db/store.js';
-import { Settings } from '../src/settings.js';
-import { ModelGateway } from '../src/llm/gateway.js';
-import { Wall } from '../src/media/wall.js';
-import { Stickers } from '../src/media/stickers.js';
-import { WorldSim } from '../src/life/world.js';
-import { createServer } from '../src/server/index.js';
-import type { WechatBridge } from '../src/external/wechat/bridge.js';
-import type { LifeRuntime } from '../src/life/runtime.js';
+import type { AddressInfo } from 'node:net';
+import type { Completion, Model, ChatMessage, ToolDefinition } from '../src/llm.js';
+import type { AppConfig } from '../src/config.js';
+import { LifeEngine } from '../src/life.js';
+import { createApp } from '../src/server.js';
+import { Store } from '../src/store.js';
+import { ToolHost } from '../src/tools.js';
 
-const ROOT = resolve(import.meta.dirname, '..');
-const PASSWORD = 'test-password-123456';
-
-function makeApp() {
-  const dir = mkdtempSync(join(tmpdir(), 'atri-srv-test-'));
-  const store = new Store(join(dir, 'atri.db'));
-  store.setSetting('config', {
-    primary: {
-      format: 'openai',
-      baseUrl: 'https://api.example.com/v1',
-      apiKey: 'saved-secret-key',
-      model: 'm1',
-      vision: true,
-      timeoutMs: 45000,
-      maxTokens: 8192,
-      inputTokens: 256000,
-    },
-    heartbeat: true,
-    timezone: 'Asia/Shanghai',
-  });
-  const settings = new Settings(store, '默认人设');
-  const gateway = new ModelGateway(
-    () => settings.routes(),
-    async () => {
-      throw new Error('no network in server test');
-    },
-  );
-  const stickers = new Stickers(ROOT, dir, store);
-  const wall = new Wall(store.db, dir);
-  const world = new WorldSim(join(ROOT, 'shared', 'world', 'world.json'), store);
-  const bridge = {
-    status: () => ({ status: '未登录', doorClosed: false }),
-    contacts: () => [],
-    qrData: undefined,
-    doorClosed: false,
-  } as unknown as WechatBridge;
-  const runtime = {
-    notifyScheduled() {},
-  } as unknown as LifeRuntime;
-  const app = createServer({
-    store,
-    settings,
-    gateway,
-    bridge,
-    stickers,
-    wall,
-    world,
-    runtime,
-    password: PASSWORD,
-    root: ROOT,
-    dataDir: dir,
-    staticRoot: join(ROOT, 'public'),
-    onError: () => {},
-  });
-  return {
-    app,
-    settings,
-    async cleanup() {
-      await app.close();
-      store.close();
-      rmSync(dir, { recursive: true, force: true });
-    },
-  };
-}
-
-async function login(app: ReturnType<typeof makeApp>['app']) {
-  const res = await app.inject({
-    method: 'POST',
-    url: '/api/login',
-    payload: { password: PASSWORD },
-  });
-  assert.equal(res.statusCode, 200);
-  const setCookie = res.headers['set-cookie'];
-  const cookie = Array.isArray(setCookie) ? setCookie[0]! : String(setCookie);
-  return cookie.split(';')[0]!;
-}
-
-test('服务端：未登录全部管理 API 401、错误密码拒绝、登录后 cookie 可访问核心面板接口', async (t) => {
-  const h = makeApp();
-  t.after(() => h.cleanup());
-  const { app } = h;
-
-  const health = await app.inject({ method: 'GET', url: '/healthz' });
-  assert.equal(health.statusCode, 200);
-
-  for (const url of [
-    '/api/config',
-    '/api/status',
-    '/api/events',
-    '/api/llm-calls',
-    '/api/memories',
-    '/api/wall',
-  ]) {
-    const r = await app.inject({ method: 'GET', url });
-    assert.equal(r.statusCode, 401, `${url} 应 401`);
+class ReplyModel implements Model {
+  async complete(_messages: ChatMessage[], _tools: ToolDefinition[], _maxTokens: number): Promise<Completion> {
+    return { text: '我听见了。', toolCalls: [] };
   }
+}
 
-  const bad = await app.inject({
+test('HTTP 登录、同源写操作校验、受保护状态和聊天闭环', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'little-life-http-'));
+  const now = Date.UTC(2026, 0, 1, 12);
+  const accessValue = `${now}-local-test-access`;
+  const modelSentinel = `${now}-configured-model-test`;
+  const store = new Store(join(dir, 'life.sqlite'), () => now);
+  const unknownDeliveryId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  store.reserveDelivery({
+    id: unknownDeliveryId,
+    intentId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+    channel: 'wechat',
+    text: '投递结果未知',
+    createdAt: now,
+  }, now);
+  store.finishDelivery(unknownDeliveryId, 'unknown', '连接中断', now + 1);
+  const failedDeliveryId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  store.reserveDelivery({
+    id: failedDeliveryId,
+    intentId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+    channel: 'sms',
+    text: '投递失败',
+    createdAt: now,
+  }, now);
+  store.finishDelivery(failedDeliveryId, 'failed', '供应商拒绝', now + 1);
+  const config: AppConfig = {
+    host: '127.0.0.1',
+    port: 0,
+    dataDir: dir,
+    workDir: join(dir, 'artworks'),
+    publicDir: resolve(import.meta.dirname, '../public'),
+    adminPassword: accessValue,
+    cookieSecure: false,
+    timeZone: 'Asia/Shanghai',
+    personaName: '小栖',
+    relationshipName: '你',
+    modelBaseUrl: 'http://127.0.0.1:9999/v1',
+    modelApiKey: modelSentinel,
+    modelName: 'test-model',
+    modelTimeoutMs: 5_000,
+    smsInboundToken: modelSentinel,
+    maxTokens: 200,
+    maxToolRounds: 1,
+    autonomousIntervalMs: 3_600_000,
+  };
+  const artworkId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  mkdirSync(config.workDir, { recursive: true });
+  writeFileSync(join(config.workDir, `${artworkId}.svg`), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  store.saveArtwork({
+    id: artworkId,
+    title: '测试作品',
+    fileName: `${artworkId}.svg`,
+    mime: 'image/svg+xml',
+    createdAt: now,
+  });
+  const tools = new ToolHost(store, { workDir: config.workDir }, () => now);
+  const engine = new LifeEngine(store, new ReplyModel(), tools, {
+    timeZone: config.timeZone,
+    maxTokens: config.maxTokens,
+    maxToolRounds: config.maxToolRounds,
+    autonomousIntervalMs: config.autonomousIntervalMs,
+  }, () => now);
+  const server = createApp(config, engine, store);
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address() as AddressInfo;
+  const origin = `http://127.0.0.1:${address.port}`;
+  t.after(async () => {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const page = await fetch(origin);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-security-policy') || '', /default-src 'self'/);
+
+  const privateState = await fetch(`${origin}/api/state`);
+  assert.equal(privateState.status, 401);
+
+  const unauthenticatedResolve = await fetch(`${origin}/api/deliveries/${unknownDeliveryId}/resolve`, {
     method: 'POST',
-    url: '/api/login',
-    payload: { password: 'wrong-password' },
+    headers: { 'content-type': 'application/json', 'x-life-request': '1' },
+    body: JSON.stringify({ status: 'sent' }),
   });
-  assert.equal(bad.statusCode, 401);
+  assert.equal(unauthenticatedResolve.status, 401);
 
-  const cookie = await login(app);
-  const cfg = await app.inject({ method: 'GET', url: '/api/config', headers: { cookie } });
-  assert.equal(cfg.statusCode, 200);
-  assert.ok(!cfg.body.includes('saved-secret-key'), '公开配置绝不能回显 apiKey 原文');
-  assert.equal(JSON.parse(cfg.body).primary.hasApiKey, true);
-
-  const st = await app.inject({ method: 'GET', url: '/api/status', headers: { cookie } });
-  assert.equal(st.statusCode, 200);
-  const status = JSON.parse(st.body);
-  for (const k of ['channel', 'self', 'mood', 'wechat', 'health', 'llm', 'life'])
-    assert.ok(k in status, `status 缺 ${k}`);
-
-  const llm = await app.inject({ method: 'GET', url: '/api/llm-calls', headers: { cookie } });
-  assert.equal(llm.statusCode, 200);
-
-  // CSP 不拦 ES module 与动态 style
-  assert.ok(String(st.headers['content-security-policy']).includes('style-src'));
-});
-
-test('服务端：PUT /api/config 空密钥保留已保存 apiKey；跨源 Origin 写入被拒 403', async (t) => {
-  const h = makeApp();
-  t.after(() => h.cleanup());
-  const cookie = await login(h.app);
-
-  const cross = await h.app.inject({
-    method: 'PUT',
-    url: '/api/config',
-    headers: { cookie, origin: 'https://evil.example.com' },
-    payload: { persona: '被跨站改的人设' },
-  });
-  assert.equal(cross.statusCode, 403);
-  assert.notEqual(h.settings.get().persona, '被跨站改的人设');
-
-  const same = await h.app.inject({
-    method: 'PUT',
-    url: '/api/config',
-    headers: { cookie, origin: 'http://localhost:3000', host: 'localhost:3000' },
-    payload: { persona: '新的她', primary: { apiKey: '', model: 'm1-renamed' } },
-  });
-  assert.equal(same.statusCode, 200, same.body);
-  assert.equal(h.settings.get().persona, '新的她');
-  assert.equal(h.settings.get().primary.model, 'm1-renamed');
-  assert.equal(h.settings.get().primary.apiKey, 'saved-secret-key');
-});
-
-test('服务端：登录限速 8 次/分钟触发 429；登出后 cookie 失效；静态首页与 ES module 可加载', async (t) => {
-  const h = makeApp();
-  t.after(() => h.cleanup());
-
-  const cookie = await login(h.app);
-  const index = await h.app.inject({ method: 'GET', url: '/', headers: { cookie } });
-  assert.equal(index.statusCode, 200);
-  assert.ok(index.body.includes('/js/main.js'));
-  const mainJs = await h.app.inject({ method: 'GET', url: '/js/main.js' });
-  assert.equal(mainJs.statusCode, 200);
-  assert.match(String(mainJs.headers['content-type']), /javascript/);
-
-  const wallPage = await h.app.inject({ method: 'GET', url: '/wall' });
-  assert.equal(wallPage.statusCode, 200);
-  assert.ok(wallPage.body.includes('登录后才能看'));
-  const wallAuth = await h.app.inject({ method: 'GET', url: '/wall', headers: { cookie } });
-  assert.ok(!wallAuth.body.includes('登录后才能看'));
-
-  await h.app.inject({ method: 'POST', url: '/api/logout', headers: { cookie } });
-  const afterLogout = await h.app.inject({
-    method: 'GET',
-    url: '/api/config',
-    headers: { cookie },
-  });
-  assert.equal(afterLogout.statusCode, 401);
-
-  for (let i = 0; i < 8; i++)
-    await h.app.inject({
-      method: 'POST',
-      url: '/api/login',
-      payload: { password: 'bad-attempt-' + i },
-    });
-  const ninth = await h.app.inject({
+  const rejectedLogin = await fetch(`${origin}/api/login`, {
     method: 'POST',
-    url: '/api/login',
-    payload: { password: PASSWORD },
+    headers: { 'content-type': 'application/json', 'x-life-request': '1' },
+    body: JSON.stringify({ password: 'not-the-password' }),
   });
-  assert.equal(ninth.statusCode, 429);
+  assert.equal(rejectedLogin.status, 401);
+
+  const login = await fetch(`${origin}/api/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-life-request': '1' },
+    body: JSON.stringify({ password: accessValue }),
+  });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get('set-cookie')?.split(';', 1)[0];
+  assert.ok(cookie);
+
+  const state = await fetch(`${origin}/api/state`, { headers: { cookie } });
+  assert.equal(state.status, 200);
+  const statePayload = await state.json() as {
+    modelConfigured: boolean;
+    sandbox: { enabled: boolean; isolation: { level: string } };
+  };
+  assert.equal(statePayload.modelConfigured, true);
+  assert.equal(statePayload.sandbox.enabled, false);
+  assert.equal(statePayload.sandbox.isolation.level, 'none');
+
+  const deliveryCsrfRejected = await fetch(`${origin}/api/deliveries/${unknownDeliveryId}/resolve`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ status: 'sent' }),
+  });
+  assert.equal(deliveryCsrfRejected.status, 403);
+
+  const resolvedUnknown = await fetch(`${origin}/api/deliveries/${unknownDeliveryId}/resolve`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json', 'x-life-request': '1' },
+    body: JSON.stringify({ status: 'sent' }),
+  });
+  assert.equal(resolvedUnknown.status, 200);
+  const resolvedUnknownPayload = await resolvedUnknown.json() as { delivery: { status: string; attempts: number } };
+  assert.equal(resolvedUnknownPayload.delivery.status, 'sent');
+  assert.equal(resolvedUnknownPayload.delivery.attempts, 1);
+
+  const resolvedFailed = await fetch(`${origin}/api/deliveries/${failedDeliveryId}/resolve`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json', 'x-life-request': '1' },
+    body: JSON.stringify({ status: 'unsaid' }),
+  });
+  assert.equal(resolvedFailed.status, 200);
+  assert.equal((await resolvedFailed.json() as { delivery: { status: string } }).delivery.status, 'unsaid');
+
+  const finalStateCannotChange = await fetch(`${origin}/api/deliveries/${unknownDeliveryId}/resolve`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json', 'x-life-request': '1' },
+    body: JSON.stringify({ status: 'unsaid' }),
+  });
+  assert.equal(finalStateCannotChange.status, 200);
+  assert.equal((await finalStateCannotChange.json() as { delivery: { status: string } }).delivery.status, 'sent');
+
+  const artwork = await fetch(`${origin}/api/works/${artworkId}`, { headers: { cookie } });
+  assert.equal(artwork.status, 200);
+  assert.equal(artwork.headers.get('content-type'), 'image/svg+xml');
+  assert.match(await artwork.text(), /<svg/);
+
+  const missingArtwork = await fetch(`${origin}/api/works/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`, { headers: { cookie } });
+  assert.equal(missingArtwork.status, 404);
+
+  const missingDelivery = await fetch(`${origin}/api/deliveries/99999999-9999-4999-8999-999999999999/resolve`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json', 'x-life-request': '1' },
+    body: JSON.stringify({ status: 'sent' }),
+  });
+  assert.equal(missingDelivery.status, 404);
+
+  const malformedCookie = await fetch(`${origin}/api/state`, { headers: { cookie: '%E0%A4%A' } });
+  assert.equal(malformedCookie.status, 401);
+
+  const csrfRejected = await fetch(`${origin}/api/think`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(csrfRejected.status, 403);
+
+  const chat = await fetch(`${origin}/api/chat`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json', 'x-life-request': '1' },
+    body: JSON.stringify({ text: '今天有点冷' }),
+  });
+  assert.equal(chat.status, 200);
+  assert.equal((await chat.json() as { text: string }).text, '我听见了。');
+
+  const inboundRejected = await fetch(`${origin}/api/sms/inbound`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer wrong', 'content-type': 'application/json' },
+    body: JSON.stringify({ eventId: 'sms-1', text: '短信入站' }),
+  });
+  assert.equal(inboundRejected.status, 401);
+
+  const inbound = await fetch(`${origin}/api/sms/inbound`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${modelSentinel}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ eventId: 'sms-1', text: '短信入站' }),
+  });
+  assert.equal(inbound.status, 200);
+  assert.equal((await inbound.json() as { duplicate: boolean }).duplicate, false);
+  const duplicate = await fetch(`${origin}/api/sms/inbound`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${modelSentinel}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ eventId: 'sms-1', text: '短信入站' }),
+  });
+  assert.equal(duplicate.status, 200);
+  assert.equal((await duplicate.json() as { duplicate: boolean }).duplicate, true);
 });

@@ -1,96 +1,88 @@
-# 亚托莉（v7）
+# 小栖 · 生活中
 
-住在微信里的 AI 伙伴：自带情绪半衰期、长期记忆与向量语义召回、心事/约定提醒、夜间日记、世界作息，以及受配额与路径守卫保护的独立 Docker 沙箱。
+一个可以长期运行的个人 AI 伙伴服务。它不是“聊天记录 + 人设提示词”：人格状态、情绪强度、关系熟悉度、需求、记忆衰减、计划、作品和模型用量都分开落在 SQLite 里；重启服务不会把生活清零。
 
-## 运行要求
+## 现在有什么
 
-- Node.js **>= 24**（使用 `node:sqlite` 与原生 `fetch`）
-- 微信侧使用 iLink / OpenClaw 微信 Bot 会话（扫码登录后自动轮询收消息）
-- 可选：Docker 或 Podman（兼容 `docker` CLI 引擎 socket）用于启用「沙箱电脑」；不启用沙箱也能正常聊天、写日记与记心事
-- 可选：OpenAI 兼容的向量服务（用于语义记忆召回；不配则自动退化为词面召回）、Tavily 搜索、NAI / GPT 画图、timelynotify 设备推送、贴吧 BDUSS（需 `curl`）
+- **连续状态**：情绪按各自半衰期回落；亲近、好奇、自主和休息需求随时间变化；对话会影响关系熟悉度。
+- **会记也会忘**：模型主动选择值得保留的事实；记忆按重要性和反复回想次数衰减；过淡的记忆退出召回，用户也能永久删除一条记忆。
+- **真实工具边界**：记忆、情绪、画笔、提醒、微信、短信、沙箱、网页、贴吧和模拟世界都是独立器官。微信与短信没有主备关系；她可以只用一个、同时用两个、写不同内容，失败不会自动改道。画笔可接 GPT-compatible 或 NovelAI；未配置时会画一张本地 SVG 抽象画。
+- **安全的手和眼睛**：命令只允许进入配置好的 Docker 隔离沙箱，没有镜像就拒绝碰宿主 shell；文件操作有目录、符号链接、容量和输出边界。网页读取走 IPv4 优先、公开地址校验、重定向和大小限制；贴吧默认关闭，公开浏览与账号能力分开，登录态加密保存，回帖/点赞/签到需要明确动作，不识别或绕过验证码。
+- **低 token**：不用 embedding；按关键词和记忆显著度召回最多 4 条；近期对话最多 8 条；稳定人格前缀与短动态状态分开；单轮输出默认 700 tokens，工具最多 3 轮；后台默认每小时才允许一次自主思考，并在 08:00 前不运行。模拟世界按天稳定生成，每轮最多观察一次并压缩进上下文，不额外调用模型。
+- **可看见、可验证**：前端能看心情、需求、记忆、画作、微信/短信标签、真实投递状态、沙箱隔离状态、独处片段和模型 token 账；核心循环可用假模型测试，不需要配置真实 API。
+- **云端边界**：独立 Node 24 服务，带登录、短期内存会话、基础限速、同源写操作校验、安全响应头、Docker 最小权限配置。默认只监听 `127.0.0.1`；Compose 也只映射到本机，放到 HTTPS 反向代理后再使用。
 
-## 快速开始
+## 本地运行
 
-```bash
-npm ci
-npm run build
-npm start            # 运行 dist/index.js（默认 http://127.0.0.1:3000）
+需要 Node.js 24 或更高版本。PowerShell 7 示例：
+
+```powershell
+Copy-Item .env.example .env
 ```
 
-开发模式（TypeScript 直跑）：
+编辑 `.env`，至少设置一个长而唯一的 `ADMIN_PASSWORD`，并填写 `MODEL_API_KEY` 与 `MODEL_NAME`。模型服务需要支持 OpenAI-compatible Chat Completions 和工具调用。然后：
 
-```bash
+```powershell
+npm install
 npm run dev
 ```
 
-首次启动会在数据目录生成管理员密码文件 `admin-secret.txt`（权限 0600）。浏览器打开管理页登录后，在「系统」页填写主模型渠道（Base URL、API Key、模型名），在右上角连接抽屉里扫码绑定微信。所有模型与密钥只保存在你自己的数据目录里。
+打开 <http://127.0.0.1:3000>。若未配置模型，登录和状态面板仍可打开，但聊天会明确报出模型未配置；不会假装模型已连接。
 
-## 常用环境变量
+检查与构建：
 
-| 变量                                    | 说明                                                                        | 默认                       |
-| --------------------------------------- | --------------------------------------------------------------------------- | -------------------------- |
-| `ATRI_DATA_DIR`                         | 数据库、配置与媒体存放目录                                                  | `./data`（镜像内 `/data`） |
-| `ATRI_SANDBOX_DIR`                      | 沙箱挂载工作目录（容器内 `/work`）                                          | `<数据目录>/sandbox`       |
-| `ATRI_PORT` / `ATRI_BIND`               | 监听端口 / 地址（Docker 镜像默认 `0.0.0.0`）                                | `3000` / `127.0.0.1`       |
-| `ATRI_SANDBOX_IMAGE`                    | 沙箱常驻容器镜像（须自带 `node` 用户，如 `node:24-slim`）；不设则不能跑命令 | 未设置                     |
-| `ATRI_SANDBOX_WORKS`                    | 主程序在容器内运行时，工作目录在**宿主机**上的绝对路径                      | 未设置（宿主直跑无需填）   |
-| `ADMIN_PASSWORD`                        | 初始管理员密码（至少 12 位；设置后不读 `admin-secret.txt`）                 | 自动生成写入文件           |
-| `COOKIE_SECURE`                         | 置 `1`/`true` 时登录 Cookie 加 `Secure`（HTTPS 反代时开）                   | 关                         |
-| `ATRI_PRIMARY_URL` / `ATRI_PRIMARY_KEY` | 首次启动预填的主模型 Base URL / API Key（仅当数据库 config 里未保存时生效） | 空                         |
-| `TAVILY_API_KEY`                        | 首次启动预填的网页搜索密钥（配置保存后以数据库内值为准）                    | 空                         |
-| `ATRI_SMS_KEY`                          | 未保存过 notify 配置时预填 timelynotify 推送密钥并开启该通道                | 空                         |
-| `MIGRATE_FROM` / `MIGRATE_SANDBOX_DIR`  | `npm run migrate` 的源数据目录与源沙箱目录环境变量替代参数                  | 未设置                     |
-
-## Docker 部署
-
-```bash
-docker build -t atri-v7 .
-# 先在宿主机创建数据目录并给容器内 node 用户（uid 1000）授权，否则挂载后写库会 EACCES：
-mkdir -p /srv/atri && chown -R 1000:1000 /srv/atri
-
-docker run -d --name atri --restart unless-stopped \
-  -p 3000:3000 \
-  -v /srv/atri:/data \
-  -v /var/run/docker.sock:/var/run/docker.sock \
-  -e ATRI_SANDBOX_IMAGE=node:24-slim \
-  -e ATRI_SANDBOX_WORKS=/srv/atri/sandbox \
-  atri-v7
+```powershell
+npm run check
 ```
 
-- 只需挂 `/data` 一个卷：数据库、`admin-secret.txt`、媒体、沙箱工作目录 `/data/sandbox` 与沙箱家目录 `/data/nest-home` 全在里面，升级重建容器不丢。
-- 公网暴露时务必通过 `ADMIN_PASSWORD` 环境变量设置强管理员密码（至少 12 位；当前版本没有网页改密码入口，改环境变量或数据目录下 `admin-secret.txt` 后重启生效），并在 HTTPS 反代后开启 `COOKIE_SECURE=1`；`docker.sock` 等同于宿主机 root 权限，仅在可信主机上挂载给沙箱使用。
+生成的数据库和作品保存在 `DATA_DIR`（默认 `./data/`），不要把 `.env`、数据库或作品上传到公开仓库。
 
-## 沙箱说明
+## 云端容器
 
-- 沙箱以固定名常驻容器 `atri-sandbox` 运行（`docker exec ... setsid sh -c`），工作目录挂载到 `/work`、家目录挂载到 `/home/node`。
-- 主程序直接在宿主机运行时，自动把本机沙箱目录挂进沙箱；主程序在 Docker 内运行时，bind 挂载发生在**宿主引擎**，因此必须同时配置 `ATRI_SANDBOX_IMAGE` 与指向同一宿主目录的 `ATRI_SANDBOX_WORKS`（缺后者时会拒绝跑命令并在沙箱页给出说明，避免挂错空目录）。
-- 文件管理器目录类型统一为 `'directory'`；删除非空文件夹需显式 `recursive`（管理页目录后的「删」按钮自动带 `recursive: true` 并弹确认）。
-- 窝内执行命令时注入 `HOME=/home/node`、`PIP_USER=1`、`PIP_BREAK_SYSTEM_PACKAGES=1`：镜像里若装有 `pip`，`pip install` 会把包落到 `/home/node/.local`（即宿主 `nest-home`，换镜像重建不丢）；未装 `pip` 的纯 `node:*-slim` 镜像自带 `node` 但没有 `python`/`bash`，工具回执会明确提示换用 `node` 或换带 Python 的镜像。
-- 命令超时会按唯一 `ATRI_RUN_ID` 扫描 `/proc` 杀整个进程组，并在超时/取消后兜底 5 秒强制收尾本地管道，防止逃逸子进程卡住后续所有轮次。
-- **表情语义目录与内联优先**：32 个内置表情按 7 个场景组（撒娇贴贴/想念要哄/委屈示弱/生气闹别扭/认错捧场/开心得意/吐槽摸鱼）静态排布，模型看到的是中文短代号（如「委屈」「哄我」「得意」）而非 `cat002`。在正文那句话后写 `[表情：代号]` 即可原位发送，无需额外工具往返；`send_sticker` 传代号或口语含义/场景词也能按多信号打分匹配（自定义代号精确优先）。当前主情绪会在动态资料区给出 5 个心情贴合代号，不污染稳定前缀缓存。
-- **作品复用与自制表情包**：`draw_image` 的画自动登记进作品名册（存于 `kernel_settings`，随数据库备份/迁移一起走），模型可随时用 `find_works` 按主题搜回旧作再 `send_photo`/`publish`；`keep_work` 可给 `write_file`/`run_command` 做出的成品写说明入册；`save_sticker` 能把工作目录里的梗图直接收进她自己的表情包目录（按图片内容哈希去重，自动生成不冲突的中文代号），之后在正文写 `[表情：代号]` 或调 `send_sticker` 传代号即可召回。聊天上下文按当前话题自动联想相关旧作。
+先准备 `.env`，配置强密码、模型和可选工具服务。`compose.yaml` 将服务端口绑定到 `127.0.0.1:3000`，由同机 HTTPS 反向代理转发；不要直接把管理界面裸露到公网。反向代理需保留 `Host`，并在 TLS 终止后保留普通 HTTP 请求即可。
 
-## 数据备份、恢复与迁移
-
-数据完全兼容 v6 的 `kernel_*` 表结构与 `kernel_settings` 键名（只会幂等增量加列）。
-
-- **备份**：`ATRI_DATA_DIR=... npm run backup -- [输出目录]`（只读连接执行 `VACUUM INTO` 导出在线一致性数据库快照——服务运行中也能安全备份，不会撕裂；同时复制 `custom`/`wall`/`media`（聊天图片原件）/`sandbox`/`nest-home` 五个目录）。WebDAV 每日自动备份同样包含 `media` 图片。
-- **恢复**：`ATRI_DATA_DIR=<全新空目录> npm run restore -- <备份目录>`。目标已有 `atri.db` 或非空作品目录会整体预检拒绝，绝不覆盖半套数据。
-- **从 v6 目录迁移**：`npm run migrate -- <v6数据目录> <新数据目录>`。通过只读连接 `VACUUM INTO` 导出一致性快照（即使源库有未 checkpoint 的 WAL 也不撕裂），再拷贝附属目录。
-
-## 测试与验证
-
-```bash
-npm run typecheck      # TypeScript 严格类型检查
-npm test               # 单元与集成测试（tsx + node:test）
-npm run simulate       # 30 天人生模拟（验证情绪、投递、日记、记忆与排期稳定性）
-npm run check          # typecheck + prettier 格式检查 + 单测 + 打包
+```powershell
+docker compose up -d --build
 ```
 
-## 常见报错排查
+数据在命名卷 `life-data`。备份 SQLite 时优先使用 SQLite 在线备份 API/工具；若直接复制数据库文件，先停服务并一并处理 WAL 文件。此仓库不会自动部署或启动该容器。
 
-- **`沙箱未就绪：当前运行在容器内，需配置 ATRI_SANDBOX_WORKS…`**：主程序在容器里，`docker.sock` 由宿主引擎解析 bind 路径；给主程序设 `-e ATRI_SANDBOX_WORKS=/srv/atri/sandbox`（与挂载 `/data` 的宿主目录一致），并确认宿主上该目录存在。
-- **`沙箱未就绪 / docker 不可用 / cannot connect to the Docker daemon`**：容器没挂 `/var/run/docker.sock`，或 CLI 与引擎 socket 权限不匹配；检查 `-v /var/run/docker.sock:/var/run/docker.sock` 与 socket 属组权限。
-- **`你的工作目录满了（… MB / … MB）`**：沙箱容量配额（默认 512 MB）已满；在「系统 → 沙箱」删除不需要的文件或调大「容量上限 MB」（0 为不限）。`node_modules`/`__pycache__` 也计入配额，但备份时会自动跳过。
-- **`ret -14` / `微信门暂时关着`**：微信 Bot 单轮主动消息额度耗尽或会话窗口关闭；等她收到你的下一条消息后自动开门，期间想说的话会攒在「心事」里。
-- **`管理密码` 忘记**：停服后删除（或改写）`<数据目录>/admin-secret.txt` 为至少 12 位的新密码再启动；若环境变量设了 `ADMIN_PASSWORD`，以环境变量为准。
+## 环境变量
+
+| 变量 | 用途 | 默认 |
+| --- | --- | --- |
+| `HOST`, `PORT` | 监听地址与端口 | `127.0.0.1`, `3000` |
+| `DATA_DIR` | SQLite 与画作目录 | `./data` |
+| `ADMIN_PASSWORD` | 登录密码；未设置时禁止登录 | 无 |
+| `COOKIE_SECURE` | HTTPS 下启用 Secure Cookie | `false` |
+| `TIME_ZONE` | 自主作息使用的时区 | `Asia/Shanghai` |
+| `PERSONA_NAME`, `RELATIONSHIP_NAME` | 称呼 | `小栖`, `你` |
+| `MODEL_BASE_URL`, `MODEL_NAME`, `MODEL_API_KEY` | OpenAI-compatible 模型 | 默认官方 API 地址；模型/key 无默认值 |
+| `MAX_COMPLETION_TOKENS` | 单次最大输出 tokens | `700` |
+| `MAX_TOOL_ROUNDS` | 一轮工具调用上限 | `3` |
+| `AUTONOMOUS_INTERVAL_MINUTES` | 自主思考最短间隔 | `60` |
+| `IMAGE_ENGINE`, `IMAGE_BASE_URL`, `IMAGE_MODEL`, `IMAGE_API_KEY` | GPT-compatible 画笔 | `gpt`；未配置时本地 SVG |
+| `NAI_BASE_URL`, `NAI_MODEL`, `NAI_API_KEY`, `NAI_STEPS` | NovelAI-compatible 画笔 | 未配置 |
+| `WEB_SEARCH_API_KEY` | Tavily-compatible 公开网页搜索 | 未配置；网页打开仍可独立使用 |
+| `TIEBA_ENABLED` | 贴吧公开浏览与账号器官总开关；回帖等还需在维护页单独打开 | `false` |
+| `SANDBOX_ENABLED`, `SANDBOX_IMAGE`, `SANDBOX_WORKS` | Docker 隔离沙箱与宿主工作目录 | 关闭；无镜像不执行命令 |
+| `SANDBOX_NETWORK`, `SANDBOX_SIZE_LIMIT_MB`, `SANDBOX_TIMEOUT_SECONDS`, `SANDBOX_MEMORY_MB` | 沙箱网络、容量、时限、内存边界 | `false`, `512`, `600`, `512` |
+| `SMS_ENDPOINT`, `SMS_TOKEN` | 可选短信出站 POST webhook | 未配置时绝不发送 |
+| `SMS_INBOUND_TOKEN`, `SMS_INBOUND_SENDER` | 可选短信入站 webhook 凭证与发送方校验 | 未配置时拒绝入站 |
+
+短信适配器只向配置的 HTTPS/HTTP webhook 发送 `POST` JSON：`{"text":"消息正文","channel":"sms","intentId":"..."}`，token 放在 `Authorization: Bearer ...` 请求头，不拼进 URL。另可接收 `POST /api/sms/inbound`（`Authorization: Bearer SMS_INBOUND_TOKEN`，JSON 至少含 `text`、推荐含稳定 `eventId`）；入站去重后进入短信对话并自然回短信。网络断流记为 `unknown`，HTTP 非 2xx 记为 `failed`；两者都不会自动改发微信。贴吧凭证只在管理登录态下加密保存，前端不回显，验证码必须人工处理。
+
+## 结构
+
+- `src/domain.ts`：人格、情绪、需求与记忆显著度规则
+- `src/store.ts`：Node 原生 SQLite 持久化
+- `src/prompt.ts`、`src/llm.ts`：低 token 上下文与模型适配
+- `src/life.ts`：串行生命循环、对话与自主思考
+- `src/tools.ts`：记忆、情绪、画笔、提醒、隔离沙箱、网页/贴吧/世界观察和现实通道工具
+- `src/body/`：微信身体、短信通道、投递账本
+- `src/environment/`：GPT/NAI 画笔、SandboxHand、WebSense、TiebaSense、完整贴吧器官和 WorldSim
+- `src/server.ts`：本地 HTTP API、登录、状态维护和静态前端
+- `public/`：不依赖前端框架的生活空间界面
+- `test/`：假模型与临时 SQLite 的可重复测试
+
+这是一套能持续运行的 AI 人格模拟，不是现实中的人；它可以表达情绪与形成记忆，但不能把模型生成的想法当作客观事实。
