@@ -86,32 +86,19 @@ jobs:
           podman load --input "$archive"
           rm -f "$archive"
           podman run -d --name "$name" --user node --read-only --mount "type=bind,src=$data_dir,dst=/data" --tmpfs /tmp:rw,noexec,nosuid,size=16m --network none --cap-drop ALL --security-opt no-new-privileges:true --entrypoint node little-life:smoke -e "setTimeout(()=>{},300000)"
-          podman exec -i "$name" node --input-type=module <<'JS'
-          import { execFileSync } from 'node:child_process';
-          const flags = ['--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-net', '--die-with-parent', '--new-session', '--clearenv'];
-          for (let count = 0; count <= flags.length; count++) {
-            try {
-              execFileSync('bwrap', [...flags.slice(0, count), '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--', '/bin/true'], { stdio: ['ignore', 'inherit', 'inherit'] });
-              console.log(`namespace probe allowed ${count} flags`);
-            } catch { console.log(`namespace probe blocked at ${flags[count] || 'mount stage'}`); break; }
-          }
-          for (const proc of [false, true]) {
-            try {
-              execFileSync('bwrap', [...flags, ...(proc ? ['--proc', '/proc'] : []), '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--', '/bin/true'], { stdio: ['ignore', 'inherit', 'inherit'] });
-              console.log(`namespace probe proc=${proc}: allowed`);
-            } catch { console.log(`namespace probe proc=${proc}: blocked`); }
-          }
-          JS
+          podman exec -i -e TEST_ONLY_SECRET=must-not-leak "$name" node --input-type=module <<'JS'
           podman exec -i -e TEST_ONLY_SECRET=must-not-leak "$name" node --input-type=module <<'JS'
           import { SandboxHand } from './dist/environment/sandbox-hand.js';
           const hand = new SandboxHand('/data/workspace', {
             enabled: () => true, sizeLimitBytes: () => 1048576, timeoutMs: () => 10000, network: () => false,
           });
           await hand.start();
-          const command = 'printf sandbox-ok > proof.txt && test ! -e /data/life.sqlite && test -z "$TEST_ONLY_SECRET" && test -z "$ADMIN_PASSWORD" && cat proof.txt';
+          const command = 'printf sandbox-ok > proof.txt && test ! -e /data/life.sqlite && test ! -e /proc/self/environ && test -z "$TEST_ONLY_SECRET" && test -z "$ADMIN_PASSWORD" && cat proof.txt';
           const result = await hand.run(command);
           if (!result.ok || result.stdout !== 'sandbox-ok') throw Error(JSON.stringify(result));
-          const network = await hand.run(`/usr/bin/node -e "fetch('https://example.com').then(()=>process.exit(0)).catch(()=>process.exit(1))"`, undefined, 5000);
+          const node = await hand.run(`/usr/local/bin/node -e "console.log('node-sandbox-ok')"`);
+          if (!node.ok || node.stdout.trim() !== 'node-sandbox-ok') throw Error(JSON.stringify(node));
+          const network = await hand.run(`/usr/local/bin/node -e "fetch('https://example.com').then(()=>process.exit(0)).catch(()=>process.exit(1))"`, undefined, 5000);
           if (network.ok) throw Error('default network namespace unexpectedly reached the internet');
           console.log('bubblewrap command, workspace, empty secret environment and no-network boundary verified');
           JS

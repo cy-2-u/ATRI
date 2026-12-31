@@ -31,7 +31,8 @@ export function bubblewrapSpec(root: string, home: string, network: boolean, tim
     '--die-with-parent', '--new-session', '--clearenv',
     '--setenv', 'HOME', '/home/life', '--setenv', 'PATH', '/usr/local/bin:/usr/bin:/bin',
     '--setenv', 'TZ', timeZone, '--setenv', 'TMPDIR', '/tmp',
-    '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
+    // 外层容器的 procfs 遮蔽会让嵌套 proc 挂载被内核拒绝；空白 tmpfs 不继承外层进程环境。
+    '--tmpfs', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
     '--ro-bind', '/usr', '/usr',
     ...(network ? ['--ro-bind', '/etc/resolv.conf', '/etc/resolv.conf', '--ro-bind', '/etc/ssl/certs', '/etc/ssl/certs'] : []),
     '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',

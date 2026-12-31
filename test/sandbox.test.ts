@@ -46,6 +46,9 @@ test('bubblewrap 规格默认无网络，只开放工作区和独立家目录', 
   assert.equal(spec.includes('--ro-bind'), true);
   assert.ok(spec.includes('/data/workspace') && spec.includes('/data/nest-home'));
   assert.equal(spec.includes('/data/life.sqlite'), false);
+  const procIndex = spec.indexOf('/proc');
+  assert.equal(spec.includes('--proc'), false);
+  assert.deepEqual(spec.slice(procIndex - 1, procIndex + 1), ['--tmpfs', '/proc']);
   assert.deepEqual(spec.slice(-3), ['--', '/bin/sh', '-c']);
   assert.equal(bubblewrapSpec('/data/workspace', '/data/nest-home', true, 'Asia/Shanghai').includes('--share-net'), true);
 });
