@@ -72,7 +72,8 @@ export class BubblewrapRunner {
     const result = await this.execute('printf ready', 5_000, undefined, true);
     this.checked = true;
     if (!result.ok || result.stdout !== 'ready') {
-      this.unavailable = '镜像内的命名空间沙箱不可用，命令未执行；不会回退宿主 shell';
+      const detail = result.stderr.trim().replace(/[\r\n]+/g, ' ').slice(0, 500);
+      this.unavailable = `镜像内的命名空间沙箱不可用，命令未执行；不会回退宿主 shell${detail ? `：${detail}` : ''}`;
       throw new Error(this.unavailable);
     }
   }

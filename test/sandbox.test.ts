@@ -71,6 +71,8 @@ test('执行器控制逻辑：只传最小环境，限制输出并取消活动�
   const controlled = new BubblewrapRunner({ root, home: join(root, 'home'), timeZone: () => 'Asia/Shanghai', network: () => false, timeoutMs: () => 5_000, outputLimit: 8, spawnCommand: fakeSpawn, skipProbe: true });
   const controller = new AbortController();
   const running = controlled.run('not-a-real-command', controller.signal);
+  await controlled.ready();
+  assert.equal(controlled.available, true);
   await hasOutput;
   controller.abort();
   const result = await running;
@@ -78,6 +80,9 @@ test('执行器控制逻辑：只传最小环境，限制输出并取消活动�
   assert.equal(result.truncated, true);
   assert.ok(Buffer.byteLength(result.stdout) <= 8);
   await controlled.stop();
+  const stopped = controlled.run('still-running');
+  await controlled.stop();
+  assert.equal((await stopped).ok, false);
 });
 
 test('非 Linux 明确拒绝命令，不降级宿主 shell', async (t) => {
