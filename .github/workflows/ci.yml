@@ -77,13 +77,13 @@ jobs:
           podman --version
           archive="$(mktemp --suffix=.tar)"
           name="little-life-bwrap-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          cleanup() { podman rm -f "$name" >/dev/null 2>&1 || true; rm -f "$archive"; }
+          cleanup() { podman rm -f -v "$name" >/dev/null 2>&1 || true; rm -f "$archive"; }
           trap cleanup EXIT
           # 与生产使用同一 Podman 隔离策略；不为了嵌套 Docker 放开 seccomp/AppArmor。
           docker save little-life:smoke --output "$archive"
           podman load --input "$archive"
           rm -f "$archive"
-          podman run -d --name "$name" --user node --read-only --tmpfs /data:rw,noexec,nosuid,size=16m --tmpfs /tmp:rw,noexec,nosuid,size=16m --network none --cap-drop ALL --security-opt no-new-privileges:true --entrypoint node little-life:smoke -e "setTimeout(()=>{},300000)"
+          podman run -d --name "$name" --user node --read-only --volume /data --tmpfs /tmp:rw,noexec,nosuid,size=16m --network none --cap-drop ALL --security-opt no-new-privileges:true --entrypoint node little-life:smoke -e "setTimeout(()=>{},300000)"
           podman exec -i -e TEST_ONLY_SECRET=must-not-leak "$name" node --input-type=module <<'JS'
           import { SandboxHand } from './dist/environment/sandbox-hand.js';
           const hand = new SandboxHand('/data/workspace', {
