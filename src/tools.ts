@@ -274,14 +274,6 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     type: 'function',
     function: {
-      name: 'resolve_legacy_thought',
-      description: '旧版无明确时间的心事已经处理、决定不再安排或已经另行创建提醒后，将它标记为已了结。此工具不会联系任何人。',
-      parameters: schema({ thought_id: { type: 'string', maxLength: 100 } }, ['thought_id']),
-    },
-  },
-  {
-    type: 'function',
-    function: {
       name: 'schedule',
       description: '安排未来某个时间提醒自己回头留意一件事，不会自动给对方发消息。',
       parameters: schema({
@@ -440,15 +432,6 @@ export class ToolHost {
         return this.sendChannel('sms', textField(args.text, 180), now, context);
       case 'send_to_channels':
         return this.sendToChannels(args.messages, now, context);
-      case 'resolve_legacy_thought': {
-        const id = textField(args.thought_id, 100);
-        const key = `migration:untimedThought:${id}`;
-        const value = this.store.setting<{ thought?: unknown; resolvedAt?: unknown } | undefined>(key, undefined);
-        if (!id || !value || typeof value.thought !== 'string' || value.resolvedAt) return { text: '没有找到这条待整理的旧心事。' };
-        this.store.setSetting(key, { ...value, resolvedAt: now });
-        this.store.appendEvent('legacy_thought_resolved', id, now);
-        return { text: '这条旧心事已经整理，不会自动发消息。' };
-      }
       case 'schedule': {
         const dueAt = Date.parse(textField(args.at, 80));
         const thought = textField(args.thought, 180);

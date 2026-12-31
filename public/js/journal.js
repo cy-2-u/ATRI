@@ -1,6 +1,6 @@
 import { $, el, enc, api, empty, timeText, confirmButton, formatTokens, toast } from './core.js';
 
-let sub = 'diary';
+let sub = 'thoughts';
 let current = null;
 
 export async function refreshJournal(data) {
@@ -8,9 +8,9 @@ export async function refreshJournal(data) {
   if (!current) current = await refreshData();
   const box = $('journal-list');
   box.replaceChildren();
-  if (sub === 'diary') renderEvents(box, current.events.filter((event) => ['diary', 'legacy_diary', 'legacy_journal'].includes(event.kind)), '她还没有写日记。');
+  if (sub === 'diary') renderEvents(box, current.events.filter((event) => event.kind === 'thought'), '她还没有写下独处时的想法。');
   else if (sub === 'memories') renderMemories(box, current.memories);
-  else if (sub === 'thoughts') renderThoughts(box, current.thoughts);
+  else if (sub === 'reminders') renderThoughts(box, current.thoughts);
   else renderFootsteps(box, current.events, current);
 }
 
@@ -53,19 +53,19 @@ function renderThoughts(box, thoughts) {
   for (const thought of thoughts) {
     const card = el('article', undefined, 'entry');
     card.append(el('div', thought.thought, 'entry-body'));
-    card.append(el('div', thought.legacy ? `旧版延续 · 未设具体时刻 · 记录于 ${timeText(thought.createdAt)}` : `约定时间 ${timeText(thought.dueAt)}`, 'entry-time'));
+    card.append(el('div', `约定时间 ${timeText(thought.dueAt)}`, 'entry-time'));
     box.append(card);
   }
 }
 
 function renderFootsteps(box, events, state) {
-  const deeds = events.filter((event) => ['thought', 'world_day', 'feel', 'memory_saved', 'artwork_saved', 'web_search', 'web_open', 'tieba_search', 'tool_result'].includes(event.kind));
+  const deeds = events.filter((event) => ['world_day', 'feel', 'memory_saved', 'artwork', 'web_search', 'web_open', 'tieba_browse', 'tieba_read'].includes(event.kind));
   const panel = el('section', undefined, 'journal-panel');
-  panel.append(el('h3', '她最近的生活'), el('p', '只展示生活事件与真实执行回执；旧工具协议和失败转储不会冒充她做过的事。', 'hint'));
+  panel.append(el('h3', '她最近的生活'), el('p', '只展示实际发生的生活事件；内心思考和失败记录不会在这里冒充她做过的事。', 'hint'));
   if (!deeds.length) panel.append(el('p', '最近还没有新的生活片段。', 'hint'));
   for (const event of [...deeds].reverse().slice(0, 100)) {
     const card = el('article', undefined, 'entry');
-    const labels = { thought: '独处思考', world_day: '身边的世界', feel: '心情变化', memory_saved: '记住一件事', artwork_saved: '画了一张画', web_search: '查了公开网页', web_open: '读了公开网页', tieba_search: '看过贴吧', tool_result: '工具回执' };
+    const labels = { world_day: '身边的世界', feel: '心情变化', memory_saved: '记住一件事', artwork: '画了一张画', web_search: '查了公开网页', web_open: '读了公开网页', tieba_browse: '浏览了贴吧', tieba_read: '读了贴吧帖子' };
     card.append(el('div', event.content, 'entry-body'), el('div', `${labels[event.kind] || event.kind} · ${timeText(event.createdAt)}`, 'entry-time'));
     panel.append(card);
   }

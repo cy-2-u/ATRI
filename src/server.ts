@@ -271,22 +271,8 @@ export function createApp(
           usage24h: store.usageSince(now - 86_400_000),
           usageAll: store.usageSince(0),
           artworks: store.artworks(Number.MAX_SAFE_INTEGER),
-          thoughts: [
-            ...store.pendingThoughts(100),
-            ...Object.entries(store.settings('migration:untimedThought:')).flatMap(([key, value]) => {
-              if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
-              const thought = value as { thought?: unknown; createdAt?: unknown; resolvedAt?: unknown };
-              if (thought.resolvedAt || typeof thought.thought !== 'string') return [];
-              return [{
-                id: key.slice('migration:untimedThought:'.length),
-                thought: thought.thought,
-                createdAt: typeof thought.createdAt === 'number' ? thought.createdAt : 0,
-                legacy: true,
-              }];
-            }),
-          ],
+          thoughts: store.pendingThoughts(100),
           recentLife: store.events(80).filter((event) => ['thought', 'reminder', 'world_day', 'memory_saved', 'artwork'].includes(event.kind)),
-          persona: store.setting<string>('migration:persona', ''),
           timeZone: config.timeZone,
           autonomousIntervalMs: config.autonomousIntervalMs,
           wechatConfigured: Boolean(services.wechat),
@@ -467,14 +453,7 @@ export function createApp(
       }
 
       if (method === 'GET' && path === '/api/thoughts') {
-        const scheduled = store.pendingThoughts(100);
-        const legacy = Object.entries(store.settings('migration:untimedThought:')).flatMap(([key, value]) => {
-          if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
-          const thought = value as { thought?: unknown; createdAt?: unknown; resolvedAt?: unknown };
-          if (thought.resolvedAt || typeof thought.thought !== 'string') return [];
-          return [{ id: key.slice('migration:untimedThought:'.length), thought: thought.thought, createdAt: typeof thought.createdAt === 'number' ? thought.createdAt : 0, legacy: true }];
-        });
-        sendJson(response, 200, { thoughts: [...scheduled, ...legacy] });
+        sendJson(response, 200, { thoughts: store.pendingThoughts(100) });
         return;
       }
 

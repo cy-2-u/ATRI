@@ -493,13 +493,6 @@ export class Store {
     }
   }
 
-  settings(prefix = ''): Record<string, unknown> {
-    const rows = this.db.prepare('SELECT key,value FROM app_settings WHERE key>=? AND key<? ORDER BY key').all(prefix, `${prefix}\uffff`) as Array<{ key: string; value: string }>;
-    return Object.fromEntries(rows.map((row) => {
-      try { return [row.key, JSON.parse(row.value)]; } catch { return [row.key, undefined]; }
-    }));
-  }
-
   setSetting(key: string, value: unknown): void {
     const encoded = JSON.stringify(value);
     if (encoded === undefined || encoded.length > 4 * 1024 * 1024) throw new Error('设置内容无效或过大');

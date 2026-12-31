@@ -46,6 +46,34 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v4
+        with:
+          driver: docker
+      - id: smoke-build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          push: false
+          tags: little-life:smoke
+          cache-from: type=gha
+      - name: Verify runtime starts without external services
+        run: |
+          set -euo pipefail
+          name="little-life-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          docker run -d --name "$name" --read-only --tmpfs /data:rw,noexec,nosuid,size=16m,uid=1000,gid=1000 --tmpfs /tmp:rw,noexec,nosuid,size=16m --network none -e HOST=0.0.0.0 -e COOKIE_SECURE=false little-life:smoke
+          for attempt in $(seq 1 30); do
+            status="$(docker inspect --format '{{if .State.Running}}running{{else}}stopped{{end}}' "$name")"
+            if [ "$status" != running ]; then docker logs "$name"; exit 1; fi
+            if docker exec "$name" node -e "Promise.all([fetch('http://127.0.0.1:3000/health').then(async r=>{if(!r.ok||(await r.json()).ok!==true)throw Error('health')}),fetch('http://127.0.0.1:3000/').then(async r=>{if(!r.ok||!(await r.text()).includes('ATRI'))throw Error('page')})]).catch(()=>process.exit(1))"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$name"
+          exit 1
       - id: meta
         uses: docker/metadata-action@v6
         with:

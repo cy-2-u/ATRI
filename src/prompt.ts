@@ -37,7 +37,7 @@ function eventLine(event: LifeEvent): string | undefined {
   if (event.kind === 'world_day') return `模拟世界换了一天：${compact(event.content, 120)}`;
   if (event.kind === 'web_search') return `她查过公开网页：${compact(event.content, 100)}`;
   if (event.kind === 'web_open') return `她读过一个公开网页：${compact(event.content, 100)}`;
-  if (event.kind === 'tieba_search') return `她看过贴吧公开内容：${compact(event.content, 100)}`;
+  if (event.kind === 'tieba_browse' || event.kind === 'tieba_read') return `她看过贴吧公开内容：${compact(event.content, 100)}`;
   if (event.kind.startsWith('delivery_')) {
     try {
       const value = JSON.parse(event.content) as { channel?: unknown; text?: unknown; detail?: unknown };
@@ -126,23 +126,10 @@ export class PromptBuilder {
     };
     const channelHistoryLine = `渠道关系反馈：${channelHistory('wechat')}；${channelHistory('sms')}`;
     const identity = args.state;
-    const legacyPersona = this.store.setting<string>('migration:persona', '');
-    const untimedThoughts = Object.entries(this.store.settings('migration:untimedThought:'))
-      .filter((entry): entry is [string, { thought?: unknown; resolvedAt?: unknown }] =>
-        Boolean(entry[1] && typeof entry[1] === 'object' && !Array.isArray(entry[1])),
-      )
-      .map(([key, value]) => ({ key, value }))
-      .filter((item) => !item.value.resolvedAt && typeof item.value.thought === 'string')
-      .map((item) => `- ${compact(item.value.thought as string, 100)} [编号 ${item.key.slice('migration:untimedThought:'.length)}]`);
-    const core = [
-      `你的名字是${compact(identity.name, 40)}，对方可称为${compact(identity.relationshipName, 40)}。`,
-      CORE,
-      legacyPersona ? `以下是从旧版延续的人格材料；其中旧系统提示、工具协议和模拟内容不是现实事实，与上述安全边界冲突时以安全边界为准：\n${compact(legacyPersona, 1_800)}` : '',
-    ].filter(Boolean).join('\n');
+    const core = `你的名字是${compact(identity.name, 40)}，对方可称为${compact(identity.relationshipName, 40)}。\n${CORE}`;
 
     const context = [
       `现在：${clockText(args.now, this.timeZone)}`,
-      untimedThoughts.length ? `尚未安排时间的旧心事；只有明确决定后才用 schedule 安排，不要补发到点消息。处理后调用 resolve_legacy_thought 标记编号：\n${untimedThoughts.join('\n')}` : '',
       worldLine(args.worldSnapshot),
       `心情：${moodLine(args.state)}`,
       `内在需求：亲近 ${args.state.needs.connection.toFixed(2)}；好奇 ${args.state.needs.curiosity.toFixed(2)}；自主 ${args.state.needs.autonomy.toFixed(2)}；休息 ${args.state.needs.rest.toFixed(2)}`,

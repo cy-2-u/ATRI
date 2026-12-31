@@ -157,13 +157,14 @@ test('HTTP 登录、同源写操作校验、受保护状态和聊天闭环', asy
   assert.match(qrPayload.qrData || '', /^data:image\/png;base64,/);
 
   store.scheduleThought({ id: 'future-thought', thought: '记得看晚霞', dueAt: now + 60000, createdAt: now });
-  store.setSetting('migration:untimedThought:old-muse', { thought: '没说完的旧心事', createdAt: now - 1000 });
   const thoughts = await fetch(`${origin}/api/thoughts`, { headers: { cookie } });
-  const thoughtPayload = await thoughts.json() as { thoughts: Array<{ id: string; legacy?: boolean }> };
-  assert.equal(thoughtPayload.thoughts.length, 2);
-  assert.equal(thoughtPayload.thoughts.find((item) => item.id === 'old-muse')?.legacy, true);
-  const stateWithThoughts = await (await fetch(`${origin}/api/state`, { headers: { cookie } })).json() as { thoughts: unknown[] };
-  assert.equal(stateWithThoughts.thoughts.length, 2);
+  const thoughtPayload = await thoughts.json() as { thoughts: Array<{ id: string; thought: string; dueAt: number }> };
+  assert.deepEqual(thoughtPayload.thoughts, [{ id: 'future-thought', thought: '记得看晚霞', dueAt: now + 60000, createdAt: now }]);
+  const stateWithThoughts = await (await fetch(`${origin}/api/state`, { headers: { cookie } })).json() as { thoughts: unknown[]; state: { name: string; relationshipName: string }; persona?: unknown };
+  assert.equal(stateWithThoughts.thoughts.length, 1);
+  assert.equal(stateWithThoughts.state.name, '小栖');
+  assert.equal(stateWithThoughts.state.relationshipName, '你');
+  assert.equal(Object.hasOwn(stateWithThoughts, 'persona'), false);
 
   const createdFile = await fetch(`${origin}/api/sandbox/file`, {
     method: 'PUT',

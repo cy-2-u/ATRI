@@ -6,9 +6,15 @@ COPY tsconfig.json tsconfig.check.json ./
 COPY src ./src
 RUN npm run build
 
+FROM node:24-bookworm-slim AS production-deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+
 FROM node:24-bookworm-slim AS runtime
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 DATA_DIR=/data COOKIE_SECURE=true
 WORKDIR /app
+COPY --from=production-deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node public ./public
 RUN mkdir -p /data && chown node:node /data
