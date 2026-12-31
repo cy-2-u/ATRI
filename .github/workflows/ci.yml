@@ -86,6 +86,27 @@ jobs:
           podman load --input "$archive"
           rm -f "$archive"
           podman run -d --name "$name" --user node --read-only --mount "type=bind,src=$data_dir,dst=/data" --tmpfs /tmp:rw,noexec,nosuid,size=16m --network none --cap-drop ALL --security-opt no-new-privileges:true --entrypoint node little-life:smoke -e "setTimeout(()=>{},300000)"
+          podman exec "$name" node --input-type=module <<'JS'
+          import { execFileSync } from 'node:child_process';
+          const flags = ['--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-net', '--die-with-parent', '--new-session', '--clearenv'];
+          for (let count = 0; count <= flags.length; count++) {
+            try {
+              execFileSync('bwrap', [...flags.slice(0, count), '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--', '/bin/true'], { stdio: 'pipe' });
+              console.log(`namespace probe allowed ${count} flags`);
+            } catch (error) {
+              console.log(`namespace probe blocked at ${flags[count] || 'mount stage'}: ${error.stderr}`);
+              break;
+            }
+          }
+          try {
+            execFileSync('bwrap', [...flags, '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--', '/bin/true'], { stdio: 'pipe' });
+            console.log('namespace probe without proc=allowed');
+          } catch (error) { console.log(`namespace probe without proc=blocked: ${error.stderr}`); }
+          try {
+            execFileSync('bwrap', [...flags, '--proc', '/proc', '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--', '/bin/true'], { stdio: 'pipe' });
+            console.log('namespace probe with proc=allowed');
+          } catch (error) { console.log(`namespace probe with proc=blocked: ${error.stderr}`); }
+          JS
           podman exec -i -e TEST_ONLY_SECRET=must-not-leak "$name" node --input-type=module <<'JS'
           import { SandboxHand } from './dist/environment/sandbox-hand.js';
           const hand = new SandboxHand('/data/workspace', {
