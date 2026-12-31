@@ -378,6 +378,20 @@ export class Store {
     `).run(item.id, item.thought, item.dueAt, item.createdAt);
   }
 
+  pendingThoughts(limit = 100): ScheduledThought[] {
+    const safeLimit = safeLimitValue(limit, 100, 200);
+    const rows = this.db.prepare(`
+      SELECT id,thought,due_at,created_at FROM scheduled_thoughts
+      WHERE completed_at IS NULL ORDER BY due_at LIMIT ?
+    `).all(safeLimit) as unknown as ScheduleRow[];
+    return rows.map((row) => ({
+      id: row.id,
+      thought: row.thought,
+      dueAt: row.due_at,
+      createdAt: row.created_at,
+    }));
+  }
+
   dueThoughts(now = this.now(), limit = 12): ScheduledThought[] {
     const safeLimit = safeLimitValue(limit, 12, 100);
     const rows = this.db.prepare(`
@@ -418,9 +432,9 @@ export class Store {
   }
 
   artworks(limit = 20): Artwork[] {
-    const rows = this.db.prepare(`
-      SELECT id,title,file_name,mime,created_at FROM artworks ORDER BY created_at DESC LIMIT ?
-    `).all(safeLimitValue(limit, 20, 100)) as unknown as ArtworkRow[];
+    const rows = limit === Number.MAX_SAFE_INTEGER
+      ? this.db.prepare('SELECT id,title,file_name,mime,created_at FROM artworks ORDER BY created_at DESC').all() as unknown as ArtworkRow[]
+      : this.db.prepare('SELECT id,title,file_name,mime,created_at FROM artworks ORDER BY created_at DESC LIMIT ?').all(safeLimitValue(limit, 20, 100)) as unknown as ArtworkRow[];
     return rows.map((row) => ({
       id: row.id,
       title: row.title,
@@ -477,6 +491,13 @@ export class Store {
     } catch {
       return fallback;
     }
+  }
+
+  settings(prefix = ''): Record<string, unknown> {
+    const rows = this.db.prepare('SELECT key,value FROM app_settings WHERE key>=? AND key<? ORDER BY key').all(prefix, `${prefix}\uffff`) as Array<{ key: string; value: string }>;
+    return Object.fromEntries(rows.map((row) => {
+      try { return [row.key, JSON.parse(row.value)]; } catch { return [row.key, undefined]; }
+    }));
   }
 
   setSetting(key: string, value: unknown): void {

@@ -10,6 +10,7 @@ import { LifeEngine } from '../src/life.js';
 import { createApp } from '../src/server.js';
 import { Store } from '../src/store.js';
 import { ToolHost } from '../src/tools.js';
+import { SandboxHand } from '../src/environment/sandbox-hand.js';
 
 class ReplyModel implements Model {
   async complete(_messages: ChatMessage[], _tools: ToolDefinition[], _maxTokens: number): Promise<Completion> {
@@ -78,7 +79,20 @@ test('HTTP 登录、同源写操作校验、受保护状态和聊天闭环', asy
     maxToolRounds: config.maxToolRounds,
     autonomousIntervalMs: config.autonomousIntervalMs,
   }, () => now);
-  const server = createApp(config, engine, store);
+  const server = createApp(config, engine, store, {
+    sandbox: new SandboxHand(config.workDir, {
+      enabled: () => true,
+      sizeLimitBytes: () => 1024 * 1024,
+      network: () => false,
+    }),
+    wechat: {
+      status: () => ({ status: '等待扫码', qr: 'local-test-qr', doorClosed: false }),
+      contacts: () => [],
+      login: () => {},
+      logout: async () => {},
+      approve: () => {},
+    },
+  });
   await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
   const address = server.address() as AddressInfo;
   const origin = `http://127.0.0.1:${address.port}`;
@@ -125,8 +139,58 @@ test('HTTP 登录、同源写操作校验、受保护状态和聊天闭环', asy
     sandbox: { enabled: boolean; isolation: { level: string } };
   };
   assert.equal(statePayload.modelConfigured, true);
-  assert.equal(statePayload.sandbox.enabled, false);
+  assert.equal(statePayload.sandbox.enabled, true);
   assert.equal(statePayload.sandbox.isolation.level, 'none');
+
+  for (const asset of ['/app.css', '/atri.webp', '/js/main.js', '/wall', '/wall.css', '/wall.js']) {
+    const response = await fetch(`${origin}${asset}`);
+    assert.equal(response.status, 200, asset);
+    assert.ok(Number(response.headers.get('content-length')) > 0, asset);
+  }
+  assert.equal((await fetch(`${origin}/js/../src/server.ts`)).status, 404);
+  assert.equal((await fetch(`${origin}/api/works/${artworkId}`)).status, 401);
+  const wall = await fetch(`${origin}/wall`, { headers: { cookie } });
+  assert.match(await wall.text(), /她的作品墙/);
+  const qrStatus = await fetch(`${origin}/api/wechat/status`, { headers: { cookie } });
+  const qrPayload = await qrStatus.json() as { qr?: string; qrData?: string };
+  assert.equal(qrPayload.qr, undefined);
+  assert.match(qrPayload.qrData || '', /^data:image\/png;base64,/);
+
+  store.scheduleThought({ id: 'future-thought', thought: '记得看晚霞', dueAt: now + 60000, createdAt: now });
+  store.setSetting('migration:untimedThought:old-muse', { thought: '没说完的旧心事', createdAt: now - 1000 });
+  const thoughts = await fetch(`${origin}/api/thoughts`, { headers: { cookie } });
+  const thoughtPayload = await thoughts.json() as { thoughts: Array<{ id: string; legacy?: boolean }> };
+  assert.equal(thoughtPayload.thoughts.length, 2);
+  assert.equal(thoughtPayload.thoughts.find((item) => item.id === 'old-muse')?.legacy, true);
+  const stateWithThoughts = await (await fetch(`${origin}/api/state`, { headers: { cookie } })).json() as { thoughts: unknown[] };
+  assert.equal(stateWithThoughts.thoughts.length, 2);
+
+  const createdFile = await fetch(`${origin}/api/sandbox/file`, {
+    method: 'PUT',
+    headers: { cookie, 'content-type': 'application/json', 'x-life-request': '1' },
+    body: JSON.stringify({ path: 'notes/today.txt', content: '一张便签' }),
+  });
+  assert.equal(createdFile.status, 200);
+  const listedFiles = await fetch(`${origin}/api/sandbox/files?path=notes`, { headers: { cookie } });
+  assert.equal(listedFiles.status, 200);
+  assert.equal((await listedFiles.json() as { entries: Array<{ name: string }> }).entries[0]?.name, 'today.txt');
+  const readFile = await fetch(`${origin}/api/sandbox/file?path=notes%2Ftoday.txt`, { headers: { cookie } });
+  assert.equal((await readFile.json() as { content: string }).content, '一张便签');
+  const rawFile = await fetch(`${origin}/api/sandbox/raw?path=notes%2Ftoday.txt&download=1`, { headers: { cookie } });
+  assert.equal(rawFile.status, 200);
+  assert.match(rawFile.headers.get('content-disposition') || '', /attachment/);
+  const escapedFile = await fetch(`${origin}/api/sandbox/file`, {
+    method: 'PUT',
+    headers: { cookie, 'content-type': 'application/json', 'x-life-request': '1' },
+    body: JSON.stringify({ path: '../../outside.txt', content: '不许写' }),
+  });
+  assert.equal(escapedFile.status, 400);
+  const deletedFile = await fetch(`${origin}/api/sandbox/delete`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json', 'x-life-request': '1' },
+    body: JSON.stringify({ path: 'notes/today.txt' }),
+  });
+  assert.equal(deletedFile.status, 200);
 
   const deliveryCsrfRejected = await fetch(`${origin}/api/deliveries/${unknownDeliveryId}/resolve`, {
     method: 'POST',
@@ -165,6 +229,12 @@ test('HTTP 登录、同源写操作校验、受保护状态和聊天闭环', asy
   assert.equal(artwork.status, 200);
   assert.equal(artwork.headers.get('content-type'), 'image/svg+xml');
   assert.match(await artwork.text(), /<svg/);
+  const jpegId = 'abababab-abab-4bab-8bab-abababababab';
+  writeFileSync(join(config.workDir, `${jpegId}.jpeg`), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+  store.saveArtwork({ id: jpegId, title: 'JPEG 作品', fileName: `${jpegId}.jpeg`, mime: 'image/jpeg', createdAt: now });
+  const jpeg = await fetch(`${origin}/api/works/${jpegId}`, { headers: { cookie } });
+  assert.equal(jpeg.status, 200);
+  assert.equal(jpeg.headers.get('content-type'), 'image/jpeg');
 
   const missingArtwork = await fetch(`${origin}/api/works/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`, { headers: { cookie } });
   assert.equal(missingArtwork.status, 404);

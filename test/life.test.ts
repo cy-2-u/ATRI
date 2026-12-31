@@ -96,6 +96,30 @@ test('独处思考只写入私密生活片段；后台间隔未到时不额外�
   assert.equal(model.calls.length, before + 1);
 });
 
+test('迁移人格与未定时心事进入提示词，了结只改归档状态不联系任何人', async (t) => {
+  const now = Date.UTC(2026, 0, 1, 12);
+  const model = new ScriptedModel([
+    { text: '', toolCalls: [{ id: 'legacy-1', name: 'resolve_legacy_thought', arguments: JSON.stringify({ thought_id: 'old-muse' }) }] },
+    { text: '这件事我记住了，但不会假装曾经发过提醒。', toolCalls: [] },
+  ]);
+  const env = setup(t, model, () => now);
+  env.store.saveState({ ...env.store.readState(), name: '亚托莉', relationshipName: '夏生' });
+  env.store.setSetting('migration:persona', '旧版延续的人格描述');
+  env.store.setSetting('migration:untimedThought:old-muse', { thought: '一句尚未安排的话', createdAt: now - 1000 });
+  const result = await env.life.chat('你还记得吗');
+  const prompt = model.calls[0]?.messages.map((message) => message.content || '').join('\n') || '';
+  assert.match(prompt, /你的名字是亚托莉/);
+  assert.match(prompt, /旧版延续的人格描述/);
+  assert.match(prompt, /一句尚未安排的话/);
+  assert.match(prompt, /编号 old-muse/);
+  assert.equal(result.text, '这件事我记住了，但不会假装曾经发过提醒。');
+  assert.ok(env.store.setting<{ resolvedAt?: number }>('migration:untimedThought:old-muse', {}).resolvedAt);
+  assert.equal(env.store.pendingThoughts().length, 0);
+  assert.equal(env.store.deliveries().length, 0);
+  const repeat = await env.tools.execute('resolve_legacy_thought', JSON.stringify({ thought_id: 'old-muse' }));
+  assert.match(repeat.text, /没有找到/);
+});
+
 test('工具输入被当作不可信 JSON；未配置短信时绝不投递', async (t) => {
   const now = Date.UTC(2026, 0, 1, 12);
   const env = setup(t, new ScriptedModel([]), () => now);

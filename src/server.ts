@@ -2,6 +2,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import QRCode from 'qrcode';
 import type { AppConfig } from './config.js';
 import { memorySalience } from './domain.js';
 import type { LifeEngine } from './life.js';
@@ -13,6 +14,7 @@ import { Store } from './store.js';
 
 const SESSION_MS = 12 * 60 * 60_000;
 const BODY_LIMIT = 24_000;
+const SANDBOX_BODY_LIMIT = 12 * 1024 * 1024;
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {
@@ -49,13 +51,13 @@ function boundedInteger(raw: string | null, fallback: number, min: number, max: 
   return Number.isInteger(value) ? Math.max(min, Math.min(max, value)) : fallback;
 }
 
-async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJson(request: IncomingMessage, limit = BODY_LIMIT): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buffer.length;
-    if (size > BODY_LIMIT) throw new HttpError(413, '请求内容太大');
+    if (size > limit) throw new HttpError(413, '请求内容太大');
     chunks.push(buffer);
   }
   if (!size) return {};
@@ -66,6 +68,14 @@ async function readJson(request: IncomingMessage): Promise<Record<string, unknow
   } catch {
     throw new HttpError(400, '请求内容不是有效 JSON');
   }
+}
+
+export function requestAddress(request: IncomingMessage): string {
+  const peer = request.socket.remoteAddress || 'unknown';
+  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer)) return peer;
+  const forwarded = request.headers['x-forwarded-for'];
+  const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(',', 1)[0]?.trim();
+  return first && first.length <= 100 ? first : peer;
 }
 
 function passwordMatches(expected: string, supplied: string): boolean {
@@ -86,7 +96,7 @@ function secureHeaders(response: ServerResponse): void {
   response.setHeader('x-content-type-options', 'nosniff');
   response.setHeader('referrer-policy', 'no-referrer');
   response.setHeader('cross-origin-resource-policy', 'same-origin');
-  response.setHeader('content-security-policy', "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+  response.setHeader('content-security-policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
 }
 
 function tiebaHttpError(error: unknown): HttpError {
@@ -107,17 +117,28 @@ function engineHttpError(error: unknown, fallback: string): HttpError {
 }
 
 function staticFile(path: string): { file: string; mime: string } | undefined {
-  switch (path) {
-    case '/': return { file: 'index.html', mime: 'text/html; charset=utf-8' };
-    case '/app.js': return { file: 'app.js', mime: 'text/javascript; charset=utf-8' };
-    case '/style.css': return { file: 'style.css', mime: 'text/css; charset=utf-8' };
-    default: return undefined;
-  }
+  const files: Record<string, { file: string; mime: string }> = {
+    '/': { file: 'index.html', mime: 'text/html; charset=utf-8' },
+    '/app.css': { file: 'app.css', mime: 'text/css; charset=utf-8' },
+    '/atri.webp': { file: 'atri.webp', mime: 'image/webp' },
+    '/wall': { file: 'wall.html', mime: 'text/html; charset=utf-8' },
+    '/wall.css': { file: 'wall.css', mime: 'text/css; charset=utf-8' },
+    '/wall.js': { file: 'wall.js', mime: 'text/javascript; charset=utf-8' },
+  };
+  if (files[path]) return files[path];
+  if (/^\/js\/[a-z]+\.js$/.test(path)) return { file: path.slice(1), mime: 'text/javascript; charset=utf-8' };
+  return undefined;
+}
+
+function sandboxHttpError(error: unknown): HttpError {
+  if (error instanceof TypeError || (error instanceof Error && /路径|文件|目录|只能|上限/.test(error.message)))
+    return new HttpError(400, error.message.slice(0, 240));
+  return new HttpError(503, '沙箱文件操作没有完成');
 }
 
 export interface AppServices {
   wechat?: Pick<WechatBody, 'status' | 'contacts' | 'login' | 'logout' | 'approve'>;
-  sandbox?: Pick<SandboxHand, 'enabled' | 'isolationInfo' | 'usage'>;
+  sandbox?: Pick<SandboxHand, 'enabled' | 'isolationInfo' | 'usage' | 'list' | 'read' | 'readFile' | 'write' | 'writeBytes' | 'mkdir' | 'delete'>;
   tieba?: Pick<TiebaSense, 'status' | 'setCredential' | 'clearCredential' | 'setEnabled' | 'setReplyEnabled' | 'check' | 'browse' | 'read' | 'notices'>;
   tools?: Pick<ToolHost, 'execute'>;
 }
@@ -171,7 +192,7 @@ export function createApp(
       if (method === 'POST' && path === '/api/login') {
         if (request.headers['x-life-request'] !== '1') throw new HttpError(403, '请求来源不允许');
         if (!config.adminPassword) throw new HttpError(503, '请先在服务环境设置 ADMIN_PASSWORD');
-        const address = request.socket.remoteAddress || 'unknown';
+        const address = requestAddress(request);
         const attempt = loginAttempts.get(address);
         if (attempt && attempt.resetAt > now && attempt.count >= 8) {
           throw new HttpError(429, '登录尝试过多，请稍后再试');
@@ -249,7 +270,27 @@ export function createApp(
             .filter((memory) => memory.forgottenAt !== null).length,
           usage24h: store.usageSince(now - 86_400_000),
           usageAll: store.usageSince(0),
-          artworks: store.artworks(12),
+          artworks: store.artworks(Number.MAX_SAFE_INTEGER),
+          thoughts: [
+            ...store.pendingThoughts(100),
+            ...Object.entries(store.settings('migration:untimedThought:')).flatMap(([key, value]) => {
+              if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+              const thought = value as { thought?: unknown; createdAt?: unknown; resolvedAt?: unknown };
+              if (thought.resolvedAt || typeof thought.thought !== 'string') return [];
+              return [{
+                id: key.slice('migration:untimedThought:'.length),
+                thought: thought.thought,
+                createdAt: typeof thought.createdAt === 'number' ? thought.createdAt : 0,
+                legacy: true,
+              }];
+            }),
+          ],
+          recentLife: store.events(80).filter((event) => ['thought', 'reminder', 'world_day', 'memory_saved', 'artwork'].includes(event.kind)),
+          persona: store.setting<string>('migration:persona', ''),
+          timeZone: config.timeZone,
+          autonomousIntervalMs: config.autonomousIntervalMs,
+          wechatConfigured: Boolean(services.wechat),
+          smsConfigured: Boolean(config.smsEndpoint),
           deliveries: {
             recent: store.deliveries({ limit: 20 }),
             unresolved: store.unresolvedDeliveries(20),
@@ -271,7 +312,16 @@ export function createApp(
       }
 
       if (method === 'GET' && path === '/api/wechat/status') {
-        sendJson(response, 200, services.wechat?.status() ?? { status: '未接入', doorClosed: false });
+        const status = services.wechat?.status() ?? { status: '未接入', doorClosed: false };
+        if (!status.qr) {
+          sendJson(response, 200, status);
+          return;
+        }
+        try {
+          sendJson(response, 200, { ...status, qr: undefined, qrData: await QRCode.toDataURL(status.qr, { margin: 1, width: 220 }) });
+        } catch {
+          sendJson(response, 200, { ...status, qr: undefined, error: '二维码生成失败' });
+        }
         return;
       }
 
@@ -412,8 +462,78 @@ export function createApp(
       }
 
       if (method === 'GET' && path === '/api/events') {
-        sendJson(response, 200, { events: store.events(80) });
+        sendJson(response, 200, { events: store.events(200) });
         return;
+      }
+
+      if (method === 'GET' && path === '/api/thoughts') {
+        const scheduled = store.pendingThoughts(100);
+        const legacy = Object.entries(store.settings('migration:untimedThought:')).flatMap(([key, value]) => {
+          if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+          const thought = value as { thought?: unknown; createdAt?: unknown; resolvedAt?: unknown };
+          if (thought.resolvedAt || typeof thought.thought !== 'string') return [];
+          return [{ id: key.slice('migration:untimedThought:'.length), thought: thought.thought, createdAt: typeof thought.createdAt === 'number' ? thought.createdAt : 0, legacy: true }];
+        });
+        sendJson(response, 200, { thoughts: [...scheduled, ...legacy] });
+        return;
+      }
+
+      if (path.startsWith('/api/sandbox/')) {
+        const sandbox = services.sandbox;
+        if (!sandbox?.enabled) throw new HttpError(503, '沙箱未启用');
+        try {
+          if (method === 'GET' && path === '/api/sandbox/files') {
+            sendJson(response, 200, await sandbox.list(url.searchParams.get('path') || '.'));
+            return;
+          }
+          if (method === 'GET' && path === '/api/sandbox/file') {
+            const pathValue = url.searchParams.get('path') || '';
+            if (!pathValue) throw new HttpError(400, '缺文件路径');
+            const result = await sandbox.read(pathValue);
+            sendJson(response, 200, { ...result, truncated: result.content.length >= 2 * 1024 * 1024 });
+            return;
+          }
+          if (method === 'GET' && path === '/api/sandbox/raw') {
+            const pathValue = url.searchParams.get('path') || '';
+            if (!pathValue) throw new HttpError(400, '缺文件路径');
+            const result = await sandbox.readFile(pathValue, 32 * 1024 * 1024);
+            const extension = result.path.split('.').pop()?.toLowerCase();
+            const mime = extension === 'png' ? 'image/png' : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg'
+              : extension === 'gif' ? 'image/gif' : extension === 'webp' ? 'image/webp' : 'application/octet-stream';
+            response.writeHead(200, {
+              'content-type': mime,
+              'cache-control': 'private, no-store',
+              'content-length': result.bytes.length,
+              ...(url.searchParams.has('download') ? { 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(result.path.split('/').pop() || 'file')}` } : {}),
+            });
+            response.end(result.bytes);
+            return;
+          }
+          if (method === 'PUT' && path === '/api/sandbox/file') {
+            const body = await readJson(request, SANDBOX_BODY_LIMIT);
+            if (typeof body.path !== 'string' || !body.path) throw new HttpError(400, '缺文件路径');
+            const result = typeof body.base64 === 'string'
+              ? await sandbox.writeBytes(body.path, Buffer.from(body.base64, 'base64'))
+              : await sandbox.write(body.path, typeof body.content === 'string' ? body.content : '');
+            sendJson(response, 200, result);
+            return;
+          }
+          if (method === 'POST' && path === '/api/sandbox/mkdir') {
+            const body = await readJson(request);
+            if (typeof body.path !== 'string' || !body.path) throw new HttpError(400, '缺目录路径');
+            sendJson(response, 200, sandbox.mkdir(body.path));
+            return;
+          }
+          if (method === 'POST' && path === '/api/sandbox/delete') {
+            const body = await readJson(request);
+            if (typeof body.path !== 'string' || !body.path) throw new HttpError(400, '缺文件路径');
+            sendJson(response, 200, await sandbox.delete(body.path, body.recursive === true));
+            return;
+          }
+        } catch (error) {
+          if (error instanceof HttpError) throw error;
+          throw sandboxHttpError(error);
+        }
       }
 
       if (method === 'POST' && path.startsWith('/api/deliveries/') && path.endsWith('/resolve')) {
@@ -483,7 +603,7 @@ export function createApp(
         const id = path.slice('/api/works/'.length);
         if (!/^[a-f0-9-]{36}$/i.test(id)) throw new HttpError(400, '作品编号无效');
         const work = store.artwork(id);
-        if (!work || !/^[a-f0-9-]+\.(svg|png)$/i.test(work.fileName)) throw new HttpError(404, '作品不存在');
+        if (!work || !/^[a-f0-9-]+\.(svg|png|jpe?g|gif|webp)$/i.test(work.fileName)) throw new HttpError(404, '作品不存在');
         let body: Buffer;
         try {
           body = await readFile(join(config.workDir, work.fileName));
