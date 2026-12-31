@@ -87,7 +87,6 @@ jobs:
           rm -f "$archive"
           podman run -d --name "$name" --user node --read-only --mount "type=bind,src=$data_dir,dst=/data" --tmpfs /tmp:rw,noexec,nosuid,size=16m --network none --cap-drop ALL --security-opt no-new-privileges:true --entrypoint node little-life:smoke -e "setTimeout(()=>{},300000)"
           podman exec -i -e TEST_ONLY_SECRET=must-not-leak "$name" node --input-type=module <<'JS'
-          podman exec -i -e TEST_ONLY_SECRET=must-not-leak "$name" node --input-type=module <<'JS'
           import { SandboxHand } from './dist/environment/sandbox-hand.js';
           const hand = new SandboxHand('/data/workspace', {
             enabled: () => true, sizeLimitBytes: () => 1048576, timeoutMs: () => 10000, network: () => false,
