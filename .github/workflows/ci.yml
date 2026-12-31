@@ -77,7 +77,15 @@ jobs:
           name="little-life-bwrap-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
           trap cleanup EXIT
-          docker run -d --name "$name" --read-only --tmpfs /data:rw,noexec,nosuid,size=32m,uid=1000,gid=1000 --tmpfs /tmp:rw,noexec,nosuid,size=16m --network none --cap-drop ALL --security-opt no-new-privileges:true --entrypoint node little-life:smoke -e "setTimeout(()=>{},300000)"
+          # Docker 默认 seccomp 把 CLONE_NEWUSER 错归到 CAP_SYS_ADMIN；
+          # 只加这一条旗标，保留其余默认 syscall 规则与 cap_drop/no-new-privileges。
+          python3 - <<'PY'
+          import json
+          policy = json.load(open('.github/docker-bwrap-seccomp.json'))
+          allowed = [rule for rule in policy['syscalls'] if 'unshare' in rule.get('names', [])]
+          assert allowed == [{'names': ['unshare'], 'action': 'SCMP_ACT_ALLOW', 'args': [{'index': 0, 'value': 0x10000000, 'op': 'SCMP_CMP_MASKED_EQ'}], 'includes': {'caps': ['CAP_SYS_ADMIN']}}]
+          PY
+          docker run -d --name "$name" --read-only --tmpfs /data:rw,noexec,nosuid,size=32m,uid=1000,gid=1000 --tmpfs /tmp:rw,noexec,nosuid,size=16m --network none --cap-drop ALL --security-opt no-new-privileges:true --security-opt seccomp=.github/docker-bwrap-seccomp.json --entrypoint node little-life:smoke -e "setTimeout(()=>{},300000)"
           docker exec -i -e TEST_ONLY_SECRET=must-not-leak "$name" node --input-type=module <<'JS'
           import { SandboxHand } from './dist/environment/sandbox-hand.js';
           const hand = new SandboxHand('/data/workspace', {
