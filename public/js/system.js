@@ -1,9 +1,17 @@
 import { $, el, enc, api, empty, timeText, toast, uiConfirm, uiPrompt, confirmButton, formatBytes, formatTokens } from './core.js';
+import { loadRuntimeSettings } from './settings.js';
 
 let state = null;
 let section = 'status';
 let currentPath = '.';
 let tiebaForum = '';
+let editorDirty = false;
+
+async function allowEditorSwitch() {
+  if (!editorDirty) return true;
+  if (await uiConfirm('当前文件有未保存的修改，确定放弃吗？')) { editorDirty = false; return true; }
+  return false;
+}
 
 export async function refreshSystem(data) {
   if (data) state = data;
@@ -11,6 +19,7 @@ export async function refreshSystem(data) {
   renderStatus();
   renderDeliveries();
   if (section === 'sandbox') await loadSandbox();
+  if (section === 'settings') await loadRuntimeSettings();
 }
 
 function renderStatus() {
@@ -58,6 +67,7 @@ export function bindSystem() {
   for (const button of document.querySelectorAll('[data-sys]')) {
     button.addEventListener('click', async () => {
       section = button.dataset.sys;
+      if (section !== 'sandbox' && !(await allowEditorSwitch())) return;
       for (const item of document.querySelectorAll('[data-sys]')) item.classList.toggle('selected', item === button);
       for (const panel of document.querySelectorAll('[data-sys-panel]')) {
         const on = panel.dataset.sysPanel === section;
@@ -65,23 +75,25 @@ export function bindSystem() {
         panel.classList.toggle('selected', on);
       }
       if (section === 'sandbox') await loadSandbox().catch((error) => toast(error.message, true));
+      if (section === 'settings') await loadRuntimeSettings().catch((error) => toast(error.message, true));
     });
   }
   bindSandbox();
   bindTieba();
 }
 
-async function loadSandbox() {
+async function loadSandbox(query = '') {
+  if (!(await allowEditorSwitch())) return;
   const info = state.sandbox;
-  $('sandbox-state').textContent = info.enabled ? `${info.isolation.note} · ${info.usage.files} 个文件 · ${formatBytes(info.usage.bytes)}` : '沙箱未启用；不会操作宿主文件。请在服务环境中启用安全隔离后再使用。';
+  $('sandbox-state').textContent = info.enabled ? `${info.command.state} · ${info.command.detail} · ${info.isolation.network} · ${info.usage.files} 个文件 · ${formatBytes(info.usage.bytes)}` : '工作区已关闭；文件和命令都不会执行。';
   $('sandbox-toolbar').hidden = !info.enabled;
   $('sys-nav-sandbox-state').textContent = info.enabled ? `${info.usage.files} 个文件` : '未启用';
   if (!info.enabled) {
     empty($('sandbox-files'), '她的手现在没有打开。');
-    empty($('sandbox-file-preview'), '没有安全镜像时绝不会降级为宿主 shell。');
+    empty($('sandbox-file-preview'), '命令只能在镜像内置隔离命名空间运行，绝不降级为宿主 shell。');
     return;
   }
-  const result = await api(`/api/sandbox/files?path=${enc(currentPath)}`);
+  const result = await api(query ? `/api/sandbox/search?q=${enc(query)}` : `/api/sandbox/files?path=${enc(currentPath)}`);
   currentPath = result.path;
   const crumb = $('sandbox-crumb');
   crumb.replaceChildren();
@@ -95,17 +107,18 @@ async function loadSandbox() {
   }
   const list = $('sandbox-files');
   list.replaceChildren();
-  if (!result.entries.length) empty(list, '这个目录是空的。');
+  if (!result.entries.length) empty(list, query ? '没有匹配的文件或目录。' : '这个目录是空的。');
   for (const entry of result.entries) {
-    const path = currentPath === '.' ? entry.name : `${currentPath}/${entry.name}`;
-    const button = el('button', `${entry.kind === 'directory' ? '▸' : '·'} ${entry.name}${entry.kind === 'file' ? ` · ${formatBytes(entry.size)}` : ''}`, 'sandbox-file-row');
+    const path = query ? entry.path : currentPath === '.' ? entry.name : `${currentPath}/${entry.name}`;
+    const button = el('button', `${entry.kind === 'directory' ? '▸' : '·'} ${query ? path : entry.name}${entry.kind === 'file' ? ` · ${formatBytes(entry.size)}` : ''}`, 'sandbox-file-row');
     button.onclick = () => entry.kind === 'directory' ? (currentPath = path, void loadSandbox()) : void openFile(path);
     list.append(button);
   }
-  if (result.truncated) list.append(el('p', '目录过长，仅显示前 200 项。', 'hint'));
+  if (result.truncated) list.append(el('p', query ? '结果过多，仅显示前 500 项。' : '目录过长，仅显示前 200 项。', 'hint'));
 }
 
 async function openFile(path) {
+  if (!(await allowEditorSwitch())) return;
   const preview = $('sandbox-file-preview');
   const data = await api(`/api/sandbox/file?path=${enc(path)}`);
   preview.replaceChildren(el('h3', data.path));
@@ -118,11 +131,12 @@ async function openFile(path) {
     const textarea = el('textarea');
     textarea.value = data.content;
     textarea.rows = 18;
+    textarea.addEventListener('input', () => { editorDirty = true; });
     preview.append(textarea);
     const save = el('button', '保存文本', 'btn primary small');
     save.onclick = async () => {
       save.disabled = true;
-      try { await api('/api/sandbox/file', { method: 'PUT', body: { path, content: textarea.value } }); toast('文件已保存。'); }
+      try { await api('/api/sandbox/file', { method: 'PUT', body: { path, content: textarea.value } }); editorDirty = false; toast('文件已保存。'); }
       catch (error) { toast(error.message, true); } finally { save.disabled = false; }
     };
     preview.append(save);
@@ -140,7 +154,22 @@ async function openFile(path) {
 }
 
 function bindSandbox() {
+  for (const action of ['start', 'stop']) $(`sandbox-${action}`).onclick = async () => {
+    if (!(await allowEditorSwitch())) return;
+    try {
+      const result = await api(`/api/sandbox/${action}`, { method: 'POST', body: {} });
+      if (state.sandbox) state.sandbox.command = result.status;
+      toast(action === 'start' ? '隔离命令沙箱已就绪。' : '命令已停止，工作区文件保留。');
+      await refreshSystem();
+    } catch (error) { toast(error.message, true); }
+  };
   $('sandbox-refresh').onclick = () => void refreshSystem().catch((error) => toast(error.message, true));
+  $('sandbox-search').onclick = async () => {
+    if (!(await allowEditorSwitch())) return;
+    const query = await uiPrompt('在当前工作区递归查找文件名', { placeholder: '留空查看目录树' });
+    if (query === null) return;
+    try { await loadSandbox(query); } catch (error) { toast(error.message, true); }
+  };
   $('sandbox-new-folder').onclick = async () => {
     const name = await uiPrompt('新文件夹名称');
     if (!name) return;

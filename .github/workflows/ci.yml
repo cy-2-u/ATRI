@@ -25,10 +25,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
-      # 依赖漏洞扫描：本地/CI 默认走镜像源（无 audit 端点），这里指官方
-      # 源补盲区；continue-on-error 先观察基线，误报积累后再议是否阻断。
-      - continue-on-error: true
-        run: npm audit --omit=dev --registry=https://registry.npmjs.org
+      # 官方源提供 audit 端点；生产依赖安全扫描必须通过才可发布。
+      - run: npm audit --omit=dev --registry=https://registry.npmjs.org
 
   # 镜像构建只在门槛通过后执行，避免发布不可运行的版本。
   build:
@@ -46,9 +44,6 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/setup-buildx-action@v4
-        with:
-          driver: docker
       - id: smoke-build
         uses: docker/build-push-action@v7
         with:
@@ -56,7 +51,9 @@ jobs:
           load: true
           push: false
           tags: little-life:smoke
+          labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
+          cache-to: type=gha,mode=max
       - name: Verify runtime starts without external services
         run: |
           set -euo pipefail
@@ -74,6 +71,26 @@ jobs:
           done
           docker logs "$name"
           exit 1
+      - name: Verify built-in isolation under deployment permissions
+        run: |
+          set -euo pipefail
+          name="little-life-bwrap-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          docker run -d --name "$name" --read-only --tmpfs /data:rw,noexec,nosuid,size=32m,uid=1000,gid=1000 --tmpfs /tmp:rw,noexec,nosuid,size=16m --network none --cap-drop ALL --security-opt no-new-privileges:true --entrypoint node little-life:smoke -e "setTimeout(()=>{},300000)"
+          docker exec -i -e TEST_ONLY_SECRET=must-not-leak "$name" node --input-type=module <<'JS'
+          import { SandboxHand } from './dist/environment/sandbox-hand.js';
+          const hand = new SandboxHand('/data/workspace', {
+            enabled: () => true, sizeLimitBytes: () => 1048576, timeoutMs: () => 10000, network: () => false,
+          });
+          await hand.start();
+          const command = 'printf sandbox-ok > proof.txt && test ! -e /data/life.sqlite && test -z "$TEST_ONLY_SECRET" && test -z "$ADMIN_PASSWORD" && cat proof.txt';
+          const result = await hand.run(command);
+          if (!result.ok || result.stdout !== 'sandbox-ok') throw Error(JSON.stringify(result));
+          const network = await hand.run(`/usr/bin/node -e "fetch('https://example.com').then(()=>process.exit(0)).catch(()=>process.exit(1))"`, undefined, 5000);
+          if (network.ok) throw Error('default network namespace unexpectedly reached the internet');
+          console.log('bubblewrap command, workspace, empty secret environment and no-network boundary verified');
+          JS
       - id: meta
         uses: docker/metadata-action@v6
         with:
@@ -82,11 +99,14 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
             type=sha,prefix=
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Tag the tested image
+        run: |
+          while IFS= read -r tag; do
+            [ -n "$tag" ] && docker tag little-life:smoke "$tag"
+          done <<< "${{ steps.meta.outputs.tags }}"
+      - name: Publish the tested image
+        if: github.event_name != 'pull_request'
+        run: |
+          while IFS= read -r tag; do
+            [ -n "$tag" ] && docker push "$tag"
+          done <<< "${{ steps.meta.outputs.tags }}"

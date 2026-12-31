@@ -1,0 +1,81 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { initialRuntimeConfig, RuntimeSettings } from '../src/settings.js';
+import { loadConfig } from '../src/config.js';
+import { OpenAIModel } from '../src/llm.js';
+import { listModels, probeModel } from '../src/model-probe.js';
+import { Store } from '../src/store.js';
+
+function setup(t: test.TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'little-life-settings-'));
+  const file = join(dir, 'life.sqlite');
+  let store = new Store(file);
+  const config = loadConfig({ DATA_DIR: dir, ADMIN_PASSWORD: 'local-test-admin', MODEL_API_KEY: '', MODEL_NAME: '' });
+  const settings = new RuntimeSettings(store, initialRuntimeConfig(config), () => config.settingsKey ?? config.adminPassword ?? '');
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  return { dir, file, config, settings, get store() { return store; }, set store(value: Store) { store = value; } };
+}
+
+test('运行时配置：密钥加密落盘、留空保留、显式清除、人格和热更新重启后一致', async (t) => {
+  const env = setup(t);
+  const secret = `local-model-${Date.now()}-secret`;
+  env.settings.update({ modelName: 'local-test-model', modelApiKey: secret, personaName: '小栖', relationshipName: '朋友', autonomousEnabled: false, maxTokens: 456 });
+  assert.equal(env.settings.get().modelApiKey, secret);
+  assert.equal(env.store.readState().relationshipName, '朋友');
+  assert.equal(JSON.stringify(env.store.setting('runtime:config', {})).includes(secret), false);
+  assert.equal(JSON.stringify(env.store.setting('runtime:secret:modelApiKey', {})).includes(secret), false);
+  const publicConfig = JSON.stringify(env.settings.public());
+  assert.equal(publicConfig.includes(secret), false);
+  assert.equal(publicConfig.includes('modelApiKey":'), false);
+  assert.equal(env.settings.public().hasModelApiKey, true);
+  env.settings.update({ maxTokens: 789, modelApiKey: '' });
+  assert.equal(env.settings.get().modelApiKey, secret);
+  assert.equal(env.settings.get().maxTokens, 789);
+  env.store.close();
+  const reopened = new Store(env.file);
+  const restored = new RuntimeSettings(reopened, initialRuntimeConfig(env.config), () => env.config.adminPassword ?? '');
+  assert.equal(restored.get().modelApiKey, secret);
+  assert.equal(restored.get().autonomousEnabled, false);
+  restored.update({ clearModelApiKey: true });
+  assert.equal(restored.get().modelApiKey, undefined);
+  assert.throws(() => env.settings.modelConfig({ baseUrl: 'https://new-model.example/v1' }), /模型名称和 API 密钥/);
+  reopened.close();
+  env.store = new Store(env.file);
+});
+
+test('配置校验拒绝未知字段、无效时区、非整数和不安全 URL；无保护密钥时不写秘密', (t) => {
+  const env = setup(t);
+  assert.throws(() => env.settings.update({ unexpected: true }), /未知配置字段/);
+  assert.throws(() => env.settings.update({ timeZone: 'Mars/Olympus' }), /时区无效/);
+  assert.throws(() => env.settings.update({ maxTokens: 700.5 }), /整数/);
+  assert.throws(() => env.settings.update({ modelBaseUrl: 'https://user:password@model.example/v1' }), /无嵌入凭据/);
+  const unprotected = new RuntimeSettings(env.store, initialRuntimeConfig(loadConfig({ DATA_DIR: env.dir })), () => '');
+  assert.throws(() => unprotected.update({ modelApiKey: 'local-secret' }), /SETTINGS_KEY/);
+  assert.equal(unprotected.get().modelApiKey, undefined);
+});
+
+test('模型门面每次调用现读配置；真实探测要求工具调用和参数，不只接受 models 列表', async (t) => {
+  const env = setup(t);
+  let modelName = 'first-local-model';
+  env.settings.update({ modelApiKey: 'local-test-key', modelName });
+  const seen: string[] = [];
+  const fetcher = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const body = JSON.parse(String(init?.body)) as { model: string; tools?: unknown[] };
+    seen.push(body.model);
+    return new Response(JSON.stringify({ choices: [{ message: { content: '', tool_calls: [{ id: 'probe', function: { name: 'connection_check', arguments: '{"ok":true}' } }] } }] }));
+  };
+  const model = new OpenAIModel(() => env.settings.modelConfig(), fetcher as typeof fetch);
+  await model.complete([], [], 128);
+  modelName = 'second-local-model';
+  env.settings.update({ modelName });
+  await model.complete([], [], 128);
+  assert.deepEqual(seen, ['first-local-model', 'second-local-model']);
+  const probe = await probeModel(env.settings.modelConfig(), fetcher as typeof fetch);
+  assert.equal(probe.toolCalls, 1);
+  const listed = await listModels(env.settings.modelConfig(), (async () => new Response(JSON.stringify({ data: [{ id: 'one' }, { id: 'one' }, { id: 'two' }] }))) as typeof fetch);
+  assert.deepEqual(listed, ['one', 'two']);
+  await assert.rejects(probeModel(env.settings.modelConfig(), (async () => new Response(JSON.stringify({ choices: [{ message: { content: '不会工具' } }] }))) as typeof fetch), /没有按要求调用工具/);
+});

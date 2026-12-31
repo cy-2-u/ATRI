@@ -3,6 +3,24 @@ import { sniffMediaMime } from '../body/wechat/media.js';
 
 const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 const PAINT_TIMEOUT_MS = 120_000;
+const RESPONSE_MAX_BYTES = 8 * 1024 * 1024;
+
+async function boundedText(response: Response): Promise<string> {
+  if (!response.body) throw new Error('画笔没有返回内容');
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > RESPONSE_MAX_BYTES) { await reader.cancel().catch(() => undefined); throw new Error('画笔回应超过大小上限'); }
+      chunks.push(Buffer.from(value));
+    }
+  } finally { reader.releaseLock(); }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
 
 export interface PainterConfig {
   engine?: 'gpt' | 'nai';
@@ -84,7 +102,7 @@ export class ImagePainter implements Painter {
     if (!response.ok) throw new Error(`画图失败（HTTP ${response.status}）`);
     let data: { data?: Array<{ b64_json?: string; url?: string }> };
     try {
-      data = JSON.parse(await response.text()) as typeof data;
+      data = JSON.parse(await boundedText(response)) as typeof data;
     } catch {
       throw new Error('画笔的回应看不懂');
     }
@@ -93,7 +111,7 @@ export class ImagePainter implements Painter {
     const bytes = item.b64_json
       ? Buffer.from(item.b64_json, 'base64')
       : item.url
-        ? await this.download(item.url, signal)
+        ? await this.download(item.url, combined)
         : undefined;
     if (!bytes?.length) throw new Error('画笔画出来一张空图');
     const mime = sniffMediaMime(bytes);

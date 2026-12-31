@@ -5,8 +5,10 @@ export interface AppConfig {
   port: number;
   dataDir: string;
   workDir: string;
+  artworkDir: string;
   publicDir: string;
   adminPassword?: string;
+  settingsKey?: string;
   cookieSecure: boolean;
   timeZone: string;
   personaName: string;
@@ -31,12 +33,9 @@ export interface AppConfig {
   smsInboundToken?: string;
   smsInboundSender?: string;
   sandboxEnabled?: boolean;
-  sandboxImage?: string;
-  sandboxWorks?: string;
   sandboxNetwork?: boolean;
   sandboxSizeLimitBytes?: number;
   sandboxTimeoutMs?: number;
-  sandboxMemoryLimitMb?: number;
   webSearchApiKey?: string;
   tiebaEnabled?: boolean;
 }
@@ -70,8 +69,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const smsEndpoint = optional(env, 'SMS_ENDPOINT');
   const smsInboundToken = optional(env, 'SMS_INBOUND_TOKEN');
   const smsInboundSender = optional(env, 'SMS_INBOUND_SENDER');
-  const sandboxImage = optional(env, 'SANDBOX_IMAGE');
-  const sandboxWorks = optional(env, 'SANDBOX_WORKS');
   const webSearchApiKey = optional(env, 'WEB_SEARCH_API_KEY');
   const modelBaseUrl = optional(env, 'MODEL_BASE_URL') || 'https://api.openai.com/v1';
 
@@ -79,9 +76,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     host: env.HOST?.trim() || '127.0.0.1',
     port: integerEnv(env, 'PORT', 3000, 1, 65_535),
     dataDir,
-    workDir: resolve(dataDir, 'artworks'),
+    workDir: resolve(dataDir, 'workspace'),
+    artworkDir: resolve(dataDir, 'artworks'),
     publicDir: resolve(import.meta.dirname, '../public'),
     adminPassword: optional(env, 'ADMIN_PASSWORD'),
+    settingsKey: optional(env, 'SETTINGS_KEY'),
     cookieSecure: env.COOKIE_SECURE?.trim().toLowerCase() === 'true',
     timeZone: env.TIME_ZONE?.trim() || 'Asia/Shanghai',
     personaName: optional(env, 'PERSONA_NAME') || '小栖',
@@ -105,13 +104,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ...(optional(env, 'SMS_TOKEN') ? { smsToken: optional(env, 'SMS_TOKEN') } : {}),
     ...(smsInboundToken ? { smsInboundToken } : {}),
     ...(smsInboundSender ? { smsInboundSender } : {}),
-    sandboxEnabled: env.SANDBOX_ENABLED?.trim().toLowerCase() === 'true',
-    ...(sandboxImage ? { sandboxImage } : {}),
-    ...(sandboxWorks ? { sandboxWorks } : {}),
+    sandboxEnabled: env.SANDBOX_ENABLED?.trim().toLowerCase() !== 'false',
     sandboxNetwork: env.SANDBOX_NETWORK?.trim().toLowerCase() === 'true',
     sandboxSizeLimitBytes: integerEnv(env, 'SANDBOX_SIZE_LIMIT_MB', 512, 0, 4_096) * 1024 * 1024,
     sandboxTimeoutMs: integerEnv(env, 'SANDBOX_TIMEOUT_SECONDS', 600, 0, 3_600) * 1_000,
-    sandboxMemoryLimitMb: integerEnv(env, 'SANDBOX_MEMORY_MB', 512, 0, 4_096),
     ...(webSearchApiKey ? { webSearchApiKey } : {}),
     tiebaEnabled: env.TIEBA_ENABLED?.trim().toLowerCase() === 'true',
   };

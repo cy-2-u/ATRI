@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Completion, Model, ChatMessage, ToolDefinition } from '../src/llm.js';
 import { ChannelHub } from '../src/body/channels.js';
@@ -11,12 +12,12 @@ import { Store } from '../src/store.js';
 import { ToolHost } from '../src/tools.js';
 
 class ScriptedModel implements Model {
-  readonly calls: Array<{ messages: ChatMessage[]; maxTokens: number }> = [];
+  readonly calls: Array<{ messages: ChatMessage[]; maxTokens: number; tools: ToolDefinition[] }> = [];
 
   constructor(private readonly responses: Completion[]) {}
 
-  async complete(messages: ChatMessage[], _tools: ToolDefinition[], maxTokens: number): Promise<Completion> {
-    this.calls.push({ messages, maxTokens });
+  async complete(messages: ChatMessage[], tools: ToolDefinition[], maxTokens: number): Promise<Completion> {
+    this.calls.push({ messages, maxTokens, tools });
     const response = this.responses.shift();
     if (!response) throw new Error('测试模型没有更多响应');
     return response;
@@ -132,6 +133,83 @@ test('微信图片进入多模态上下文；图片失败不影响文字入站',
   const message = model.calls[0]?.messages.at(-1);
   assert.ok(message && Array.isArray(message.content));
   assert.equal(message?.content?.[1]?.type, 'image_url');
+});
+
+test('截断工具参数绝不执行；工具耗尽后用无工具收尾', async (t) => {
+  const now = Date.UTC(2026, 0, 1, 12);
+  const truncated = new ScriptedModel([{ text: '', truncated: true, incompleteArgs: true, toolCalls: [{ id: 'partial', name: 'send_wechat', arguments: '{"text":' }] }]);
+  const env = setup(t, truncated, () => now);
+  await assert.rejects(env.life.chat('测试半截参数'), /不完整工具参数/);
+  assert.equal(env.store.deliveries().length, 0);
+  const exhausted = new ScriptedModel([
+    { text: '', toolCalls: [{ id: 'memory', name: 'remember', arguments: JSON.stringify({ fact: '一件小事', kind: 'event', importance: 0.4 }) }] },
+    { text: '', toolCalls: [{ id: 'mood', name: 'feel', arguments: JSON.stringify({ emotion: 'calm', intensity: 0.2, reason: '把小事收好' }) }] },
+    { text: '', toolCalls: [{ id: 'ignored', name: 'send_wechat', arguments: JSON.stringify({ text: '不能执行' }) }] },
+    { text: '收尾只保留真实记忆。', toolCalls: [] },
+  ]);
+  const end = setup(t, exhausted, () => now);
+  const result = await end.life.chat('记住并继续');
+  assert.equal(result.text, '收尾只保留真实记忆。');
+  assert.equal(exhausted.calls.at(-1)!.tools.length, 0);
+  assert.equal(end.store.deliveries().length, 0);
+  assert.equal(end.store.memories().length, 1);
+});
+
+test('日记每天只整理一次，写作工具不包含现实渠道', async (t) => {
+  const now = Date.UTC(2026, 0, 1, 15, 35);
+  const model = new ScriptedModel([{ text: '今天留下了一场真实的对话。', toolCalls: [] }]);
+  const env = setup(t, model, () => now);
+  const first = await env.life.heartbeat();
+  assert.equal(first.diary, true);
+  assert.equal(env.store.events(20).filter((event) => event.kind === 'diary').length, 1);
+  const second = await env.life.heartbeat();
+  assert.equal(second.diary, false);
+  assert.equal(model.calls.length, 1);
+  const tools = model.calls[0]!.tools.map((tool) => tool.function.name);
+  assert.equal(tools.includes('send_wechat'), false);
+  assert.equal(tools.includes('send_sms'), false);
+  assert.equal(tools.includes('tieba_reply'), false);
+  assert.equal(tools.includes('remember'), true);
+});
+
+test('周期提醒完成一次后生成下一次独立约定，不补跑停机历史', async (t) => {
+  const now = Date.UTC(2026, 0, 1, 12);
+  const env = setup(t, new ScriptedModel([{ text: '今天的约定已处理。', toolCalls: [] }]), () => now);
+  env.store.scheduleThought({ id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', thought: '每天看看', dueAt: now, createdAt: now, repeat: 'daily' });
+  const result = await env.life.heartbeat();
+  assert.equal(result.reminders, 1);
+  const pending = env.store.pendingThoughts();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0]!.dueAt, now + 86_400_000);
+  assert.equal(pending[0]!.repeat, 'daily');
+  assert.notEqual(pending[0]!.id, 'dddddddd-dddd-4ddd-8ddd-dddddddddddd');
+});
+test('同一轮最多画三幅，作品搜索和删除面对真实文件', async (t) => {
+  const now = Date.UTC(2026, 0, 1, 12);
+  const responses: Completion[] = [];
+  for (let round = 0; round < 2; round++) responses.push({
+    text: '', toolCalls: [0, 1].map((index) => ({ id: `draw-${round}-${index}`, name: 'draw', arguments: JSON.stringify({ title: `作品${round}${index}`, description: '雨和窗' }) })),
+  });
+  responses.push({ text: '画到这里。', toolCalls: [] });
+  const model = new ScriptedModel(responses);
+  const env = setup(t, model, () => now);
+  const result = await env.life.chat('画几张窗边的雨');
+  assert.equal(result.text, '画到这里。');
+  const receipts = model.calls[2]!.messages.filter((message) => message.role === 'tool').map((message) => String(message.content));
+  assert.equal(receipts.some((text) => text.includes('已经画了三幅')), true, JSON.stringify(model.calls.map((call) => call.messages.filter((message) => message.role === 'tool').map((message) => message.content))));
+  assert.equal(env.store.artworks().length, 3);
+  const search = await env.tools.execute('list_artworks', JSON.stringify({ query: '作品00' }));
+  const id = env.store.artworks(20, '作品00')[0]!.id;
+  assert.match(search.text, new RegExp(id));
+  const missingId = env.store.artworks().find((work) => work.id !== id)!.id;
+  const missing = env.store.artwork(missingId)!;
+  await unlink(join(env.dir, 'artworks', missing.fileName));
+  await assert.rejects(env.tools.execute('delete_artwork', JSON.stringify({ artwork_id: missingId })), /ENOENT/);
+  assert.ok(env.store.artwork(missingId));
+  const removed = await env.tools.execute('delete_artwork', JSON.stringify({ artwork_id: id }));
+  assert.match(removed.text, /永久删除/);
+  assert.equal(env.store.artwork(id), undefined);
+  assert.equal(env.store.artworks().length, 2);
 });
 
 test('外部通道对话：微信来信的自然回复回微信，发送事实进入独立投递账', async (t) => {

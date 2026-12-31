@@ -354,7 +354,8 @@ export class WechatBody {
     }
   }
 
-  private async receiveOne(
+  /** 包内调用与回归测试共享同一接收路径，生产路由仍只从受控轮询进入。 */
+  async receiveOne(
     message: WeixinMessage,
     cursor: string,
     index: number,
@@ -375,12 +376,10 @@ export class WechatBody {
     }
     if (!contact.approved) return;
     const eventKey = messageKey(message, cursor, index);
-    if (!this.store.recordInboundKey(eventKey, this.now())) return;
     this.setDoor(false);
-
     const refs = extractMediaRefs(message);
     const text = extractText(message) || refs.map((ref) => ref.kind === 'image' ? '[图片]' : `[${ref.kind}附件]`).join('\n');
-    if (!text.trim()) return;
+    if (!text.trim() || !this.receiver) return;
     const media: Array<{ path: string; mime: string }> = [];
     for (const ref of refs.filter((item) => item.kind === 'image').slice(0, 2)) {
       try {
@@ -396,7 +395,7 @@ export class WechatBody {
         if (error instanceof WechatError && error.uncertain) this.deps.onError?.(error);
       }
     }
-    await this.receiver?.({
+    await this.receiver({
       text: text.slice(0, 12_000),
       eventKey,
       ...(media.length ? { media } : {}),

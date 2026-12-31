@@ -1,4 +1,4 @@
-import { api, timeText } from './js/core.js';
+import { api, confirmButton, timeText } from './js/core.js';
 
 const list = document.getElementById('notes');
 const lightbox = document.getElementById('lightbox');
@@ -9,7 +9,8 @@ document.addEventListener('keydown', (event) => { if (event.key === 'Escape') { 
 async function refresh() {
   if (document.hidden) return;
   try {
-    const state = await api('/api/state');
+    const query = document.getElementById('work-query').value.trim();
+    const state = query ? await api(`/api/works?q=${encodeURIComponent(query)}`) : await api('/api/state');
     list.replaceChildren();
     if (!state.artworks.length) {
       const empty = document.createElement('li');
@@ -36,8 +37,12 @@ async function refresh() {
       hint.className = 'save-hint';
       hint.textContent = '点开可看原图';
       const time = document.createElement('time');
-      time.textContent = `${state.state.name} · ${timeText(artwork.createdAt)}`;
+      time.textContent = timeText(artwork.createdAt);
       item.append(hint, time);
+      item.append(confirmButton('删除作品', '确认永久删除这幅画和对应文件？', async () => {
+        await api(`/api/works/${encodeURIComponent(artwork.id)}`, { method: 'DELETE' });
+        await refresh();
+      }));
       list.append(item);
     }
   } catch {
@@ -49,6 +54,6 @@ async function refresh() {
   }
 }
 
+document.getElementById('work-search').addEventListener('submit', (event) => { event.preventDefault(); void refresh(); });
 void refresh();
-setInterval(() => void refresh(), 15000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh(); });

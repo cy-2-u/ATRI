@@ -7,8 +7,8 @@
 - **连续状态**：情绪按各自半衰期回落；亲近、好奇、自主和休息需求随时间变化；对话会影响关系熟悉度。
 - **会记也会忘**：模型主动选择值得保留的事实；记忆按重要性和反复回想次数衰减；过淡的记忆退出召回，用户也能永久删除一条记忆。
 - **真实工具边界**：记忆、情绪、画笔、提醒、微信、短信、沙箱、网页、贴吧和模拟世界都是独立器官。微信与短信没有主备关系；她可以只用一个、同时用两个、写不同内容，失败不会自动改道。画笔可接 GPT-compatible 或 NovelAI；未配置时会画一张本地 SVG 抽象画。
-- **安全的手和眼睛**：命令只允许进入配置好的 Docker 隔离沙箱，没有镜像就拒绝碰宿主 shell；文件操作有目录、符号链接、容量和输出边界。网页读取走 IPv4 优先、公开地址校验、重定向和大小限制；贴吧默认关闭，公开浏览与账号能力分开，登录态加密保存，回帖/点赞/签到需要明确动作，不识别或绕过验证码。
-- **低 token**：不用 embedding；按关键词和记忆显著度召回最多 4 条；近期对话最多 8 条；稳定人格前缀与短动态状态分开；单轮输出默认 700 tokens，工具最多 3 轮；后台默认每小时才允许一次自主思考，并在 08:00 前不运行。模拟世界按天稳定生成，每轮最多观察一次并压缩进上下文，不额外调用模型。
+- **安全的手和眼睛**：应用镜像内置 bubblewrap，用户可在页面随时启动/停止命令；默认无网络、清空环境，只开放工作区和独立家目录，不需要额外沙箱镜像、Docker socket 或宿主路径。它使用与宿主同内核的 Linux namespace，不是独立虚拟机；内核不支持时明确失败，绝不回退宿主 shell。文件操作有目录、符号链接、容量和输出边界。网页读取走 IPv4 优先、公开地址校验、重定向和大小限制；贴吧默认关闭，公开浏览与账号能力分开，登录态加密保存，回帖/点赞/签到需要明确动作，不识别或绕过验证码。
+- **低 token**：不用 embedding；按关键词和记忆显著度召回最多 4 条；近期对话最多 8 条；稳定人格前缀与短动态状态分开；单轮输出默认 700 tokens，工具最多 3 轮；后台默认每小时才允许一次自主思考。醒来、入睡和每日日记时间可在页面设置，默认 08:00–00:00；停机不补写历史日记。模拟世界按天稳定生成，每轮最多观察一次并压缩进上下文，不额外调用模型。
 - **可看见、可验证**：保留纸张视觉、导航、抽屉和作品墙样式，聊天、内心、人设、真实投递、沙箱文件与贴吧管理均连接新版真实接口。没有实际能力的控件不会保留成空按钮；作品墙展示真实画作，不伪造留言或点赞。
 - **云端边界**：独立 Node 24 服务，带登录、短期内存会话、基础限速、同源写操作校验、安全响应头、Docker 最小权限配置。默认只监听 `127.0.0.1`；Compose 也只映射到本机。只有明确接受明文 HTTP 风险时，才直接把管理端口开放到公网。
 
@@ -20,14 +20,21 @@
 Copy-Item .env.example .env
 ```
 
-编辑 `.env`，至少设置一个长而唯一的 `ADMIN_PASSWORD`，并填写 `MODEL_API_KEY` 与 `MODEL_NAME`。模型服务需要支持 OpenAI-compatible Chat Completions 和工具调用。然后：
+编辑 `.env`，至少设置一个长而唯一的 `ADMIN_PASSWORD`。建议另外设置长期不变的 `SETTINGS_KEY`，用于加密页面中保存的模型、画笔、搜索和短信密钥；未设置时会从 `ADMIN_PASSWORD` 兼容派生，修改其中任意有效密钥来源都会使已保存密文无法解密。然后：
 
 ```powershell
 npm install
 npm run dev
 ```
 
-打开 <http://127.0.0.1:3000>。若未配置模型，登录和状态面板仍可打开，但聊天会明确报出模型未配置；不会假装模型已连接。
+打开 <http://127.0.0.1:3000>，登录后进入 **系统 → 基础配置**，填写模型地址、名称和 API 密钥，再使用“拉取模型列表”和“真实连接测试”。模型服务需要支持 OpenAI-compatible Chat Completions 和工具调用；列表成功不等于聊天可用，连接测试会真实请求一次工具调用。未配置模型时不会假装已连接。
+
+### 页面配置与部署环境
+
+- 模型、人格名字/称呼、时区、自主思考、醒来/入睡/日记时间、GPT/NAI 画笔、网页搜索和短信均可在页面保存。环境变量提供首次默认值，**页面保存后以 SQLite 中的运行时值为准**，重启仍然保留，下一轮请求真实生效。
+- `HOST`、`PORT`、`DATA_DIR`、`ADMIN_PASSWORD`、`SETTINGS_KEY`、`COOKIE_SECURE` 属于部署边界，需要修改部署环境并重启；沙箱不需要额外镜像、宿主工作目录或容器控制面，工作区、联网、容量和超时的运行时开关可在页面修改，但不能绕过隔离。
+- 密钥使用 AES-256-GCM 加密，接口和页面只显示是否已保存，绝不回显明文。密钥输入留空表示沿用，勾选对应的“清除”才会删除。地址改变后的模型测试不会自动携带旧地址的密钥。
+- 没有 `SETTINGS_KEY` 或 `ADMIN_PASSWORD` 时禁止保存新密钥，不会退回 SQLite 明文。忘记或更换保护密钥后，需要重新填写相关服务密钥。
 
 检查与构建：
 
@@ -39,7 +46,7 @@ npm run check
 
 ## 云端容器
 
-先准备 `.env`，配置强密码、模型和可选工具服务。`compose.yaml` 默认将服务端口绑定到 `127.0.0.1:3000`，推荐由同机 HTTPS 反向代理转发，并保留 `Host`。这种方式可使用 `COOKIE_SECURE=true`。
+先准备 `.env`，配置强密码和稳定的 `SETTINGS_KEY`；模型与可选工具可稍后在页面填写。`compose.yaml` 默认将服务端口绑定到 `127.0.0.1:3000`，推荐由同机 HTTPS 反向代理转发，并保留 `Host`。这种方式可使用默认的 `COOKIE_SECURE=true`。
 
 如果明确选择不使用域名，也可以在防火墙仅允许指定来源 IP 的前提下，把宿主端口发布为 `0.0.0.0:3000:3000`，并设置 `HOST=0.0.0.0`、`COOKIE_SECURE=false`，通过 `http://服务器IP:3000/` 登录。**普通 HTTP 不提供传输加密，密码、会话和聊天内容可能被链路中的第三方读取或篡改；它不等于 HTTPS，也不应暴露给不受信的公共网络。** 若直连地址变化，登录限速只信任来自回环代理的 `X-Forwarded-For`，公网客户端不能伪造该头绕过限速。
 
@@ -47,7 +54,7 @@ npm run check
 docker compose up -d --build
 ```
 
-数据在命名卷 `life-data`。备份 SQLite 时优先使用 SQLite 在线备份 API/工具；若直接复制数据库文件，先停服务并一并处理 WAL 文件。此仓库不会自动部署或启动该容器。
+数据在命名卷 `life-data`。登录后可在 **系统 → 运行状态 → 数据备份** 下载 `VACUUM INTO` 生成的 SQLite 在线一致性快照；它含加密配置和关系记录，不含明文密钥，也不含作品/工作区文件，后两者需另行备份。页面不提供覆盖现有数据库的恢复按钮。若直接复制数据库文件，先停服务并一并处理 WAL 文件。此仓库不会自动部署或启动该容器。
 
 ## 环境变量
 
@@ -55,11 +62,12 @@ docker compose up -d --build
 | --- | --- | --- |
 | `HOST`, `PORT` | 监听地址与端口 | `127.0.0.1`, `3000` |
 | `DATA_DIR` | SQLite 与画作目录 | `./data` |
-| `ADMIN_PASSWORD` | 登录密码；未设置时禁止登录 | 无 |
-| `COOKIE_SECURE` | HTTPS 下启用 Secure Cookie | `false` |
-| `TIME_ZONE` | 自主作息使用的时区 | `Asia/Shanghai` |
-| `PERSONA_NAME`, `RELATIONSHIP_NAME` | 称呼 | `小栖`, `你` |
-| `MODEL_BASE_URL`, `MODEL_NAME`, `MODEL_API_KEY` | OpenAI-compatible 模型 | 默认官方 API 地址；模型/key 无默认值 |
+| `ADMIN_PASSWORD` | 登录密码；未设置时禁止登录；也是页面密钥的兼容保护来源 | 无 |
+| `SETTINGS_KEY` | 推荐的独立页面密钥保护来源；须长期稳定保存 | 无 |
+| `COOKIE_SECURE` | HTTPS 下启用 Secure Cookie；Compose 默认 `true` | 本地 `false`，Compose `true` |
+| `TIME_ZONE` | 自主作息的首次默认时区 | `Asia/Shanghai` |
+| `PERSONA_NAME`, `RELATIONSHIP_NAME` | 首次默认名字与称呼 | `小栖`, `你` |
+| `MODEL_BASE_URL`, `MODEL_NAME`, `MODEL_API_KEY` | OpenAI-compatible 模型首次默认值 | 默认官方 API 地址；模型/key 无默认值 |
 | `MODEL_TIMEOUT_MS` | 单次模型请求超时（毫秒） | `45000` |
 | `MAX_COMPLETION_TOKENS` | 单次最大输出 tokens | `700` |
 | `MAX_TOOL_ROUNDS` | 一轮工具调用上限 | `3` |
@@ -68,12 +76,14 @@ docker compose up -d --build
 | `NAI_BASE_URL`, `NAI_MODEL`, `NAI_API_KEY`, `NAI_STEPS` | NovelAI-compatible 画笔 | 未配置 |
 | `WEB_SEARCH_API_KEY` | Tavily-compatible 公开网页搜索 | 未配置；网页打开仍可独立使用 |
 | `TIEBA_ENABLED` | 贴吧公开浏览与账号器官总开关；回帖等还需在维护页单独打开 | `false` |
-| `SANDBOX_ENABLED`, `SANDBOX_IMAGE`, `SANDBOX_WORKS` | Docker 隔离沙箱与宿主工作目录 | 关闭；无镜像不执行命令 |
-| `SANDBOX_NETWORK`, `SANDBOX_SIZE_LIMIT_MB`, `SANDBOX_TIMEOUT_SECONDS`, `SANDBOX_MEMORY_MB` | 沙箱网络、容量、时限、内存边界 | `false`, `512`, `600`, `512` |
+| `SANDBOX_ENABLED` | 文件工作区首次默认开关；命令仍须使用 Linux 镜像内置 bubblewrap | `true` |
+| `SANDBOX_NETWORK`, `SANDBOX_SIZE_LIMIT_MB`, `SANDBOX_TIMEOUT_SECONDS` | 隔离命令网络、工作区容量上限和单条命令时限的首次默认值 | `false`, `512`, `600`；容量检测不冒充命令期间硬磁盘配额 |
 | `SMS_ENDPOINT`, `SMS_TOKEN` | 可选短信出站 POST webhook | 未配置时绝不发送 |
 | `SMS_INBOUND_TOKEN`, `SMS_INBOUND_SENDER` | 可选短信入站 webhook 凭证与发送方校验 | 未配置时拒绝入站 |
 
-短信适配器只向配置的 HTTPS/HTTP webhook 发送 `POST` JSON：`{"text":"消息正文","channel":"sms","intentId":"..."}`，token 放在 `Authorization: Bearer ...` 请求头，不拼进 URL。另可接收 `POST /api/sms/inbound`（`Authorization: Bearer SMS_INBOUND_TOKEN`，JSON 至少含 `text`、推荐含稳定 `eventId`）；入站去重后进入短信对话并自然回短信。网络断流记为 `unknown`，HTTP 非 2xx 记为 `failed`；两者都不会自动改发微信。贴吧凭证只在管理登录态下加密保存，前端不回显，验证码必须人工处理。
+短信适配器只向配置的 HTTPS/HTTP webhook 发送 `POST` JSON：`{"text":"消息正文","channel":"sms","intentId":"..."}`，token 放在 `Authorization: Bearer ...` 请求头，不拼进 URL。另可接收 `POST /api/sms/inbound`（`Authorization: Bearer SMS_INBOUND_TOKEN`，JSON 至少含 `text`、稳定 `eventId` 和毫秒时间戳 `receivedAt`，`sender` 用于可选来源校验）；`eventId` 必须唯一且稳定，`receivedAt` 与服务端偏差不能超过 24 小时。入站去重后进入短信对话并自然回短信。模型失败且尚未产生副作用时，可用同一 `eventId` 安全重试；已产生副作用但结果未确认时返回 `409`，保留处理记录并等待人工核对，绝不自动重放副作用。完成和过期收据会周期清理。
+
+网络断流记为 `unknown`，HTTP 非 2xx 记为 `failed`；两者都不会自动改发微信或自动重发。只有后续新的模型决定才能产生另一个渠道的动作。顶部“待处理事项”可人工核对入站、提醒和未知投递；明确“重新处理”可能再次产生现实动作，必须确认后才执行。提醒支持严格本地时间或带时区 ISO 时间，可选每日、每周、每月周期；周期完成一次才生成下一次，停机不补跑。贴吧凭证只在管理登录态下加密保存，前端不回显，验证码必须人工处理。
 
 ## 结构
 

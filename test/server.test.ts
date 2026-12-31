@@ -46,7 +46,8 @@ test('HTTP 登录、同源写操作校验、受保护状态和聊天闭环', asy
     host: '127.0.0.1',
     port: 0,
     dataDir: dir,
-    workDir: join(dir, 'artworks'),
+    workDir: join(dir, 'workspace'),
+    artworkDir: join(dir, 'artworks'),
     publicDir: resolve(import.meta.dirname, '../public'),
     adminPassword: accessValue,
     cookieSecure: false,
@@ -63,8 +64,8 @@ test('HTTP 登录、同源写操作校验、受保护状态和聊天闭环', asy
     autonomousIntervalMs: 3_600_000,
   };
   const artworkId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-  mkdirSync(config.workDir, { recursive: true });
-  writeFileSync(join(config.workDir, `${artworkId}.svg`), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  mkdirSync(config.artworkDir, { recursive: true });
+  writeFileSync(join(config.artworkDir, `${artworkId}.svg`), '<svg xmlns="http://www.w3.org/2000/svg"/>');
   store.saveArtwork({
     id: artworkId,
     title: '测试作品',
@@ -140,7 +141,7 @@ test('HTTP 登录、同源写操作校验、受保护状态和聊天闭环', asy
   };
   assert.equal(statePayload.modelConfigured, true);
   assert.equal(statePayload.sandbox.enabled, true);
-  assert.equal(statePayload.sandbox.isolation.level, 'none');
+  assert.equal(statePayload.sandbox.isolation.level, 'files-only');
 
   for (const asset of ['/app.css', '/atri.webp', '/js/main.js', '/wall', '/wall.css', '/wall.js']) {
     const response = await fetch(`${origin}${asset}`);
@@ -175,6 +176,13 @@ test('HTTP 登录、同源写操作校验、受保护状态和聊天闭环', asy
   const listedFiles = await fetch(`${origin}/api/sandbox/files?path=notes`, { headers: { cookie } });
   assert.equal(listedFiles.status, 200);
   assert.equal((await listedFiles.json() as { entries: Array<{ name: string }> }).entries[0]?.name, 'today.txt');
+  const searchedFiles = await fetch(`${origin}/api/sandbox/search?q=today`, { headers: { cookie } });
+  assert.equal((await searchedFiles.json() as { entries: Array<{ path: string }> }).entries[0]?.path, 'notes/today.txt');
+  assert.equal((await fetch(`${origin}/api/backup`)).status, 401);
+  const backup = await fetch(`${origin}/api/backup`, { headers: { cookie } });
+  assert.equal(backup.status, 200);
+  assert.equal(backup.headers.get('content-type'), 'application/vnd.sqlite3');
+  assert.ok((await backup.arrayBuffer()).byteLength > 4096);
   const readFile = await fetch(`${origin}/api/sandbox/file?path=notes%2Ftoday.txt`, { headers: { cookie } });
   assert.equal((await readFile.json() as { content: string }).content, '一张便签');
   const rawFile = await fetch(`${origin}/api/sandbox/raw?path=notes%2Ftoday.txt&download=1`, { headers: { cookie } });
@@ -231,7 +239,7 @@ test('HTTP 登录、同源写操作校验、受保护状态和聊天闭环', asy
   assert.equal(artwork.headers.get('content-type'), 'image/svg+xml');
   assert.match(await artwork.text(), /<svg/);
   const jpegId = 'abababab-abab-4bab-8bab-abababababab';
-  writeFileSync(join(config.workDir, `${jpegId}.jpeg`), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+  writeFileSync(join(config.artworkDir, `${jpegId}.jpeg`), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
   store.saveArtwork({ id: jpegId, title: 'JPEG 作品', fileName: `${jpegId}.jpeg`, mime: 'image/jpeg', createdAt: now });
   const jpeg = await fetch(`${origin}/api/works/${jpegId}`, { headers: { cookie } });
   assert.equal(jpeg.status, 200);
@@ -265,24 +273,42 @@ test('HTTP 登录、同源写操作校验、受保护状态和聊天闭环', asy
   assert.equal(chat.status, 200);
   assert.equal((await chat.json() as { text: string }).text, '我听见了。');
 
+  store.saveInboundWork({ eventKey: 'sms:manual', source: 'sms', text: '待人工核对', media: [] });
+  store.claimInbound('sms:manual', 'owner', now);
+  store.uncertainInbound('sms:manual', 'owner', '处理中断', now);
+  assert.equal(store.markInboundWorkUncertain(), 1);
+  const issues = await fetch(`${origin}/api/inbound/issues`, { headers: { cookie } });
+  assert.equal((await issues.json() as { inbound: Array<{ eventKey: string }> }).inbound[0]?.eventKey, 'sms:manual');
+  const manualRetry = await fetch(`${origin}/api/inbound/resolve`, {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json', 'x-life-request': '1' },
+    body: JSON.stringify({ eventKey: 'sms:manual', action: 'retry' }),
+  });
+  assert.equal(manualRetry.status, 200);
+  assert.deepEqual(store.recoverableInboundWork().map((item) => item.eventKey), ['sms:manual']);
+  const manualDone = await fetch(`${origin}/api/inbound/resolve`, {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json', 'x-life-request': '1' },
+    body: JSON.stringify({ eventKey: 'sms:manual', action: 'done' }),
+  });
+  assert.equal(manualDone.status, 409);
+
   const inboundRejected = await fetch(`${origin}/api/sms/inbound`, {
     method: 'POST',
     headers: { authorization: 'Bearer wrong', 'content-type': 'application/json' },
-    body: JSON.stringify({ eventId: 'sms-1', text: '短信入站' }),
+    body: JSON.stringify({ eventId: 'sms-1', receivedAt: Date.now(), text: '短信入站' }),
   });
   assert.equal(inboundRejected.status, 401);
 
   const inbound = await fetch(`${origin}/api/sms/inbound`, {
     method: 'POST',
     headers: { authorization: `Bearer ${modelSentinel}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ eventId: 'sms-1', text: '短信入站' }),
+    body: JSON.stringify({ eventId: 'sms-1', receivedAt: Date.now(), text: '短信入站' }),
   });
   assert.equal(inbound.status, 200);
   assert.equal((await inbound.json() as { duplicate: boolean }).duplicate, false);
   const duplicate = await fetch(`${origin}/api/sms/inbound`, {
     method: 'POST',
     headers: { authorization: `Bearer ${modelSentinel}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ eventId: 'sms-1', text: '短信入站' }),
+    body: JSON.stringify({ eventId: 'sms-1', receivedAt: Date.now(), text: '短信入站' }),
   });
   assert.equal(duplicate.status, 200);
   assert.equal((await duplicate.json() as { duplicate: boolean }).duplicate, true);

@@ -34,6 +34,9 @@ export interface ToolDefinition {
 export interface Completion {
   text: string;
   toolCalls: ToolCall[];
+  finishReason?: string;
+  truncated?: boolean;
+  incompleteArgs?: boolean;
   usage?: {
     inputTokens: number;
     outputTokens: number;
@@ -42,7 +45,14 @@ export interface Completion {
 }
 
 export interface Model {
-  complete(messages: ChatMessage[], tools: ToolDefinition[], maxTokens: number): Promise<Completion>;
+  complete(messages: ChatMessage[], tools: ToolDefinition[], maxTokens: number, signal?: AbortSignal): Promise<Completion>;
+}
+
+export class ModelError extends Error {
+  constructor(message: string, readonly kind: 'transport' | 'protocol' | 'truncated' | 'aborted') {
+    super(message);
+    this.name = 'ModelError';
+  }
 }
 
 export interface ModelConfig {
@@ -53,6 +63,7 @@ export interface ModelConfig {
 }
 
 interface ChatChoice {
+  finish_reason?: unknown;
   message?: {
     content?: string | Array<{ type?: string; text?: string }> | null;
     tool_calls?: unknown;
@@ -70,7 +81,7 @@ interface ChatResponse {
 
 const MODEL_RESPONSE_LIMIT = 4 * 1024 * 1024;
 
-async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+export async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
   if (!response.body) return '';
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -114,15 +125,22 @@ function messageText(choice: ChatChoice): string {
 
 export class OpenAIModel implements Model {
   constructor(
-    private readonly config: ModelConfig,
+    private readonly configSource: ModelConfig | (() => ModelConfig),
     private readonly fetcher: typeof fetch = ipv4Fetch,
   ) {}
+
+  private get config(): ModelConfig {
+    return typeof this.configSource === 'function' ? this.configSource() : this.configSource;
+  }
 
   async complete(
     messages: ChatMessage[],
     tools: ToolDefinition[],
     maxTokens: number,
+    signal?: AbortSignal,
   ): Promise<Completion> {
+    const timeout = AbortSignal.timeout(this.config.timeoutMs);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let response: Response;
     try {
       response = await this.fetcher(endpoint(this.config.baseUrl), {
@@ -138,26 +156,30 @@ export class OpenAIModel implements Model {
           max_tokens: maxTokens,
           temperature: 0.75,
         }),
-        signal: AbortSignal.timeout(this.config.timeoutMs),
+        signal: combined,
       });
-    } catch {
-      throw new Error('模型服务连接失败或超时');
+    } catch (error) {
+      if (signal?.aborted) throw new ModelError('本轮思考已中断', 'aborted');
+      throw new ModelError('模型服务连接失败或超时', 'transport');
     }
-    if (!response.ok) throw new Error(`模型服务返回 HTTP ${response.status}`);
+    if (!response.ok) throw new ModelError(`模型服务返回 HTTP ${response.status}`, 'transport');
 
     let data: ChatResponse;
     try {
       const text = await readBoundedText(response, MODEL_RESPONSE_LIMIT);
       data = JSON.parse(text) as ChatResponse;
     } catch (error) {
-      if (error instanceof Error && error.message === '模型服务返回内容过大') throw error;
-      throw new Error('模型服务返回了无法解析的内容');
+      if (signal?.aborted) throw new ModelError('本轮思考已中断', 'aborted');
+      if (error instanceof Error && error.message === '模型服务返回内容过大') throw new ModelError(error.message, 'protocol');
+      throw new ModelError('模型服务返回了无法解析的内容', 'protocol');
     }
 
     const choice = data.choices?.[0];
-    if (!choice?.message) throw new Error('模型服务没有返回消息');
+    if (!choice?.message) throw new ModelError('模型服务没有返回消息', 'protocol');
+    const finishReason = typeof choice.finish_reason === 'string' ? choice.finish_reason : undefined;
+    const truncated = finishReason === 'length' || finishReason === 'max_tokens';
     const usedIds = new Set<string>();
-    const rawToolCalls: unknown[] = Array.isArray(choice.message.tool_calls) ? choice.message.tool_calls : [];
+    const rawToolCalls: unknown[] = tools.length && Array.isArray(choice.message.tool_calls) ? choice.message.tool_calls : [];
     const toolCalls = rawToolCalls
       .flatMap((value, index): ToolCall[] => {
         if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
@@ -174,7 +196,7 @@ export class OpenAIModel implements Model {
         return [{
           id,
           name: fn.name.trim(),
-          arguments: typeof fn.arguments === 'string' ? fn.arguments : '{}',
+          arguments: typeof fn.arguments === 'string' ? fn.arguments : '',
         }];
       });
     const usage = data.usage
@@ -187,6 +209,15 @@ export class OpenAIModel implements Model {
     return {
       text: messageText(choice),
       toolCalls,
+      ...(finishReason ? { finishReason } : {}),
+      truncated,
+      incompleteArgs: toolCalls.some((call) => {
+        if (!call.arguments.trim()) return true;
+        try {
+          const value: unknown = JSON.parse(call.arguments);
+          return Boolean(value) && typeof value === 'object' && !Array.isArray(value) ? false : true;
+        } catch { return true; }
+      }),
       ...(usage ? { usage } : {}),
     };
   }
@@ -194,6 +225,6 @@ export class OpenAIModel implements Model {
 
 export class UnavailableModel implements Model {
   async complete(): Promise<Completion> {
-    throw new Error('模型尚未配置；请在 .env 中设置 MODEL_BASE_URL、MODEL_NAME、MODEL_API_KEY');
+    throw new Error('模型尚未配置；请打开系统 → 基础配置，填写模型地址、模型名称和 API 密钥');
   }
 }

@@ -22,7 +22,7 @@ test('回环代理登录按转发地址限速，不因换头无限尝试', async
   const dir = mkdtempSync(join(tmpdir(), 'little-life-login-limit-'));
   const store = new Store(join(dir, 'life.sqlite'));
   const config: AppConfig = {
-    host: '127.0.0.1', port: 0, dataDir: dir, workDir: join(dir, 'artworks'),
+    host: '127.0.0.1', port: 0, dataDir: dir, workDir: join(dir, 'workspace'), artworkDir: join(dir, 'artworks'),
     publicDir: resolve(import.meta.dirname, '../public'), adminPassword: `${Date.now()}-local-http-test-password`,
     cookieSecure: false, timeZone: 'Asia/Shanghai', personaName: '亚托莉', relationshipName: '你',
     modelBaseUrl: 'http://127.0.0.1:9999/v1', modelTimeoutMs: 5000, maxTokens: 200,

@@ -60,6 +60,7 @@ export interface ScheduledThought {
   thought: string;
   dueAt: number;
   createdAt: number;
+  repeat?: 'daily' | 'weekly' | 'monthly';
 }
 
 export interface Artwork {
@@ -103,37 +104,52 @@ export function createInitialState(
   };
 }
 
-function sleepingHours(from: number, to: number, timeZone: string): number {
+export interface DailyRhythm {
+  wakeTime?: string;
+  sleepTime?: string;
+}
+
+function localDayAndMinute(at: number, timeZone: string): { minute: number } {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(at);
+    const value = (type: string): string => parts.find((part) => part.type === type)?.value ?? '';
+    return { minute: Number(value('hour')) * 60 + Number(value('minute')) };
+  } catch {
+    const date = new Date(at);
+    return { minute: date.getUTCHours() * 60 + date.getUTCMinutes() };
+  }
+}
+
+function clockMinute(clock: string | undefined, fallback: string): number {
+  const value = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(clock ?? '') ? clock! : fallback;
+  return Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
+}
+
+function sleepingHours(from: number, to: number, timeZone: string, rhythm: DailyRhythm = {}): number {
   const durationHours = Math.max(0, to - from) / 3_600_000;
   if (!durationHours) return 0;
-  // 长时间停机不逐小时循环；按每天约八小时睡眠估算，仍保持需求有界。
-  if (durationHours > 72) return durationHours / 3;
+  const wake = clockMinute(rhythm.wakeTime, '08:00');
+  const sleep = clockMinute(rhythm.sleepTime, '00:00');
+  if (wake === sleep) return 0;
   const stepHours = 0.5;
   let asleep = 0;
   for (let offset = stepHours / 2; offset < durationHours; offset += stepHours) {
-    const at = from + offset * 3_600_000;
-    let hour = 0;
-    try {
-      hour = Number(new Intl.DateTimeFormat('en-US', {
-        timeZone,
-        hour: '2-digit',
-        hourCycle: 'h23',
-      }).format(at));
-    } catch {
-      hour = new Date(at).getUTCHours();
-    }
-    if (hour < 8) asleep += Math.min(stepHours, durationHours - offset + stepHours / 2);
+    const { minute } = localDayAndMinute(from + offset * 3_600_000, timeZone);
+    const isAsleep = sleep > wake ? minute < wake || minute >= sleep : minute < wake && minute >= sleep;
+    if (isAsleep) asleep += Math.min(stepHours, durationHours - offset + stepHours / 2);
   }
   return Math.min(durationHours, asleep);
 }
 
-export function projectState(state: SelfState, now: number, timeZone = 'Asia/Shanghai'): SelfState {
+export function projectState(state: SelfState, now: number, timeZone = 'Asia/Shanghai', rhythm: DailyRhythm = {}): SelfState {
   const elapsedHours = Math.max(0, now - state.updatedAt) / 3_600_000;
   const moodHours = Math.max(0, now - state.mood.changedAt) / 3_600_000;
   const moodHalfLife = state.mood.emotion === 'angry' ? 4 : state.mood.emotion === 'joy' ? 9 : 7;
   const intensity = state.mood.intensity * 2 ** (-moodHours / moodHalfLife);
   const closeness = clamp(state.closeness);
-  const asleepHours = sleepingHours(state.updatedAt, now, timeZone);
+  const asleepHours = sleepingHours(state.updatedAt, now, timeZone, rhythm);
   const awakeHours = Math.max(0, elapsedHours - asleepHours);
 
   return {
@@ -160,8 +176,10 @@ export function feel(
   intensity: number,
   reason: string,
   now: number,
+  timeZone = 'Asia/Shanghai',
+  rhythm: DailyRhythm = {},
 ): SelfState {
-  const projected = projectState(state, now);
+  const projected = projectState(state, now, timeZone, rhythm);
   return {
     ...projected,
     mood: {

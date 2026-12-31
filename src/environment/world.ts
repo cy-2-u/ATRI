@@ -130,9 +130,13 @@ function termOf(day: string): WorldTerm {
 export class WorldSim {
   constructor(
     private readonly store: Store,
-    private readonly timeZone: string,
+    private readonly timeZoneSource: string | (() => string),
     private readonly now: () => number = Date.now,
   ) {}
+
+  private get timeZone(): string {
+    return typeof this.timeZoneSource === 'function' ? this.timeZoneSource() : this.timeZoneSource;
+  }
 
   observe(at = this.now()): WorldSnapshot {
     const day = dayKey(at, this.timeZone);

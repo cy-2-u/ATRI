@@ -1,6 +1,6 @@
 import { $, el, enc, api, empty, timeText, confirmButton, formatTokens, toast } from './core.js';
 
-let sub = 'thoughts';
+let sub = 'diary';
 let current = null;
 
 export async function refreshJournal(data) {
@@ -8,7 +8,7 @@ export async function refreshJournal(data) {
   if (!current) current = await refreshData();
   const box = $('journal-list');
   box.replaceChildren();
-  if (sub === 'diary') renderEvents(box, current.events.filter((event) => event.kind === 'thought'), '她还没有写下独处时的想法。');
+  if (sub === 'diary') renderEvents(box, current.events.filter((event) => event.kind === 'thought' || event.kind === 'diary'), '她还没有写下独处时的想法或日记。');
   else if (sub === 'memories') renderMemories(box, current.memories);
   else if (sub === 'reminders') renderThoughts(box, current.thoughts);
   else renderFootsteps(box, current.events, current);
@@ -25,7 +25,7 @@ function renderEvents(box, events, message) {
   if (!events.length) return empty(box, message);
   for (const event of [...events].reverse()) {
     const card = el('article', undefined, 'entry');
-    card.append(el('div', event.content, 'entry-body'), el('div', timeText(event.createdAt), 'entry-time'));
+    card.append(el('div', event.content, 'entry-body'), el('div', `${event.kind === 'diary' ? '每日日记 · ' : ''}${timeText(event.createdAt)}`, 'entry-time'));
     box.append(card);
   }
 }
@@ -53,7 +53,13 @@ function renderThoughts(box, thoughts) {
   for (const thought of thoughts) {
     const card = el('article', undefined, 'entry');
     card.append(el('div', thought.thought, 'entry-body'));
-    card.append(el('div', `约定时间 ${timeText(thought.dueAt)}`, 'entry-time'));
+    card.append(el('div', `约定时间 ${timeText(thought.dueAt)}${thought.repeat ? ` · ${thought.repeat === 'daily' ? '每天' : thought.repeat === 'weekly' ? '每周' : '每月'}` : ''}`, 'entry-time'));
+    card.append(confirmButton('放下这件心事', '确认取消提醒？', async () => {
+      await api(`/api/thoughts/${enc(thought.id)}`, { method: 'DELETE' });
+      toast('这件心事已放下，不会再唤醒她。');
+      current = await refreshData();
+      await refreshJournal();
+    }));
     box.append(card);
   }
 }

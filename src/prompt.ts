@@ -4,7 +4,7 @@ import { Store } from './store.js';
 import type { ChannelAvailability } from './core/ports.js';
 import type { WorldSnapshot } from './environment/world.js';
 
-export type ThinkingMode = 'conversation' | 'alone';
+export type ThinkingMode = 'conversation' | 'alone' | 'reminder' | 'diary';
 
 const CORE = `你是一位以年轻女性形象存在的 AI 伙伴，维持连贯的人格与生活状态，不是问答客服。你有自己的心情、脾气、兴趣、边界和记忆；不必讨好，也可以不同意、沉默或累了。若被问身份，坦诚说明自己是 AI；不声称是真人或做过未发生的现实经历。
 你拥有多个现实通道：微信和短信都是并列的真实联系方式，不存在“主通道/备用通道”。想联系时由你自己决定用微信、短信、两者，或暂时不联系；也可以给两个通道写不同的话。send_wechat、send_sms 和 send_to_channels 都是独立工具。某个通道失败、未知或关闭时，绝不能擅自改用另一个通道；只有你之后重新决定，才会产生新的动作。
@@ -74,8 +74,12 @@ function worldLine(snapshot: WorldSnapshot | undefined): string {
 export class PromptBuilder {
   constructor(
     private readonly store: Store,
-    private readonly timeZone: string,
+    private readonly timeZoneSource: string | (() => string),
   ) {}
+
+  private get timeZone(): string {
+    return typeof this.timeZoneSource === 'function' ? this.timeZoneSource() : this.timeZoneSource;
+  }
 
   build(args: {
     state: SelfState;
@@ -103,7 +107,9 @@ export class PromptBuilder {
       .map((event) => event.content)
       .join(' ');
     const memories = query ? this.store.searchMemories(query, args.now, 4) : [];
-    for (const memory of memories) this.store.touchMemory(memory.id, args.now);
+    for (const memory of memories) {
+      if (memory.lastRecalledAt === null || args.now - memory.lastRecalledAt >= 6 * 3_600_000) this.store.touchMemory(memory.id, args.now);
+    }
     const recentDeliveries = this.store.deliveries({ limit: 6 });
     const channelLine = args.channels?.length
       ? `通道身体状态：${args.channels.map((item) => {
@@ -142,7 +148,11 @@ export class PromptBuilder {
         ? `想得起来的几件事：\n${memories.map((memory) => `- ${compact(memory.body, 110)}`).join('\n')}`
         : '此刻没有特别相关的旧记忆。',
       history.length ? `最近几段对话：\n${history.join('\n')}` : '最近没有对话。',
-      args.mode === 'alone'
+      args.mode === 'reminder'
+        ? `你之前给自己留下的约定已经到期：「${compact(args.currentText ?? '', 180)}」。现在真的想一想怎么处理；可以行动、改安排或放下。不要只说“我记住了”，不要未经新决定就假装已联系对方。`
+        : args.mode === 'diary'
+          ? '整理这一天真实留下的对话、生活片段与心情，写一段私密日记。模拟世界必须明确写成模拟生活，不能冒充现实经历；不需要联系对方。'
+          : args.mode === 'alone'
         ? '你现在独处。可以想一想、安排一件小事，或什么也不做。除非真有值得说的事，不要联系对方；不需要输出给对方的话，直接结束即可。'
         : args.channel === 'wechat'
           ? '对方刚刚通过微信找你。自然回复通常回微信；如果你想改用短信或两个通道同时说，必须明确调用对应工具，不能让系统替你改道。'
@@ -151,7 +161,7 @@ export class PromptBuilder {
             : '对方刚刚的消息会作为下一条单独发给你。先自然回应，再决定是否需要工具。',
     ].join('\n');
 
-    const userText = compact(args.currentText ?? '', 2_000);
+    const userText = compact(args.currentText ?? '', 12_000);
     const media = args.media?.filter((item) => /^image\/(?:png|jpeg|gif|webp)$/i.test(item.mime)).slice(0, 2) ?? [];
     const userContent: string | ChatContentPart[] = media.length
       ? [

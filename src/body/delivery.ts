@@ -25,14 +25,15 @@ export class DeliveryLedger {
     private readonly now: () => number = Date.now,
   ) {}
 
-  async deliver(input: DeliveryInput, signal?: AbortSignal): Promise<DeliveryRecord> {
-    return this.deliverWith(input, (message, sendSignal) => this.channels.send(message, sendSignal), signal);
+  async deliver(input: DeliveryInput, signal?: AbortSignal, onEffectStart?: () => void): Promise<DeliveryRecord> {
+    return this.deliverWith(input, (message, sendSignal) => this.channels.send(message, sendSignal), signal, onEffectStart);
   }
 
   async deliverWith(
     input: DeliveryInput,
     sender: DeliverySender,
     signal?: AbortSignal,
+    onEffectStart?: () => void,
   ): Promise<DeliveryRecord> {
     const message: ChannelMessage = {
       id: input.id ?? randomUUID(),
@@ -60,6 +61,7 @@ export class DeliveryLedger {
     }
 
     this.store.reserveDelivery(message);
+    onEffectStart?.();
     let result: DeliveryResult;
     try {
       result = await sender(message, signal);
@@ -91,9 +93,10 @@ export class DeliveryLedger {
   async sendMany(
     messages: DeliveryInput[],
     signal?: AbortSignal,
+    onEffectStart?: () => void,
   ): Promise<DeliveryRecord[]> {
     // 同一组多通道动作可以并行；任何一个失败都不会替另一个通道发消息。
-    return Promise.all(messages.map((message) => this.deliver(message, signal)));
+    return Promise.all(messages.map((message) => this.deliver(message, signal, onEffectStart)));
   }
 
   async markUnsaid(id: string, reason: string): Promise<DeliveryRecord> {

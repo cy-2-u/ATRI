@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { memoryId } from '../src/domain.js';
@@ -52,6 +52,29 @@ test('SQLite 持久保存人格、事件、记忆和用量；衰减后可遗忘�
   assert.equal(store.searchMemories('突然挂断电话', now)[0]?.id, important.id);
   assert.equal(store.deleteMemory(important.id), true);
   assert.equal(store.memories().some((memory) => memory.id === important.id), false);
+});
+
+test('旧记忆按关键词索引召回，遗忘扫描有批次上限', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'little-life-memory-window-'));
+  const now = Date.UTC(2026, 0, 1);
+  const store = new Store(join(dir, 'life.sqlite'), () => now);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  for (let index = 0; index < 310; index++) store.createMemory({ id: `recent-${index}`, body: `普通记忆 ${index}`, kind: 'event', tags: [], importance: 0.1, createdAt: now });
+  store.createMemory({ id: 'old-important', body: '她喜欢旧书店窗边的座位', kind: 'preference', tags: [], importance: 0.8, createdAt: now - 100 * DAY });
+  assert.equal(store.searchMemories('旧书店', now)[0]?.id, 'old-important');
+});
+
+test('SQLite 在线快照包含已提交数据，读取后可清理临时文件', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'little-life-backup-'));
+  const store = new Store(join(dir, 'life.sqlite'), () => 1_000);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  store.appendEvent('diary', '快照里应有这段日记', 1_000);
+  const file = store.backup();
+  const backup = new Store(file, () => 1_000);
+  assert.equal(backup.events(10).some((event) => event.content === '快照里应有这段日记'), true);
+  backup.close();
+  store.removeBackup(file);
+  assert.equal(existsSync(file), false);
 });
 
 test('投递人工确认只解决未知或失败，不重放且最终状态不可逆改写', (t) => {

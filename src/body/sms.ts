@@ -11,9 +11,13 @@ export class SmsChannel implements ChannelAdapter {
   readonly channel = 'sms' as const;
 
   constructor(
-    private readonly config: SmsChannelConfig,
+    private readonly configSource: SmsChannelConfig | (() => SmsChannelConfig),
     private readonly fetcher: typeof fetch = ipv4Fetch,
   ) {}
+
+  private get config(): SmsChannelConfig {
+    return typeof this.configSource === 'function' ? this.configSource() : this.configSource;
+  }
 
   availability(): ChannelAvailability {
     const configured = Boolean(this.config.endpoint);

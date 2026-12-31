@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { compact, feel, type Emotion, type SelfState } from './domain.js';
 import type { ToolDefinition } from './llm.js';
 import { Store } from './store.js';
 import { ChannelHub } from './body/channels.js';
 import { DeliveryLedger } from './body/delivery.js';
-import type { ChannelName } from './core/ports.js';
+import type { ChannelName, DeliveryRecord } from './core/ports.js';
 import type { WechatImageSender } from './body/wechat.js';
 import { sniffMediaMime } from './body/wechat/media.js';
 import type { Painter } from './environment/painter.js';
@@ -14,9 +14,12 @@ import type { SandboxHand } from './environment/sandbox-hand.js';
 import { TiebaUnknown, type TiebaSense } from './environment/tieba.js';
 import type { WebSense } from './environment/web-sense.js';
 import type { WorldSim } from './environment/world.js';
+import { localDateTime } from './time.js';
 
 export interface ToolConfig {
   workDir: string;
+  timeZone?: () => string;
+  rhythm?: () => { wakeTime?: string; sleepTime?: string };
   wechatImage?: WechatImageSender;
   painter?: Painter;
   sandbox?: SandboxHand;
@@ -30,11 +33,14 @@ export interface ToolResult {
   ok?: boolean;
   state?: SelfState;
   artworkId?: string;
+  deliveries?: DeliveryRecord[];
 }
 
 export interface ToolExecutionContext {
   groupId?: string;
   signal?: AbortSignal;
+  drawCount?: number;
+  onEffectStart?: () => void;
 }
 
 const textField = (value: unknown, max: number): string =>
@@ -99,11 +105,27 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'draw',
-      description: '用画笔创作一幅画并保存到作品集；有图像模型时生成语义图，没有时画一幅抽象手绘。',
+      description: '用已配置的画笔生成一幅画；没有配置真实画笔时明确返回一幅本地抽象 SVG，不冒充图像模型结果。每轮最多三幅。',
       parameters: schema({
         title: { type: 'string', maxLength: 48 },
         description: { type: 'string', maxLength: 500 },
       }, ['title', 'description']),
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_artworks',
+      description: '按标题关键词查找真实作品，用于复用已有画作；不展示不存在的点赞或评论。',
+      parameters: schema({ query: { type: 'string', maxLength: 100 } }, []),
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'delete_artwork',
+      description: '明确永久删除一幅真实作品及其文件；不能撤回。',
+      parameters: schema({ artwork_id: { type: 'string', maxLength: 48 } }, ['artwork_id']),
     },
   },
   {
@@ -277,8 +299,9 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       name: 'schedule',
       description: '安排未来某个时间提醒自己回头留意一件事，不会自动给对方发消息。',
       parameters: schema({
-        at: { type: 'string', description: 'ISO 8601 时间，带时区' },
+        at: { type: 'string', description: '带时区的 ISO 8601 时间，或按页面时区解释的 YYYY-MM-DDTHH:mm' },
         thought: { type: 'string', maxLength: 180 },
+        repeat: { type: 'string', enum: ['daily', 'weekly', 'monthly'], description: '只有明确要求周期提醒时才填写' },
       }, ['at', 'thought']),
     },
   },
@@ -366,6 +389,8 @@ export class ToolHost {
           numberField(args.intensity, 0.3),
           textField(args.reason, 120),
           now,
+          this.config.timeZone?.() ?? 'Asia/Shanghai',
+          this.config.rhythm?.(),
         );
         this.store.saveState(next);
         return { text: `心情变成${emotion}，强度 ${next.mood.intensity.toFixed(2)}。`, state: next };
@@ -386,9 +411,26 @@ export class ToolHost {
         return { text: forgotten ? '这条记忆已经从可回想范围里放下。' : '没有找到这条仍保留的记忆。' };
       }
       case 'draw':
-        return this.draw(textField(args.title, 48) || '一张小画', textField(args.description, 500), now);
+        if ((context.drawCount ?? 0) >= 3) return { text: '这一轮已经画了三幅，先停下来；下一轮有新的决定再画。' };
+        context.drawCount = (context.drawCount ?? 0) + 1;
+        return this.draw(textField(args.title, 48) || '一张小画', textField(args.description, 500), now, context.signal, context.onEffectStart);
+      case 'list_artworks': {
+        const query = textField(args.query, 100).toLocaleLowerCase();
+        const works = this.store.artworks(100).filter((work) => !query || `${work.title} ${work.fileName}`.toLocaleLowerCase().includes(query)).slice(0, 20);
+        return { text: works.length ? works.map((work) => `${work.id} | ${work.title} | ${work.mime}`).join('\n') : '没有找到符合条件的真实作品。' };
+      }
+      case 'delete_artwork': {
+        const id = textField(args.artwork_id, 48);
+        const artwork = /^[a-f0-9-]{36}$/i.test(id) ? this.store.artwork(id) : undefined;
+        if (!artwork || !/^[a-f0-9-]{36}\.(?:svg|png|jpe?g|gif|webp)$/i.test(artwork.fileName)) return { text: '没有找到这幅作品，没有删除。' };
+        context.onEffectStart?.();
+        await unlink(join(this.config.workDir, artwork.fileName));
+        if (!this.store.deleteArtwork(id)) throw new Error('作品文件已删除，但数据库记录已变化；请检查作品目录');
+        this.store.appendEvent('artwork_deleted', id, now);
+        return { text: `《${artwork.title}》和对应文件已经永久删除。` };
+      }
       case 'run_command':
-        return this.runCommand(textField(args.command, 4_000), context.signal);
+        return this.runCommand(textField(args.command, 4_000), context.signal, context.onEffectStart);
       case 'read_file':
         return this.readFile(textField(args.path, 200) || '.');
       case 'write_file':
@@ -419,11 +461,12 @@ export class ToolHost {
           textField(args.quote_pid, 32) || undefined,
           now,
           context.groupId,
+          context.onEffectStart,
         );
       case 'tieba_like':
-        return this.tiebaLike(textField(args.tid, 32), textField(args.pid, 32) || undefined, now, context.groupId);
+        return this.tiebaLike(textField(args.tid, 32), textField(args.pid, 32) || undefined, now, context.groupId, context.onEffectStart);
       case 'tieba_sign':
-        return this.tiebaSign(textField(args.forum, 80), now, context.groupId);
+        return this.tiebaSign(textField(args.forum, 80), now, context.groupId, context.onEffectStart);
       case 'send_wechat':
         return this.sendChannel('wechat', textField(args.text, 2_000), now, context);
       case 'send_wechat_image':
@@ -433,13 +476,18 @@ export class ToolHost {
       case 'send_to_channels':
         return this.sendToChannels(args.messages, now, context);
       case 'schedule': {
-        const dueAt = Date.parse(textField(args.at, 80));
+        const at = textField(args.at, 80);
         const thought = textField(args.thought, 180);
-        if (!Number.isFinite(dueAt) || dueAt < now + 60_000 || dueAt > now + 30 * 86_400_000 || !thought) {
-          return { text: '提醒时间无效；应在 1 分钟到 30 天之后，并带时区。' };
+        const repeat = args.repeat === 'daily' || args.repeat === 'weekly' || args.repeat === 'monthly' ? args.repeat : undefined;
+        if (args.repeat !== undefined && !repeat) return { text: '周期只能是 daily、weekly 或 monthly，未创建提醒。' };
+        let dueAt: number;
+        try { dueAt = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(at) ? localDateTime(at, this.config.timeZone?.() ?? 'Asia/Shanghai') : Date.parse(at); }
+        catch (error) { return { text: error instanceof Error ? error.message : '提醒时间无效' }; }
+        if (!Number.isFinite(dueAt) || dueAt < now + 60_000 || dueAt > now + 366 * 86_400_000 || !thought) {
+          return { text: '提醒时间无效；应在 1 分钟到 366 天之后。无时区日期按页面时区严格解释。' };
         }
-        this.store.scheduleThought({ id: randomUUID(), thought, dueAt, createdAt: now });
-        return { text: `记下了，到 ${new Date(dueAt).toISOString()} 再留意。` };
+        this.store.scheduleThought({ id: randomUUID(), thought, dueAt, createdAt: now, ...(repeat ? { repeat } : {}) });
+        return { text: `记下了，到 ${new Date(dueAt).toISOString()} 再留意${repeat ? `；周期 ${repeat}` : ''}。` };
       }
       default:
         return { text: '这个工具不存在，没有执行。' };
@@ -450,10 +498,12 @@ export class ToolHost {
     return { text: '她的手还没有接好，沙箱没有执行任何操作。' };
   }
 
-  private async runCommand(command: string, signal?: AbortSignal): Promise<ToolResult> {
+  private async runCommand(command: string, signal?: AbortSignal, onEffectStart?: () => void): Promise<ToolResult> {
     const hand = this.config.sandbox;
     if (!hand) return this.handUnavailable();
     if (!command) return { text: '命令不能为空，没有执行。' };
+    await hand.start();
+    onEffectStart?.();
     const result = await hand.run(command, signal);
     const stdout = result.stdout.slice(0, 32_000);
     const stderr = result.stderr.slice(0, 16_000);
@@ -560,30 +610,30 @@ export class ToolHost {
     };
   }
 
-  private async tiebaReply(forum: string, tid: string, content: string, quotePid: string | undefined, now: number, scope?: string): Promise<ToolResult> {
+  private async tiebaReply(forum: string, tid: string, content: string, quotePid: string | undefined, now: number, scope?: string, onEffectStart?: () => void): Promise<ToolResult> {
     if (!this.config.tieba) return { text: '她现在没有贴吧这只眼睛。' };
     if (!forum || !tid || !content) return { text: '回帖需要吧名、帖子编号和正文。' };
-    return this.runTiebaEffect('reply', { forum, tid, content, quotePid }, now, scope, async () => {
+    return this.runTiebaEffect('reply', { forum, tid, content, quotePid }, now, scope, onEffectStart, async () => {
       const result = await this.config.tieba!.reply(forum, tid, content, quotePid);
       this.store.appendEvent('tieba_reply', JSON.stringify({ forum, tid, quotePid, content }), now);
       return { text: `贴吧回帖已确认${result.downgraded ? `（${result.downgraded}）` : ''}${result.pid ? `，新楼层 pid=${result.pid}` : ''}。` };
     });
   }
 
-  private async tiebaLike(tid: string, pid: string | undefined, now: number, scope?: string): Promise<ToolResult> {
+  private async tiebaLike(tid: string, pid: string | undefined, now: number, scope?: string, onEffectStart?: () => void): Promise<ToolResult> {
     if (!this.config.tieba) return { text: '她现在没有贴吧这只眼睛。' };
     if (!tid) return { text: '帖子编号为空，没有点赞。' };
-    return this.runTiebaEffect('like', { tid, pid }, now, scope, async () => {
+    return this.runTiebaEffect('like', { tid, pid }, now, scope, onEffectStart, async () => {
       await this.config.tieba!.like(tid, pid);
       this.store.appendEvent('tieba_like', JSON.stringify({ tid, pid }), now);
       return { text: `贴吧${pid ? '楼层' : '主题'}的赞已确认。` };
     });
   }
 
-  private async tiebaSign(forum: string, now: number, scope?: string): Promise<ToolResult> {
+  private async tiebaSign(forum: string, now: number, scope?: string, onEffectStart?: () => void): Promise<ToolResult> {
     if (!this.config.tieba) return { text: '她现在没有贴吧这只眼睛。' };
     if (!forum) return { text: '吧名为空，没有签到。' };
-    return this.runTiebaEffect('sign', { forum }, now, scope, async () => {
+    return this.runTiebaEffect('sign', { forum }, now, scope, onEffectStart, async () => {
       const result = await this.config.tieba!.sign(forum);
       this.store.appendEvent('tieba_sign', forum, now);
       return { text: `贴吧「${forum}」签到已确认${result.count ? `，连续 ${result.count} 天` : ''}。` };
@@ -595,6 +645,7 @@ export class ToolHost {
     payload: Record<string, unknown>,
     now: number,
     scope: string | undefined,
+    onEffectStart: (() => void) | undefined,
     action: () => Promise<ToolResult>,
   ): Promise<ToolResult> {
     const serialized = JSON.stringify(payload);
@@ -610,6 +661,7 @@ export class ToolHost {
       return { text: `这个贴吧动作上次中断，结果未知（${record.detail}），没有自动重发。` };
     }
     this.store.reserveEffect(key, `tieba:${kind}`, serialized, now);
+    onEffectStart?.();
     try {
       const result = await action();
       this.store.finishEffect(key, 'succeeded', result.text, this.now());
@@ -623,17 +675,19 @@ export class ToolHost {
     }
   }
 
-  private async draw(title: string, description: string, now: number): Promise<ToolResult> {
+  private async draw(title: string, description: string, now: number, signal?: AbortSignal, onEffectStart?: () => void): Promise<ToolResult> {
     await mkdir(this.config.workDir, { recursive: true });
     const id = randomUUID();
     const image = this.config.painter?.configured
-      ? await this.config.painter.paint(`${title}\n${description}`)
+      ? await this.config.painter.paint(`${title}\n${description}`, signal)
       : undefined;
+    signal?.throwIfAborted();
     const extension = image?.ext ?? 'svg';
     const mime = image?.mime ?? 'image/svg+xml';
     const fileName = `${id}.${extension}`;
     const path = join(this.config.workDir, fileName);
     const bytes = image?.bytes ?? Buffer.from(abstractSvg(title, description), 'utf8');
+    onEffectStart?.();
     await writeFile(path, bytes, { flag: 'wx' });
     this.store.saveArtwork({ id, title, fileName, mime, createdAt: now });
     this.store.appendEvent('artwork', id, now);
@@ -672,8 +726,8 @@ export class ToolHost {
       channel: 'wechat',
       text: `[图片] ${compact(artwork.title, 100)}`,
       createdAt: now,
-    }, (_message, signal) => sender.sendImage(bytes, signal), context.signal);
-    return { text: this.deliveryText(record.channel, record.status, record.detail) };
+    }, (_message, signal) => sender.sendImage(bytes, signal), context.signal, context.onEffectStart);
+    return { text: this.deliveryText(record.channel, record.status, record.detail), deliveries: [record] };
   }
 
   private async sendChannel(
@@ -689,8 +743,8 @@ export class ToolHost {
       channel,
       text,
       createdAt: now,
-    }, context.signal);
-    return { text: this.deliveryText(record.channel, record.status, record.detail) };
+    }, context.signal, context.onEffectStart);
+    return { text: this.deliveryText(record.channel, record.status, record.detail), deliveries: [record] };
   }
 
   private async sendToChannels(
@@ -721,11 +775,13 @@ export class ToolHost {
         createdAt: now,
       })),
       context.signal,
+      context.onEffectStart,
     );
     return {
       text: records
         .map((record) => this.deliveryText(record.channel, record.status, record.detail))
         .join('\n'),
+      deliveries: records,
     };
   }
 

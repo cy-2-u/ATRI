@@ -3,6 +3,8 @@ import { refreshStatus, bindChatDrawers, refreshWechatDrawer, closeWechatPolling
 import { bindJournalTabs, refreshJournal } from './journal.js';
 import { fillPersona } from './persona.js';
 import { bindSystem, refreshSystem } from './system.js';
+import { bindRuntimeSettings, confirmDiscardSettings } from './settings.js';
+import { refreshIssues } from './issues.js';
 
 let currentTab = 'chat';
 let authenticated = false;
@@ -27,6 +29,7 @@ async function refresh() {
 }
 
 async function switchTab(tab) {
+  if (tab !== currentTab && !(await confirmDiscardSettings())) return;
   currentTab = tab;
   for (const button of document.querySelectorAll('#nav [data-tab]')) {
     const on = button.dataset.tab === tab;
@@ -55,7 +58,7 @@ function bindDrawers() {
       closeAll();
       target.hidden = open;
       if (!open && target.id === 'drawer-connection') void refreshWechatDrawer();
-      if (!open && target.id === 'drawer-issues') void refreshStatus().catch(() => undefined);
+      if (!open && target.id === 'drawer-issues') void refreshIssues().catch(() => undefined);
       if (open && target.id === 'drawer-issues') { markIssuesSeen(); void refreshStatus().catch(() => undefined); }
     });
   }
@@ -100,6 +103,7 @@ async function init() {
   bindChatDrawers();
   bindJournalTabs();
   bindSystem();
+  bindRuntimeSettings();
   for (const button of document.querySelectorAll('#nav [data-tab]')) button.addEventListener('click', () => void switchTab(button.dataset.tab).catch((error) => toast(error.message, true)));
   $('login-form').addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -114,6 +118,7 @@ async function init() {
     finally { button.disabled = false; }
   });
   $('logout').addEventListener('click', async () => {
+    if (!(await confirmDiscardSettings())) return;
     await api('/api/logout', { method: 'POST', body: {} }).catch(() => undefined);
     showLogin();
   });

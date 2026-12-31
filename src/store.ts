@@ -1,5 +1,6 @@
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   createInitialState,
@@ -53,6 +54,7 @@ interface ScheduleRow {
   thought: string;
   due_at: number;
   created_at: number;
+  repeat_rule: 'daily' | 'weekly' | 'monthly' | null;
 }
 
 interface DeliveryRow {
@@ -122,6 +124,7 @@ export interface UsageTotals {
 
 export class Store {
   readonly db: DatabaseSync;
+  private readonly filePath: string;
 
   constructor(
     filePath: string,
@@ -129,6 +132,7 @@ export class Store {
     name = '小栖',
     relationshipName = '你',
   ) {
+    this.filePath = resolve(filePath);
     mkdirSync(dirname(filePath), { recursive: true });
     this.db = new DatabaseSync(filePath);
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
@@ -141,11 +145,23 @@ export class Store {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS inbound_keys (
+      CREATE TABLE IF NOT EXISTS inbound_receipts (
         event_key TEXT PRIMARY KEY,
+        status TEXT NOT NULL CHECK(status IN ('processing','complete','uncertain')),
+        owner TEXT,
+        detail TEXT,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS inbound_receipts_updated ON inbound_receipts(updated_at DESC);
+      CREATE TABLE IF NOT EXISTS inbound_work (
+        event_key TEXT PRIMARY KEY,
+        source TEXT NOT NULL CHECK(source IN ('wechat','sms')),
+        text TEXT NOT NULL,
+        media TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL CHECK(status IN ('pending','uncertain')) DEFAULT 'pending',
         created_at INTEGER NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS inbound_keys_created ON inbound_keys(created_at DESC);
+      CREATE INDEX IF NOT EXISTS inbound_work_pending ON inbound_work(status, created_at);
       CREATE TABLE IF NOT EXISTS life_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         kind TEXT NOT NULL,
@@ -216,8 +232,19 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS effect_runs_status_updated ON effect_runs(status, updated_at DESC);
     `);
+    const receiptColumns = this.db.prepare('PRAGMA table_info(inbound_receipts)').all() as Array<{ name: string }>;
+    const receiptColumnNames = new Set(receiptColumns.map((column) => column.name));
+    if (!receiptColumnNames.has('owner')) this.db.exec('ALTER TABLE inbound_receipts ADD COLUMN owner TEXT');
+    if (!receiptColumnNames.has('detail')) this.db.exec('ALTER TABLE inbound_receipts ADD COLUMN detail TEXT');
+    const thoughtColumns = this.db.prepare('PRAGMA table_info(scheduled_thoughts)').all() as Array<{ name: string }>;
+    const thoughtColumnNames = new Set(thoughtColumns.map((column) => column.name));
+    if (!thoughtColumnNames.has('claimed_by')) this.db.exec('ALTER TABLE scheduled_thoughts ADD COLUMN claimed_by TEXT');
+    if (!thoughtColumnNames.has('claimed_at')) this.db.exec('ALTER TABLE scheduled_thoughts ADD COLUMN claimed_at INTEGER');
+    if (!thoughtColumnNames.has('last_error')) this.db.exec('ALTER TABLE scheduled_thoughts ADD COLUMN last_error TEXT');
+    if (!thoughtColumnNames.has('uncertain_at')) this.db.exec('ALTER TABLE scheduled_thoughts ADD COLUMN uncertain_at INTEGER');
+    if (!thoughtColumnNames.has('repeat_rule')) this.db.exec('ALTER TABLE scheduled_thoughts ADD COLUMN repeat_rule TEXT CHECK(repeat_rule IN (\'daily\',\'weekly\',\'monthly\'))');
     const schema = this.db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
-    if ((schema?.user_version ?? 0) < 1) this.db.exec('PRAGMA user_version=1;');
+    if ((schema?.user_version ?? 0) < 4) this.db.exec('PRAGMA user_version=4;');
     const state = this.stateRow();
     if (!state) this.saveState(createInitialState(this.now(), name, relationshipName));
     else parseState(state.payload);
@@ -261,6 +288,10 @@ export class Store {
       content: row.content,
       createdAt: row.created_at,
     }));
+  }
+
+  deleteEvent(id: number): void {
+    this.db.prepare('DELETE FROM life_events WHERE id=?').run(id);
   }
 
   countEvents(kind: string, since: number): number {
@@ -329,15 +360,26 @@ export class Store {
   }
 
   memories(options: { includeForgotten?: boolean; limit?: number } = {}): Memory[] {
-    const limit = safeLimitValue(options.limit, 100, 500);
+    const limit = options.limit === Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : safeLimitValue(options.limit, 100, 500);
     const sql = options.includeForgotten
       ? 'SELECT * FROM memories ORDER BY created_at DESC LIMIT ?'
       : 'SELECT * FROM memories WHERE forgotten_at IS NULL ORDER BY created_at DESC LIMIT ?';
     return (this.db.prepare(sql).all(limit) as unknown as MemoryRow[]).map((row) => this.memoryFromRow(row));
   }
 
+  memoryCount(includeForgotten = false): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS count FROM memories ${includeForgotten ? 'WHERE forgotten_at IS NOT NULL' : 'WHERE forgotten_at IS NULL'}`).get() as { count: number };
+    return row.count;
+  }
+
   searchMemories(query: string, now = this.now(), limit = 4): Array<Memory & { score: number }> {
-    return this.memories({ limit: 300 })
+    const terms = [...new Set(query.toLocaleLowerCase().match(/[a-z0-9_]+|[\u3400-\u9fff]/g) ?? [])]
+      .filter((term) => term.length > 1 || /[\u3400-\u9fff]/.test(term)).slice(0, 32);
+    const rows = terms.length
+      ? this.db.prepare(`SELECT * FROM memories WHERE forgotten_at IS NULL AND (${terms.map(() => 'instr(lower(body || tags),?)>0').join(' OR ')})
+        ORDER BY created_at DESC LIMIT 300`).all(...terms) as unknown as MemoryRow[]
+      : this.db.prepare(`SELECT * FROM memories WHERE forgotten_at IS NULL ORDER BY importance DESC,created_at DESC LIMIT 100`).all() as unknown as MemoryRow[];
+    return rows.map((row) => this.memoryFromRow(row))
       .map((memory) => ({ ...memory, score: scoreMemory(memory, query, now) }))
       .filter((memory) => memory.score > 0.015)
       .sort((a, b) => b.score - a.score)
@@ -363,9 +405,12 @@ export class Store {
     return Number(result.changes) > 0;
   }
 
-  forgetFadedMemories(now = this.now()): number {
+  forgetFadedMemories(now = this.now(), batchSize = 200): number {
+    const rows = this.db.prepare('SELECT * FROM memories WHERE forgotten_at IS NULL AND created_at<? ORDER BY created_at LIMIT ?')
+      .all(now - 30 * 86_400_000, safeLimitValue(batchSize, 200, 1_000)) as unknown as MemoryRow[];
     let forgotten = 0;
-    for (const memory of this.memories({ limit: 500 })) {
+    for (const row of rows) {
+      const memory = this.memoryFromRow(row);
       if (memorySalience(memory, now) < 0.025 && this.markForgotten(memory.id, now)) forgotten++;
     }
     return forgotten;
@@ -373,41 +418,99 @@ export class Store {
 
   scheduleThought(item: ScheduledThought): void {
     this.db.prepare(`
-      INSERT INTO scheduled_thoughts(id,thought,due_at,created_at,completed_at)
-      VALUES(?,?,?,?,NULL)
-    `).run(item.id, item.thought, item.dueAt, item.createdAt);
+      INSERT INTO scheduled_thoughts(id,thought,due_at,created_at,completed_at,repeat_rule)
+      VALUES(?,?,?,?,NULL,?)
+    `).run(item.id, item.thought, item.dueAt, item.createdAt, item.repeat ?? null);
   }
 
   pendingThoughts(limit = 100): ScheduledThought[] {
     const safeLimit = safeLimitValue(limit, 100, 200);
     const rows = this.db.prepare(`
-      SELECT id,thought,due_at,created_at FROM scheduled_thoughts
-      WHERE completed_at IS NULL ORDER BY due_at LIMIT ?
+      SELECT id,thought,due_at,created_at,repeat_rule FROM scheduled_thoughts
+      WHERE completed_at IS NULL AND uncertain_at IS NULL ORDER BY due_at LIMIT ?
     `).all(safeLimit) as unknown as ScheduleRow[];
     return rows.map((row) => ({
       id: row.id,
       thought: row.thought,
       dueAt: row.due_at,
       createdAt: row.created_at,
+      ...(row.repeat_rule ? { repeat: row.repeat_rule } : {}),
     }));
   }
 
   dueThoughts(now = this.now(), limit = 12): ScheduledThought[] {
     const safeLimit = safeLimitValue(limit, 12, 100);
     const rows = this.db.prepare(`
-      SELECT id,thought,due_at,created_at FROM scheduled_thoughts
-      WHERE completed_at IS NULL AND due_at<=? ORDER BY due_at LIMIT ?
+      SELECT id,thought,due_at,created_at,repeat_rule FROM scheduled_thoughts
+      WHERE completed_at IS NULL AND uncertain_at IS NULL AND due_at<=? ORDER BY due_at LIMIT ?
     `).all(now, safeLimit) as unknown as ScheduleRow[];
     return rows.map((row) => ({
       id: row.id,
       thought: row.thought,
       dueAt: row.due_at,
       createdAt: row.created_at,
+      ...(row.repeat_rule ? { repeat: row.repeat_rule } : {}),
     }));
   }
 
-  completeThought(id: string, at = this.now()): void {
-    this.db.prepare('UPDATE scheduled_thoughts SET completed_at=? WHERE id=?').run(at, id);
+  completeRecurringThought(item: ScheduledThought, nextDueAt: number, owner: string, at = this.now()): boolean {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const done = this.completeThought(item.id, at, owner);
+      if (done && item.repeat) this.scheduleThought({ ...item, id: randomUUID(), dueAt: nextDueAt, createdAt: at });
+      this.db.exec('COMMIT');
+      return done;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  completeThought(id: string, at = this.now(), owner?: string): boolean {
+    return Number(this.db.prepare(`UPDATE scheduled_thoughts SET completed_at=?,claimed_by=NULL,claimed_at=NULL,last_error=NULL
+      WHERE id=? AND completed_at IS NULL AND (? IS NULL OR claimed_by=?)`).run(at, id, owner ?? null, owner ?? null).changes) > 0;
+  }
+
+  claimThought(id: string, owner: string, at = this.now()): boolean {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare(`UPDATE scheduled_thoughts SET claimed_by=NULL,claimed_at=NULL,uncertain_at=?,last_error='处理认领过期，需核对现实动作后人工决定'
+        WHERE id=? AND completed_at IS NULL AND uncertain_at IS NULL AND claimed_by IS NOT NULL AND claimed_at<?`)
+        .run(at, id, at - 30 * 60_000);
+      const claimed = Number(this.db.prepare(`UPDATE scheduled_thoughts SET claimed_by=?,claimed_at=?,last_error=NULL
+        WHERE id=? AND completed_at IS NULL AND uncertain_at IS NULL AND due_at<=? AND claimed_by IS NULL`)
+        .run(owner, at, id, at).changes) > 0;
+      this.db.exec('COMMIT');
+      return claimed;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  releaseThought(id: string, owner: string, error: string, at = this.now(), sideEffectStarted = false): void {
+    if (sideEffectStarted) {
+      this.db.prepare(`UPDATE scheduled_thoughts SET claimed_by=NULL,claimed_at=NULL,uncertain_at=?,last_error=?
+        WHERE id=? AND completed_at IS NULL AND uncertain_at IS NULL AND (claimed_by=? OR claimed_at<?)`)
+        .run(at, `已有现实动作，处理中断，需人工核对：${error}`.slice(0, 240), id, owner, at - 30 * 60_000);
+      return;
+    }
+    this.db.prepare(`UPDATE scheduled_thoughts SET claimed_by=NULL,claimed_at=NULL,last_error=?
+      WHERE id=? AND completed_at IS NULL AND uncertain_at IS NULL AND claimed_by=?`)
+      .run(error.slice(0, 240), id, owner);
+  }
+
+  cancelThought(id: string, at = this.now()): boolean {
+    return this.completeThought(id, at);
+  }
+
+  recoverThoughtClaims(at = this.now()): number {
+    return Number(this.db.prepare(`UPDATE scheduled_thoughts SET claimed_by=NULL,claimed_at=NULL,uncertain_at=?,last_error='上次处理中断，需核对现实动作后人工决定'
+      WHERE completed_at IS NULL AND uncertain_at IS NULL AND claimed_by IS NOT NULL`).run(at).changes);
+  }
+
+  unresolvedThoughts(limit = 100): ScheduledThought[] {
+    const safeLimit = safeLimitValue(limit, 100, 200);
+    const rows = this.db.prepare(`SELECT id,thought,due_at,created_at,repeat_rule FROM scheduled_thoughts
+      WHERE completed_at IS NULL AND uncertain_at IS NOT NULL ORDER BY due_at LIMIT ?`).all(safeLimit) as unknown as ScheduleRow[];
+      return rows.map((row) => ({ id: row.id, thought: row.thought, dueAt: row.due_at, createdAt: row.created_at, ...(row.repeat_rule ? { repeat: row.repeat_rule } : {}) }));
   }
 
   saveArtwork(artwork: Artwork): void {
@@ -431,10 +534,11 @@ export class Store {
       : undefined;
   }
 
-  artworks(limit = 20): Artwork[] {
-    const rows = limit === Number.MAX_SAFE_INTEGER
-      ? this.db.prepare('SELECT id,title,file_name,mime,created_at FROM artworks ORDER BY created_at DESC').all() as unknown as ArtworkRow[]
-      : this.db.prepare('SELECT id,title,file_name,mime,created_at FROM artworks ORDER BY created_at DESC LIMIT ?').all(safeLimitValue(limit, 20, 100)) as unknown as ArtworkRow[];
+  artworks(limit = 20, query = ''): Artwork[] {
+    const rows = query.trim()
+      ? this.db.prepare(`SELECT id,title,file_name,mime,created_at FROM artworks
+        WHERE instr(lower(title || file_name),lower(?))>0 ORDER BY created_at DESC LIMIT ?`).all(query.trim().slice(0, 100), safeLimitValue(limit, 20, 200)) as unknown as ArtworkRow[]
+      : this.db.prepare('SELECT id,title,file_name,mime,created_at FROM artworks ORDER BY created_at DESC LIMIT ?').all(safeLimitValue(limit, 20, 200)) as unknown as ArtworkRow[];
     return rows.map((row) => ({
       id: row.id,
       title: row.title,
@@ -442,6 +546,10 @@ export class Store {
       mime: row.mime,
       createdAt: row.created_at,
     }));
+  }
+
+  deleteArtwork(id: string): boolean {
+    return Number(this.db.prepare('DELETE FROM artworks WHERE id=?').run(id).changes) > 0;
   }
 
   recordUsage(usage: { inputTokens: number; outputTokens: number; totalTokens: number }, at = this.now()): void {
@@ -474,11 +582,146 @@ export class Store {
     };
   }
 
-  recordInboundKey(eventKey: string, at = this.now()): boolean {
-    const result = this.db.prepare(
-      'INSERT INTO inbound_keys(event_key,created_at) VALUES(?,?) ON CONFLICT(event_key) DO NOTHING',
-    ).run(eventKey.slice(0, 240), at);
-    return Number(result.changes) > 0;
+  claimInbound(eventKey: string, owner: string, at = this.now(), processingLimit = 30 * 60_000): 'claimed' | 'duplicate' | 'processing' | 'uncertain' {
+    const key = eventKey.slice(0, 240);
+    this.db.prepare(`
+      UPDATE inbound_receipts SET status='uncertain',owner=NULL,detail=?,updated_at=?
+      WHERE event_key=? AND status='processing' AND updated_at<?
+    `).run('上次处理中断，是否产生过副作用尚未核对', at, key, at - processingLimit);
+    const result = this.db.prepare(`
+      INSERT INTO inbound_receipts(event_key,status,owner,detail,updated_at) VALUES(?,'processing',?,NULL,?)
+      ON CONFLICT(event_key) DO NOTHING
+    `).run(key, owner, at);
+    if (Number(result.changes) > 0) return 'claimed';
+    const current = this.inboundStatus(key);
+    return current === 'complete' ? 'duplicate' : current === 'uncertain' ? 'uncertain' : 'processing';
+  }
+
+  completeInbound(eventKey: string, owner: string, at = this.now()): boolean {
+    return Number(this.db.prepare(`
+      UPDATE inbound_receipts SET status='complete',owner=NULL,detail=NULL,updated_at=?
+      WHERE event_key=? AND status='processing' AND owner=?
+    `).run(at, eventKey.slice(0, 240), owner).changes) > 0;
+  }
+
+  releaseInbound(eventKey: string, owner: string): void {
+    this.db.prepare(`DELETE FROM inbound_receipts WHERE event_key=? AND status='processing' AND owner=?`)
+      .run(eventKey.slice(0, 240), owner);
+  }
+
+  uncertainInbound(eventKey: string, owner: string, detail: string, at = this.now()): void {
+    this.db.prepare(`
+      UPDATE inbound_receipts SET status='uncertain',owner=NULL,detail=?,updated_at=?
+      WHERE event_key=? AND status='processing' AND owner=?
+    `).run(detail.slice(0, 240), at, eventKey.slice(0, 240), owner);
+  }
+
+  saveInboundWork(item: { eventKey: string; source: 'wechat' | 'sms'; text: string; media: string[] }, at = this.now()): void {
+    this.db.prepare(`INSERT INTO inbound_work(event_key,source,text,media,status,created_at) VALUES(?,?,?,?,'pending',?)
+      ON CONFLICT(event_key) DO NOTHING`).run(item.eventKey.slice(0, 240), item.source, item.text.slice(0, 12_000), JSON.stringify(item.media.slice(0, 2)), at);
+  }
+
+  removeInboundWork(eventKey: string): void {
+    this.db.prepare('DELETE FROM inbound_work WHERE event_key=?').run(eventKey.slice(0, 240));
+  }
+
+  markInboundWorkUncertain(): number {
+    return Number(this.db.prepare(`UPDATE inbound_work SET status='uncertain'
+      WHERE status='pending' AND event_key IN (SELECT event_key FROM inbound_receipts WHERE status IN ('processing','uncertain'))`).run().changes);
+  }
+
+  recoverableInboundWork(limit = 20): Array<{ eventKey: string; source: 'wechat' | 'sms'; text: string; media: string[] }> {
+    const rows = this.db.prepare(`SELECT event_key,source,text,media FROM inbound_work
+      WHERE status='pending' AND event_key NOT IN (SELECT event_key FROM inbound_receipts) ORDER BY created_at LIMIT ?`)
+      .all(safeLimitValue(limit, 20, 100)) as Array<{ event_key: string; source: 'wechat' | 'sms'; text: string; media: string }>;
+    return rows.flatMap((row) => {
+      try {
+        const media: unknown = JSON.parse(row.media);
+        if (!Array.isArray(media) || media.some((item) => typeof item !== 'string' || !/^media\/[A-Za-z0-9._-]+$/.test(item))) return [];
+        return [{ eventKey: row.event_key, source: row.source, text: row.text, media: media as string[] }];
+      } catch { return []; }
+    });
+  }
+
+  inboundStatus(eventKey: string): string | undefined {
+    return (this.db.prepare('SELECT status FROM inbound_receipts WHERE event_key=?').get(eventKey.slice(0, 240)) as { status: string } | undefined)?.status;
+  }
+
+  uncertainInboundWork(limit = 100): Array<{ eventKey: string; source: 'wechat' | 'sms'; text: string; media: string[]; detail: string }> {
+    const rows = this.db.prepare(`SELECT w.event_key,w.source,w.text,w.media,r.detail FROM inbound_work w
+      JOIN inbound_receipts r ON r.event_key=w.event_key
+      WHERE r.status='uncertain' ORDER BY w.created_at LIMIT ?`).all(safeLimitValue(limit, 100, 200)) as Array<{ event_key: string; source: 'wechat' | 'sms'; text: string; media: string; detail: string | null }>;
+    return rows.map((row) => {
+      let media: string[] = [];
+      try {
+        const value: unknown = JSON.parse(row.media);
+        if (Array.isArray(value)) media = value.filter((item): item is string => typeof item === 'string' && /^media\/[A-Za-z0-9._-]+$/.test(item)).slice(0, 2);
+      } catch { /* 损坏附件索引不阻止正文核对 */ }
+      return { eventKey: row.event_key, source: row.source, text: row.text, media, detail: row.detail ?? '处理结果未确认' };
+    });
+  }
+
+  acknowledgeInbound(eventKey: string, detail: string, at = this.now()): boolean {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const changed = Number(this.db.prepare(`UPDATE inbound_receipts SET status='complete',owner=NULL,detail=?,updated_at=?
+        WHERE event_key=? AND status='uncertain'`).run(detail.slice(0, 240), at, eventKey.slice(0, 240)).changes) > 0;
+      if (changed) this.removeInboundWork(eventKey);
+      this.db.exec('COMMIT');
+      return changed;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  retryInbound(eventKey: string, at = this.now()): boolean {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const pending = Number(this.db.prepare(`UPDATE inbound_work SET status='pending'
+        WHERE event_key=? AND status IN ('pending','uncertain')
+        AND EXISTS (SELECT 1 FROM inbound_receipts WHERE event_key=inbound_work.event_key AND status='uncertain')`).run(eventKey.slice(0, 240)).changes) > 0;
+      if (!pending) { this.db.exec('ROLLBACK'); return false; }
+      const changed = Number(this.db.prepare(`DELETE FROM inbound_receipts WHERE event_key=? AND status='uncertain'`).run(eventKey.slice(0, 240)).changes) > 0;
+      if (!changed) { this.db.exec('ROLLBACK'); return false; }
+      this.appendEvent('inbound_manual_retry', eventKey, at);
+      this.db.exec('COMMIT');
+      return true;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  resolveThought(id: string, action: 'done' | 'retry', at = this.now()): boolean {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const changed = action === 'done'
+        ? Number(this.db.prepare(`UPDATE scheduled_thoughts SET completed_at=?,claimed_by=NULL,claimed_at=NULL,last_error=NULL
+          WHERE id=? AND completed_at IS NULL AND uncertain_at IS NOT NULL`).run(at, id).changes) > 0
+        : Number(this.db.prepare(`UPDATE scheduled_thoughts SET claimed_by=NULL,claimed_at=NULL,uncertain_at=NULL,last_error=NULL,due_at=?
+          WHERE id=? AND completed_at IS NULL AND uncertain_at IS NOT NULL`).run(at, id).changes) > 0;
+      if (changed) this.appendEvent('reminder_manual_resolved', `${id}:${action}`, at);
+      this.db.exec('COMMIT');
+      return changed;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  pruneInbound(before: number): number {
+    return Number(this.db.prepare(`DELETE FROM inbound_receipts WHERE status='complete' AND updated_at<?`).run(before).changes);
+  }
+
+  pruneOperationalData(before: number): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM model_usage WHERE created_at<?').run(before);
+      this.db.prepare(`DELETE FROM effect_runs WHERE status IN ('succeeded','failed') AND updated_at<?`).run(before);
+      this.db.prepare(`DELETE FROM deliveries WHERE status IN ('sent','unsaid') AND updated_at<?`).run(before);
+      this.db.prepare(`DELETE FROM scheduled_thoughts WHERE completed_at IS NOT NULL AND completed_at<?`).run(before);
+      for (const name of readdirSync(dirname(this.filePath)).slice(0, 1_000)) {
+        if (!/^backup-[a-f0-9-]{36}\.sqlite$/i.test(name)) continue;
+        const path = join(dirname(this.filePath), name);
+        if (statSync(path).isFile() && statSync(path).mtimeMs < this.now() - 24 * 3_600_000) unlinkSync(path);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   setting<T>(key: string, fallback: T): T {
@@ -494,12 +737,31 @@ export class Store {
   }
 
   setSetting(key: string, value: unknown): void {
-    const encoded = JSON.stringify(value);
-    if (encoded === undefined || encoded.length > 4 * 1024 * 1024) throw new Error('设置内容无效或过大');
-    this.db.prepare(`
-      INSERT INTO app_settings(key,value) VALUES(?,?)
-      ON CONFLICT(key) DO UPDATE SET value=excluded.value
-    `).run(key.slice(0, 200), encoded);
+    this.setSettings({ [key]: value });
+  }
+
+  setSettings(values: Record<string, unknown>, state?: SelfState): void {
+    const entries = Object.entries(values).map(([key, value]) => {
+      const encoded = JSON.stringify(value);
+      if (encoded === undefined || encoded.length > 4 * 1024 * 1024) throw new Error('设置内容无效或过大');
+      return [key.slice(0, 200), encoded] as const;
+    });
+    const payload = state ? JSON.stringify(state) : undefined;
+    if (payload) parseState(payload);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const statement = this.db.prepare(`
+        INSERT INTO app_settings(key,value) VALUES(?,?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value
+      `);
+      for (const [key, encoded] of entries) statement.run(key, encoded);
+      if (payload) this.db.prepare(`INSERT INTO self_state(id,payload) VALUES(1,?)
+        ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`).run(payload);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   private deliveryFromRow(row: DeliveryRow): DeliveryRecord {
@@ -698,6 +960,18 @@ export class Store {
       'SELECT * FROM effect_runs ORDER BY updated_at DESC LIMIT ?',
     ).all(safeLimitValue(limit, 100, 500)) as unknown as EffectRow[];
     return rows.map((row) => this.effectFromRow(row));
+  }
+
+  backup(): string {
+    const file = join(dirname(this.filePath), `backup-${randomUUID()}.sqlite`);
+    try { this.db.prepare('VACUUM INTO ?').run(file); return file; }
+    catch (error) { try { unlinkSync(file); } catch { /* 未生成临时快照 */ } throw error; }
+  }
+
+  removeBackup(file: string): void {
+    const path = resolve(file);
+    if (dirname(path) !== dirname(this.filePath) || !/^backup-[a-f0-9-]{36}\.sqlite$/i.test(basename(path))) throw new Error('备份路径无效');
+    unlinkSync(path);
   }
 
   close(): void {

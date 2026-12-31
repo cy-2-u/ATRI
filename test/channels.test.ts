@@ -11,6 +11,8 @@ import { WechatError } from '../src/body/wechat/client.js';
 import type { ChannelAdapter, ChannelMessage, DeliveryResult } from '../src/core/ports.js';
 import { Store } from '../src/store.js';
 import { ToolHost } from '../src/tools.js';
+import { LifeEngine, InboundUncertain } from '../src/life.js';
+import type { Model } from '../src/llm.js';
 
 class RecordingChannel implements ChannelAdapter {
   readonly sent: ChannelMessage[] = [];
@@ -212,6 +214,39 @@ test('微信身体：登录态、联系人上下文和游标都加密保存，�
   reopened.close();
 });
 
+test('微信入站：模型失败可重试且不重复记录，完成后同一消息不重复进入生活', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-retry-test-'));
+  const store = new Store(join(dir, 'life.sqlite'));
+  const client = {
+    async qr() { return { qrcode: 'local-qr' }; },
+    async qrStatus() { return { status: 'confirmed', bot_token: 'local-session-token', account_id: 'local-account' }; },
+  };
+  const body = new WechatBody(store, {
+    dataDir: dir,
+    credentialKey: () => 'local-protection-key',
+    newClient: () => client as never,
+  });
+  body.login();
+  for (let index = 0; index < 50 && body.status().status !== '已连接'; index++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(body.status().status, '已连接');
+  await body.receiveOne({ message_type: 1, from_user_id: 'local-contact', context_token: 'local-context', item_list: [] }, '', 0, client as never);
+  body.approve('local-contact');
+  let calls = 0;
+  const model: Model = { async complete() { calls++; if (calls === 1) throw new Error('local model failure'); return { text: '收到了', toolCalls: [] }; } };
+  const life = new LifeEngine(store, model, new ToolHost(store, { workDir: join(dir, 'artworks') }), {
+    timeZone: 'Asia/Shanghai', maxTokens: 300, maxToolRounds: 2, autonomousIntervalMs: 3_600_000,
+  });
+  body.setReceiver(async (incoming) => { await life.chat(incoming.text, 'wechat', [], incoming.eventKey); });
+  const incoming = { message_type: 1, from_user_id: 'local-contact', message_id: 'stable-local-message', item_list: [{ type: 1 as const, text_item: { text: '请重试' } }] };
+  await assert.rejects(body.receiveOne(incoming, '', 0, client as never), /local model failure/);
+  assert.equal(store.inboundStatus('wechat:id:stable-local-message'), undefined);
+  await body.receiveOne(incoming, '', 0, client as never);
+  await body.receiveOne(incoming, '', 0, client as never);
+  assert.equal(calls, 2);
+  assert.equal(store.inboundStatus('wechat:id:stable-local-message'), 'complete');
+  await body.stop(); store.close(); rmSync(dir, { recursive: true, force: true });
+});
+
 test('微信图片工具：只发送作品集里的受支持图片，并保留独立投递记录', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'little-life-wechat-image-'));
   const workDir = join(dir, 'artworks');
@@ -254,6 +289,132 @@ test('微信图片工具：只发送作品集里的受支持图片，并保留�
   assert.match(delivery?.text ?? '', /^\[图片\]/);
 });
 
+test('自然回复已发出后本地结算失败：收据转待核对，不因重试再次发送', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'little-life-post-delivery-failure-'));
+  const store = new Store(join(dir, 'life.sqlite'));
+  let calls = 0;
+  const model: Model = { async complete() { calls++; return { text: '这句已经抵达', toolCalls: [] }; } };
+  const channel = new RecordingChannel('wechat');
+  const hub = new ChannelHub([channel]);
+  const life = new LifeEngine(store, model, new ToolHost(store, { workDir: join(dir, 'artworks') }, Date.now, hub), {
+    timeZone: 'Asia/Shanghai', maxTokens: 300, maxToolRounds: 2, autonomousIntervalMs: 3_600_000,
+  }, Date.now, hub);
+  const originalSave = store.saveState.bind(store);
+  let inboundSeen = false;
+  store.saveState = (state) => {
+    const needsConnection = state.needs.connection;
+    if (inboundSeen && needsConnection < 0.08) throw new Error('local finalization failure');
+    if (!inboundSeen && needsConnection < 0.08) inboundSeen = true;
+    originalSave(state);
+  };
+  try {
+    await assert.rejects(life.chat('听得到吗', 'wechat', [], 'settlement-failure'), InboundUncertain);
+    assert.equal(channel.sent.length, 1);
+    assert.equal(store.inboundStatus('wechat:settlement-failure'), 'uncertain');
+    await assert.rejects(life.chat('听得到吗', 'wechat', [], 'settlement-failure'), InboundUncertain);
+    assert.equal(channel.sent.length, 1);
+    assert.equal(calls, 1);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('提醒只有执行前失败才重排；已有工具副作用和重启遗留认领都转待核对', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'little-life-reminder-recovery-'));
+  const file = join(dir, 'life.sqlite');
+  let store = new Store(file, () => 10_000);
+  const schedule = (id: string) => store.scheduleThought({ id, thought: '处理一个约定', dueAt: 10_000, createdAt: 9_000 });
+  schedule('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  let calls = 0;
+  const failingModel: Model = { async complete() { calls++; throw new Error('model unavailable'); } };
+  const failingLife = new LifeEngine(store, failingModel, new ToolHost(store, { workDir: join(dir, 'artworks') }), {
+    timeZone: 'Asia/Shanghai', maxTokens: 300, maxToolRounds: 2, autonomousIntervalMs: 3_600_000,
+  }, () => 10_000);
+  try {
+    await assert.rejects(failingLife.heartbeat(), /model unavailable/);
+    assert.equal(store.dueThoughts(10_000).length, 1);
+    await assert.rejects(failingLife.heartbeat(), /model unavailable/);
+    assert.equal(calls, 2);
+    const reminder = store.dueThoughts(10_000)[0]!;
+    assert.equal(store.claimThought(reminder.id, 'old-owner', 10_000), true);
+    assert.equal(store.claimThought(reminder.id, 'new-owner', 40 * 60_000 + 10_000), false);
+    assert.equal(store.unresolvedThoughts().length, 1);
+    store.close();
+    store = new Store(file, () => 11_000);
+    const id = 'bbbbbbbb-bbbb-4bbb-4bbb-bbbbbbbbbbbb';
+    store.scheduleThought({ id, thought: '已经动过现实工具', dueAt: 10_000, createdAt: 9_000 });
+    assert.equal(store.claimThought(id, 'before-restart', 10_000), true);
+    assert.equal(store.recoverThoughtClaims(11_000), 1);
+    assert.equal(store.dueThoughts(11_000).length, 0);
+    assert.equal(store.unresolvedThoughts().some((item) => item.id === id), true);
+    store.cancelThought(id, 12_000);
+    assert.equal(store.unresolvedThoughts().length, 1);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('工具参数拒绝且尚未产生现实副作用后，模型失败仍允许同消息重试', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'little-life-no-effect-'));
+  const store = new Store(join(dir, 'life.sqlite'));
+  let calls = 0;
+  const model: Model = { async complete() {
+    calls++;
+    if (calls === 1) return { text: '', toolCalls: [{ id: 'bad', name: 'send_wechat', arguments: '{}' }] };
+    throw new Error('model stopped before real action');
+  } };
+  const life = new LifeEngine(store, model, new ToolHost(store, { workDir: join(dir, 'artworks') }), {
+    timeZone: 'Asia/Shanghai', maxTokens: 300, maxToolRounds: 2, autonomousIntervalMs: 3_600_000,
+  });
+  try {
+    await assert.rejects(life.chat('你好', 'wechat', [], 'no-effect'), /model stopped/);
+    assert.notEqual(store.inboundStatus('wechat:no-effect'), 'uncertain');
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('持久入站：只恢复未开始任务，已完成和已中断任务均不借重启重放', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'little-life-persistent-inbound-'));
+  const store = new Store(join(dir, 'life.sqlite'), () => 1_000);
+  try {
+    store.saveInboundWork({ eventKey: 'wechat:fresh', source: 'wechat', text: '尚未开始', media: ['media/local.png'] });
+    store.saveInboundWork({ eventKey: 'wechat:complete', source: 'wechat', text: '已经完成', media: [] });
+    store.claimInbound('wechat:complete', 'owner', 1_000);
+    store.completeInbound('wechat:complete', 'owner', 1_001);
+    store.saveInboundWork({ eventKey: 'wechat:crash', source: 'wechat', text: '不能猜', media: [] });
+    store.claimInbound('wechat:crash', 'owner', 1_000);
+    assert.equal(store.markInboundWorkUncertain(), 1);
+    assert.deepEqual(store.recoverableInboundWork().map((item) => item.eventKey), ['wechat:fresh']);
+    store.removeInboundWork('wechat:fresh');
+    assert.equal(store.recoverableInboundWork().length, 0);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('短信与微信都能持久恢复；待核对必须人工确认或显式重处理', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'little-life-manual-inbound-'));
+  const store = new Store(join(dir, 'life.sqlite'), () => 1_000);
+  try {
+    store.saveInboundWork({ eventKey: 'sms:fresh', source: 'sms', text: '尚未处理的短信', media: [] });
+    store.saveInboundWork({ eventKey: 'sms:uncertain', source: 'sms', text: '需要人工核对的短信', media: [] });
+    store.claimInbound('sms:uncertain', 'owner', 1_000);
+    store.uncertainInbound('sms:uncertain', 'owner', '发送结果待核对', 1_000);
+    assert.equal(store.markInboundWorkUncertain(), 1);
+    assert.deepEqual(store.recoverableInboundWork().map((item) => item.eventKey), ['sms:fresh']);
+    assert.deepEqual(store.uncertainInboundWork().map((item) => item.eventKey), ['sms:uncertain']);
+    assert.equal(store.retryInbound('sms:uncertain', 1_001), true);
+    assert.deepEqual(store.recoverableInboundWork().map((item) => item.eventKey), ['sms:fresh', 'sms:uncertain']);
+    store.claimInbound('sms:uncertain', 'second-owner', 1_002);
+    store.uncertainInbound('sms:uncertain', 'second-owner', '仍然需要核对', 1_003);
+    assert.equal(store.acknowledgeInbound('sms:uncertain', '人工确认不再处理', 1_004), true);
+    assert.equal(store.inboundStatus('sms:uncertain'), 'complete');
+    assert.equal(store.recoverableInboundWork().some((item) => item.eventKey === 'sms:uncertain'), false);
+    assert.equal(store.uncertainInboundWork().length, 0);
+    const id = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    store.scheduleThought({ id, thought: '核对提醒', dueAt: 1_000, createdAt: 900 });
+    store.claimThought(id, 'owner', 1_000);
+    store.releaseThought(id, 'owner', '中断', 1_001, true);
+    assert.equal(store.resolveThought(id, 'retry', 1_002), true);
+    assert.equal(store.claimThought(id, 'next', 1_003), true);
+    store.releaseThought(id, 'next', '中断', 1_004, true);
+    assert.equal(store.resolveThought(id, 'done', 1_005), true);
+    assert.equal(store.unresolvedThoughts().length, 0);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
 test('投递账本：sending 残留只转 unknown，不因重启盲目重放副作用', async (t) => {
   const env = setup(t);
   const ledger = new DeliveryLedger(env.store, env.hub);

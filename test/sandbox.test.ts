@@ -1,130 +1,83 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { dockerSpec, SandboxHand, type SandboxOptions } from '../src/environment/sandbox-hand.js';
+import { bubblewrapSpec, BubblewrapRunner } from '../src/environment/bubblewrap.js';
+import { nestHomeOf, SandboxHand, type SandboxOptions } from '../src/environment/sandbox-hand.js';
 
 function options(overrides: Partial<SandboxOptions> = {}): SandboxOptions {
-  return {
-    enabled: () => true,
-    sizeLimitBytes: () => 1_024,
-    network: () => false,
-    ...overrides,
-  };
+  return { enabled: () => true, sizeLimitBytes: () => 1_024, network: () => false, ...overrides };
 }
 
-test('沙箱手：文件操作只留在工作目录，跑命令没有镜像时明确拒绝', async (t) => {
+test('文件工作区独立保留；命令未启动时不冒充隔离沙箱', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'little-life-sandbox-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const hand = new SandboxHand(root, options());
-
+  const hand = new SandboxHand(join(root, 'workspace'), options());
+  assert.equal(existsSync(nestHomeOf(hand.root)), true);
   assert.deepEqual(await hand.write('notes/today.txt', '雨停了'), { bytes: 9, path: 'notes/today.txt' });
   assert.deepEqual(await hand.read('notes/today.txt'), { content: '雨停了', path: 'notes/today.txt' });
   assert.equal((await hand.list('notes')).entries[0]?.name, 'today.txt');
+  await hand.write('notes/deeper/second.txt', '另一页');
+  assert.deepEqual(hand.search('today').entries.map((entry) => entry.path), ['notes/today.txt']);
+  assert.deepEqual(hand.search('', 'notes').entries.map((entry) => entry.path), ['notes/deeper', 'notes/deeper/second.txt', 'notes/today.txt']);
+  assert.throws(() => hand.search('', '../outside'), /超出了你的工作目录/);
   assert.throws(() => hand.safePath('../outside.txt'), /超出了你的工作目录/);
-  assert.equal(hand.safePath('/outside.txt'), join(root, 'outside.txt'));
-  await assert.rejects(hand.run('node -e "process.exit(0)"'), /没有能跑命令的电脑/);
+  assert.equal(hand.isolationInfo().level, 'files-only');
+  await hand.stop();
+  assert.deepEqual(await hand.read('notes/today.txt'), { content: '雨停了', path: 'notes/today.txt' });
 });
 
-test('沙箱手：关闭时不写入，配额超限时不扩大目录', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'little-life-sandbox-'));
+test('工作区关闭时不写文件，配额超限不会留下部分内容', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'little-life-sandbox-limit-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const hand = new SandboxHand(root, options({ enabled: () => false }));
-  await assert.rejects(hand.write('blocked.txt', '不能写'), /没有手/);
-
+  await assert.rejects(hand.write('blocked.txt', '不能写'), /工作区已关闭/);
   const limited = new SandboxHand(root, options({ sizeLimitBytes: () => 4 }));
-  await assert.rejects(limited.write('too-large.txt', '12345'), /工作目录满了/);
+  await assert.rejects(limited.write('too-large.txt', '12345'), /工作目录已满/);
   assert.equal(limited.usage().bytes, 0);
 });
 
-test('docker 启动规格保留隔离边界', () => {
-  const spec = dockerSpec('little-life-sandbox', false, '/tmp/work', '/tmp/home', 'Asia/Shanghai', 256);
-  assert.ok(spec.includes('--user') && spec.includes('node'));
-  assert.ok(spec.includes('--cap-drop=ALL'));
-  assert.ok(spec.includes('--security-opt=no-new-privileges'));
-  assert.ok(spec.includes('--label') && spec.includes('little-life.owner=little-life'));
-  assert.ok(spec.includes('--init'));
-  assert.ok(spec.includes('--pids-limit=256'));
-  assert.ok(spec.includes('--network') && spec.includes('none'));
-  assert.ok(spec.includes('--memory') && spec.includes('256m'));
+test('bubblewrap 规格默认无网络，只开放工作区和独立家目录', () => {
+  const spec = bubblewrapSpec('/data/workspace', '/data/nest-home', false, 'Asia/Shanghai');
+  for (const flag of ['--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-net', '--die-with-parent', '--clearenv']) assert.ok(spec.includes(flag), flag);
+  assert.equal(spec.includes('--share-net'), false);
+  assert.equal(spec.includes('--ro-bind'), true);
+  assert.ok(spec.includes('/data/workspace') && spec.includes('/data/nest-home'));
+  assert.equal(spec.includes('/data/life.sqlite'), false);
+  assert.deepEqual(spec.slice(-3), ['--', '/bin/sh', '-c']);
+  assert.equal(bubblewrapSpec('/data/workspace', '/data/nest-home', true, 'Asia/Shanghai').includes('--share-net'), true);
 });
 
-test('沙箱生命周期：fake Docker 只创建并删除自己的带标签窝', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'little-life-sandbox-docker-'));
-  const calls: string[][] = [];
-  let firstInspect = true;
-  const capture = async (args: string[]): Promise<string> => {
-    calls.push(args);
-    if (args[0] === 'inspect' && args[1] === 'little-life-sandbox') {
-      if (firstInspect) {
-        firstInspect = false;
-        throw new Error('容器不存在');
-      }
-      return JSON.stringify([{
-        State: { Running: true },
-        Image: 'sha256:image-id',
-        HostConfig: { NetworkMode: 'none', Memory: 268_435_456, Init: true, PidsLimit: 256 },
-        Config: { Env: ['TZ=Asia/Shanghai'], Labels: { 'little-life.owner': 'little-life' } },
-        Mounts: [
-          { Destination: '/work', Source: root },
-          { Destination: '/home/node', Source: join(root, '..', 'nest-home') },
-        ],
-      }]);
-    }
-    if (args[0] === 'image' && args[1] === 'inspect') return JSON.stringify([{ Id: 'sha256:image-id' }]);
-    return '';
-  };
-  const hand = new SandboxHand(root, options({
-    dockerImage: () => 'little-life:test',
-    memoryLimitMb: () => 256,
-    timeZone: () => 'Asia/Shanghai',
-    dockerCapture: capture,
-  }));
+test('执行器控制逻辑：只传最小环境，限制输出并取消活动命令', async (t) => {
+  if (process.platform !== 'linux') return t.skip('需要 Linux 验证进程组收尾；本机只测拒绝路径');
+  const root = mkdtempSync(join(tmpdir(), 'little-life-runner-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-
-  await hand.ready();
-  const run = calls.find((args) => args[0] === 'run');
-  assert.ok(run?.includes('--label') && run.includes('little-life.owner=little-life'));
-  await hand.stop();
-  assert.equal(calls.filter((args) => args[0] === 'rm' && args[1] === '-f').length, 1);
+  const runner = new BubblewrapRunner({ root, home: join(root, 'home'), timeZone: () => 'Asia/Shanghai', network: () => false, timeoutMs: () => 5_000, outputLimit: 8 });
+  const fakeSpawn = ((_command: string, _args: string[], options: { env: Record<string, string> }) => {
+    assert.deepEqual(Object.keys(options.env), ['PATH']);
+    return spawn(process.execPath, ['-e', "process.stdout.write('1234567890');setTimeout(()=>{},10000)"], { stdio: ['ignore', 'pipe', 'pipe'] });
+  }) as typeof spawn;
+  const controlled = new BubblewrapRunner({ root, home: join(root, 'home'), timeZone: () => 'Asia/Shanghai', network: () => false, timeoutMs: () => 5_000, outputLimit: 8, spawnCommand: fakeSpawn });
+  const controller = new AbortController();
+  const running = controlled.run('not-a-real-command', controller.signal);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  controller.abort();
+  const result = await running;
+  assert.equal(result.ok, false);
+  assert.equal(result.truncated, true);
+  assert.ok(Buffer.byteLength(result.stdout) <= 8);
+  await controlled.stop();
+  await runner.stop();
 });
 
-test('沙箱控制面有界：Docker inspect/run 永远不返回时 ready 和 stop 仍会结束', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'little-life-sandbox-timeout-'));
-  const capture = async (): Promise<string> => new Promise(() => {});
-  const hand = new SandboxHand(root, options({
-    dockerImage: () => 'little-life:test',
-    dockerCapture: capture,
-    controlTimeoutMs: 50,
-  }));
+test('非 Linux 明确拒绝命令，不降级宿主 shell', async (t) => {
+  if (process.platform === 'linux') return t.skip('需要非 Linux 环境验证拒绝路径');
+  const root = mkdtempSync(join(tmpdir(), 'little-life-sandbox-unsupported-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const started = Date.now();
-  await hand.ready();
-  await hand.stop();
-  assert.ok(Date.now() - started < 1_000);
-});
-
-test('沙箱生命周期：同名但非 little-life 的容器拒绝接管和删除', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'little-life-sandbox-owner-'));
-  const calls: string[][] = [];
-  const errors: unknown[] = [];
-  const capture = async (args: string[]): Promise<string> => {
-    calls.push(args);
-    if (args[0] === 'inspect') {
-      return JSON.stringify([{ Config: { Labels: { 'little-life.owner': 'someone-else' } } }]);
-    }
-    return '';
-  };
-  const hand = new SandboxHand(root, options({
-    dockerImage: () => 'little-life:test',
-    dockerCapture: capture,
-    onError: (error) => errors.push(error),
-  }));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-
-  await hand.ready();
-  await hand.stop();
-  assert.equal(errors.length, 1);
-  assert.equal(calls.some((args) => args[0] === 'rm'), false);
+  const hand = new SandboxHand(root, options());
+  await assert.rejects(hand.run('printf should-not-run'), /不支持 Linux 命名空间/);
+  assert.equal(hand.status().state, 'unsupported');
+  assert.equal(hand.isolationInfo().level, 'files-only');
 });

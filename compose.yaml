@@ -4,13 +4,15 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: little-life
+    # ADMIN_PASSWORD 必填；SETTINGS_KEY 应长期稳定，模型等运行时值可在页面修改。
     env_file:
       - .env
     environment:
       HOST: 0.0.0.0
       PORT: 3000
       DATA_DIR: /data
-      COOKIE_SECURE: "true"
+      # HTTPS 反代保持默认；只有明确接受公网明文 HTTP 风险才改为 false。
+      COOKIE_SECURE: "${COOKIE_SECURE:-true}"
     ports:
       - "127.0.0.1:3000:3000"
     volumes:

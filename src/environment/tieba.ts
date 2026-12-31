@@ -571,6 +571,7 @@ export function pickNotices(fresh: TiebaNotice[], seen: TiebaSeen | undefined, n
 interface CacheEntry<T> { at: number; value: T }
 
 export interface TiebaSenseOptions {
+  setEnabled?: (enabled: boolean) => void;
   enabled: () => boolean;
   store: Store;
   credentialKey: () => string;
@@ -593,14 +594,15 @@ export class TiebaSense {
     this.now = options.now ?? Date.now;
     this.transport = options.transport ?? defaultTransport;
     if (!options.store.setting('tieba:status', undefined)) {
-      this.account.update({ enabled: options.enabled(), status: 'not_configured' });
+      this.account.update({ status: 'not_configured' });
     }
   }
 
   status(): TiebaPublicStatus {
     const status = this.account.status();
-    if (status.blockedUntil > 0 && status.blockedUntil <= this.now()) return this.account.update({ blockedUntil: 0, status: status.configured ? 'configured' : 'not_configured' });
-    return status;
+    const current = { ...status, enabled: this.options.enabled() };
+    if (status.blockedUntil > 0 && status.blockedUntil <= this.now()) return { ...this.account.update({ blockedUntil: 0, status: status.configured ? 'configured' : 'not_configured' }), enabled: current.enabled };
+    return current;
   }
 
   setCredential(cookie: string): TiebaPublicStatus {
@@ -614,6 +616,7 @@ export class TiebaSense {
   }
 
   setEnabled(enabled: boolean): TiebaPublicStatus {
+    if (this.options.setEnabled) this.options.setEnabled(enabled);
     return this.account.update({ enabled, status: enabled && this.account.cookie() ? 'configured' : this.account.status().status });
   }
 
@@ -897,7 +900,7 @@ export class TiebaSense {
 
   private assertEnabled(): void {
     const status = this.account.status();
-    if (!this.options.enabled() || !status.enabled) throw new TypeError('贴吧眼睛还没有打开');
+    if (!this.options.enabled()) throw new TypeError('贴吧眼睛还没有打开');
     if (status.blockedUntil > this.now()) throw new TiebaBlocked(status.blockedUntil);
   }
 
