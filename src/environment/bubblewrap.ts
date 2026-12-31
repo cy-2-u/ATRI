@@ -19,6 +19,8 @@ export interface BubblewrapOptions {
   timeoutMs: () => number;
   outputLimit?: number;
   spawnCommand?: typeof spawn;
+  /** 仅供进程控制单测跳过真实隔离预检，生产 runner 不注入。 */
+  skipProbe?: boolean;
 }
 
 /** bwrap 是执行边界，不是工作区路径边界；父进程永不把宿主 shell 当降级后端。 */
@@ -44,7 +46,9 @@ export class BubblewrapRunner {
   private checking?: Promise<void>;
   private unavailable?: string;
 
-  constructor(private readonly options: BubblewrapOptions) {}
+  constructor(private readonly options: BubblewrapOptions) {
+    this.checked = options.skipProbe === true;
+  }
 
   get available(): boolean { return this.checked && !this.unavailable; }
   get detail(): string | undefined { return this.unavailable; }

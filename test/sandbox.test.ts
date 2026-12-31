@@ -50,26 +50,34 @@ test('bubblewrap 规格默认无网络，只开放工作区和独立家目录', 
   assert.equal(bubblewrapSpec('/data/workspace', '/data/nest-home', true, 'Asia/Shanghai').includes('--share-net'), true);
 });
 
+test('假执行器显式通过预检，生产预检仍要求真实 ready', async () => {
+  const runner = new BubblewrapRunner({ root: '.', home: '.', timeZone: () => 'UTC', network: () => false, timeoutMs: () => 1000, skipProbe: true });
+  assert.equal(runner.available, true);
+  const checked = new BubblewrapRunner({ root: '.', home: '.', timeZone: () => 'UTC', network: () => false, timeoutMs: () => 1000 });
+  assert.equal(checked.available, false);
+});
+
 test('执行器控制逻辑：只传最小环境，限制输出并取消活动命令', async (t) => {
-  if (process.platform !== 'linux') return t.skip('需要 Linux 验证进程组收尾；本机只测拒绝路径');
   const root = mkdtempSync(join(tmpdir(), 'little-life-runner-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const runner = new BubblewrapRunner({ root, home: join(root, 'home'), timeZone: () => 'Asia/Shanghai', network: () => false, timeoutMs: () => 5_000, outputLimit: 8 });
+  let observedOutput!: () => void;
+  const hasOutput = new Promise<void>((resolve) => { observedOutput = resolve; });
   const fakeSpawn = ((_command: string, _args: string[], options: { env: Record<string, string> }) => {
     assert.deepEqual(Object.keys(options.env), ['PATH']);
-    return spawn(process.execPath, ['-e', "process.stdout.write('1234567890');setTimeout(()=>{},10000)"], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, ['-e', "process.stdout.write('1234567890');setTimeout(()=>{},10000)"], { stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout?.once('data', observedOutput);
+    return child;
   }) as typeof spawn;
-  const controlled = new BubblewrapRunner({ root, home: join(root, 'home'), timeZone: () => 'Asia/Shanghai', network: () => false, timeoutMs: () => 5_000, outputLimit: 8, spawnCommand: fakeSpawn });
+  const controlled = new BubblewrapRunner({ root, home: join(root, 'home'), timeZone: () => 'Asia/Shanghai', network: () => false, timeoutMs: () => 5_000, outputLimit: 8, spawnCommand: fakeSpawn, skipProbe: true });
   const controller = new AbortController();
   const running = controlled.run('not-a-real-command', controller.signal);
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await hasOutput;
   controller.abort();
   const result = await running;
   assert.equal(result.ok, false);
   assert.equal(result.truncated, true);
   assert.ok(Buffer.byteLength(result.stdout) <= 8);
   await controlled.stop();
-  await runner.stop();
 });
 
 test('非 Linux 明确拒绝命令，不降级宿主 shell', async (t) => {
