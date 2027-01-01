@@ -9,6 +9,7 @@ import { DeliveryLedger } from './body/delivery.js';
 import type { ChannelName, DeliveryRecord } from './core/ports.js';
 import type { WechatImageSender } from './body/wechat.js';
 import { isVisionMime, sniffMediaMime } from './body/wechat/media.js';
+import { splitBubbles } from './speech.js';
 import type { Painter } from './environment/painter.js';
 import type { SandboxHand } from './environment/sandbox-hand.js';
 import { TiebaUnknown, type TiebaSense } from './environment/tieba.js';
@@ -306,7 +307,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'send_wechat',
-      description: '通过微信主动联系对方，正文里可以内联 [表情：代号]（从已启用表情目录选，最多一个）。这是独立的现实通道；不要因为短信失败或成功而自动改用它。',
+      description: '通过微信主动联系对方，正文里可以内联 [表情：代号]（从已启用表情目录选，最多一个）。换行会自然拆成多条短消息依次发出（最多3条）。这是独立的现实通道；不要因为短信失败或成功而自动改用它。',
       parameters: schema({ text: { type: 'string', maxLength: 2_000 } }, ['text']),
     },
   },
@@ -1052,10 +1053,14 @@ export class ToolHost {
         notes.push(`表情「${code}」${this.deliveryText('wechat', record.status, record.detail)}`);
       } else notes.push(`表情「${parsed.sticker}」不在启用目录里，没有发送该表情`);
     } else if (parsed.sticker && !sender) notes.push('微信图片通道未接好，内联表情没有发送');
-    if (parsed.cleanText) {
-      const record = await this.ledger.deliver({ intentId: randomUUID(), ...(context.groupId ? { groupId: context.groupId } : {}), channel: 'wechat', text: parsed.cleanText, createdAt: now }, context.signal, context.onEffectStart);
-      results.push(record);
-      notes.push(this.deliveryText('wechat', record.status, record.detail));
+    const bubbles = splitBubbles(parsed.cleanText);
+    if (bubbles.length) {
+      const intentId = randomUUID();
+      for (const bubble of bubbles) {
+        const record = await this.ledger.deliver({ intentId, ...(context.groupId ? { groupId: context.groupId } : {}), channel: 'wechat', text: bubble, createdAt: now }, context.signal, context.onEffectStart);
+        results.push(record);
+        notes.push(this.deliveryText('wechat', record.status, record.detail));
+      }
     }
     return { text: notes.join(' ') || '没有可发送的内容。', deliveries: results, ...(inlineSent ? { inlineStickers: inlineSent } : {}) };
   }
@@ -1287,17 +1292,21 @@ export class ToolHost {
       return { text: '通道动作内容不完整或重复选择了同一个通道，没有发送。' };
     }
     const groupId = context.groupId ?? randomUUID();
-    const intentId = randomUUID();
-    const records = await this.ledger.sendMany(
-      messages.map((message) => ({
-        intentId,
-        groupId,
-        ...message,
-        createdAt: now,
-      })),
-      context.signal,
-      context.onEffectStart,
-    );
+    const records: DeliveryRecord[] = [];
+    for (const message of messages) {
+      const intentId = randomUUID();
+      // 微信按换行拆成短气泡串行发出（保证到达顺序）；短信不拆，避免拆成多条计费短信。
+      const bubbles = message.channel === 'wechat' ? splitBubbles(message.text) : [message.text];
+      for (const bubble of bubbles) {
+        records.push(await this.ledger.deliver({
+          intentId,
+          groupId,
+          channel: message.channel,
+          text: bubble,
+          createdAt: now,
+        }, context.signal, context.onEffectStart));
+      }
+    }
     return {
       text: records
         .map((record) => this.deliveryText(record.channel, record.status, record.detail))
