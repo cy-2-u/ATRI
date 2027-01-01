@@ -198,6 +198,8 @@ export function initialRuntimeConfig(config: AppConfig): RuntimeConfig {
     ...(config.modelName ? { modelName: config.modelName } : {}),
     fallbackTimeoutMs: config.modelTimeoutMs,
     modelTimeoutMs: config.modelTimeoutMs,
+    // 默认低推理强度：减少思考 token 占用和首字延迟；推理模型思考与正文共享 max_tokens。
+    reasoningEffort: 'low',
     maxTokens: config.maxTokens,
     maxToolRounds: config.maxToolRounds,
     autonomousIntervalMs: config.autonomousIntervalMs,
@@ -314,7 +316,7 @@ export class RuntimeSettings {
     const apiKey = override?.apiKey !== undefined
       ? override.apiKey : baseUrl === config.modelBaseUrl ? config.modelApiKey ?? '' : '';
     const model = override?.model ?? config.modelName ?? '';
-    if (!apiKey || !model) throw new Error('请先在系统 → 基础配置填写模型名称和 API 密钥');
+    if (!apiKey || !model) throw new Error('请先在系统 → 模型渠道填写模型名称和 API 密钥');
     return { baseUrl, apiKey, model, timeoutMs: config.modelTimeoutMs, ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}) };
   }
 

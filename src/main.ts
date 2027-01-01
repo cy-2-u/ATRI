@@ -124,6 +124,8 @@ const engine = new LifeEngine(store, model, tools, () => {
     wakeTime: current.wakeTime,
     sleepTime: current.sleepTime,
     diaryTime: current.diaryTime,
+    tiebaEnabled: current.tiebaEnabled,
+    webSearchEnabled: Boolean(current.webSearchApiKey),
   };
 }, Date.now, channels, world, {
   identity: () => ({ personaPrompt: settings.get().personaPrompt }),

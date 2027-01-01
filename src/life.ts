@@ -24,6 +24,9 @@ export interface LifeConfig {
   wakeTime?: string;
   sleepTime?: string;
   diaryTime?: string;
+  /** 未开启或缺凭证的感官工具不下发 schema，省下每轮重复的工具定义输入 Token。 */
+  tiebaEnabled?: boolean;
+  webSearchEnabled?: boolean;
 }
 
 export type InputSource = 'web' | ChannelName;
@@ -432,12 +435,19 @@ export class LifeEngine {
     const budget = new TurnBudget(10 * 60_000, this.shutdown.signal);
 
     try {
+      const enabledTools = TOOL_DEFINITIONS.filter((tool) => {
+        const name = tool.function.name;
+        // 未开贴吧/未配搜索密钥时把对应工具从 schema 中拿掉：既省输入 token，也避免模型调了才收到“没有这只眼睛”再空转一轮。
+        if (name.startsWith('tieba_') && this.config.tiebaEnabled !== true) return false;
+        if (name === 'search_web' && this.config.webSearchEnabled === false) return false;
+        return true;
+      });
       for (;;) {
         const tools = toolRounds >= this.config.maxToolRounds
           ? []
           : mode === 'diary'
-            ? TOOL_DEFINITIONS.filter((tool) => ['remember', 'feel', 'search_memory', 'forget_memory', 'observe_world', 'update_notes', 'read_history'].includes(tool.function.name))
-            : TOOL_DEFINITIONS;
+            ? enabledTools.filter((tool) => ['remember', 'feel', 'search_memory', 'forget_memory', 'observe_world', 'update_notes', 'read_history'].includes(tool.function.name))
+            : enabledTools;
         let completion = await this.complete(messages, tools, budget.signal, now, { purpose: mode, deadlineAt: budget.deadlineAt });
         if (!inlineSticker && mode === 'conversation') inlineSticker = parseInlineStickers(completion.text).sticker;
         const speech = visibleSpeech(completion.text);

@@ -295,3 +295,36 @@ test('微信图片工具已经产生现实副作用后，不再额外自动发�
   assert.equal(natural.length, 0);
   assert.equal(store.deliveries({ channel: 'wechat' }).length, 1);
 });
+
+
+test('工具 schema 按开关裁剪：未开贴吧不下发 tieba_*，无搜索密钥保留 open_web 去掉 search_web', async (t) => {
+  const now = Date.UTC(2026, 0, 1, 12);
+  const make = (cfg: Partial<import('../src/life.js').LifeConfig>) => {
+    const model = new ScriptedModel([{ text: '嗯。', toolCalls: [] }]);
+    const dir = mkdtempSync(join(tmpdir(), 'little-life-tools-'));
+    const store = new Store(join(dir, 'life.sqlite'), () => now);
+    const tools = new ToolHost(store, { workDir: join(dir, 'artworks') }, () => now);
+    t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+    const life = new LifeEngine(store, model, tools, { timeZone: 'Asia/Shanghai', maxTokens: 333, maxToolRounds: 2, autonomousIntervalMs: 60 * 60_000, ...cfg }, () => now);
+    return { life, model };
+  };
+  const off = make({ tiebaEnabled: false, webSearchEnabled: false });
+  await off.life.chat('在吗');
+  const offNames = off.model.calls[0]!.tools.map((tool) => tool.function.name);
+  assert.equal(offNames.some((n) => n.startsWith('tieba_')), false);
+  assert.equal(offNames.includes('search_web'), false);
+  assert.equal(offNames.includes('open_web'), true);
+  assert.ok(offNames.length > 20);
+
+  const on = make({ tiebaEnabled: true, webSearchEnabled: true });
+  await on.life.chat('在吗');
+  const onNames = on.model.calls[0]!.tools.map((tool) => tool.function.name);
+  assert.equal(onNames.some((n) => n.startsWith('tieba_')), true);
+  assert.equal(onNames.includes('search_web'), true);
+
+  const legacy = make({});
+  await legacy.life.chat('在吗');
+  const legacyNames = legacy.model.calls[0]!.tools.map((tool) => tool.function.name);
+  assert.equal(legacyNames.includes('search_web'), true);
+  assert.equal(legacyNames.some((n) => n.startsWith('tieba_')), false);
+});

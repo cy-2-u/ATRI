@@ -16,3 +16,11 @@ test('工具回执保留头尾错误，不再只保留开头四百字', () => {
   assert.match(result, /中间内容已省略/);
   assert.match(result, /关键失败原因/);
 });
+
+test('工具回执默认上限收紧到 2000 字符并保留头尾', () => {
+  const result = clipReceipt(`开头${'x'.repeat(4_000)}结尾`);
+  assert.ok(result.length <= 2_010);
+  assert.ok(result.startsWith('开头'));
+  assert.ok(result.endsWith('结尾'));
+  assert.match(result, /中间内容已省略/);
+});

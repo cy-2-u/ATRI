@@ -46,6 +46,26 @@ test('运行时配置：密钥加密落盘、留空保留、显式清除、人�
   env.store = new Store(env.file);
 });
 
+test('默认档位兼顾推理模型工具调用与省 Token：1024 输出预算、low 推理、60s 超时、2 轮工具、90 分钟独处', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'little-life-defaults-'));
+  try {
+    const config = loadConfig({ DATA_DIR: dir });
+    assert.equal(config.modelTimeoutMs, 60_000);
+    assert.equal(config.maxTokens, 1_024);
+    assert.equal(config.maxToolRounds, 2);
+    assert.equal(config.autonomousIntervalMs, 90 * 60_000);
+    const runtime = initialRuntimeConfig(config);
+    assert.equal(runtime.maxTokens, 1_024);
+    assert.equal(runtime.reasoningEffort, 'low');
+    assert.equal(runtime.modelTimeoutMs, 60_000);
+    assert.equal(runtime.fallbackTimeoutMs, 60_000);
+    assert.equal(runtime.maxToolRounds, 2);
+    assert.equal(runtime.autonomousIntervalMs, 90 * 60_000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('配置校验拒绝未知字段、无效时区、非整数和不安全 URL；无保护密钥时不写秘密', (t) => {
   const env = setup(t);
   assert.throws(() => env.settings.update({ unexpected: true }), /未知配置字段/);

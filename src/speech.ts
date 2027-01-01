@@ -30,7 +30,7 @@ export function splitBubbles(text: string, maxBubbles = 3): string[] {
   return out.filter(Boolean).slice(0, maxBubbles);
 }
 
-export function clipReceipt(text: string, max = 4_000): string {
+export function clipReceipt(text: string, max = 2_000): string {
   const clean = compact(text, 40_000);
   if (clean.length <= max) return clean;
   const head = Math.ceil(max * 0.7);
