@@ -329,9 +329,12 @@ test('提醒只有执行前失败才重排；已有工具副作用和重启遗�
     timeZone: 'Asia/Shanghai', maxTokens: 300, maxToolRounds: 2, autonomousIntervalMs: 3_600_000,
   }, () => 10_000);
   try {
-    await assert.rejects(failingLife.heartbeat(), /model unavailable/);
+    // 单条提醒失败只释放它自己，不让整个心跳 reject（避免饿死同批提醒与本轮自主思考）。
+    await failingLife.heartbeat();
     assert.equal(store.dueThoughts(10_000).length, 1);
-    await assert.rejects(failingLife.heartbeat(), /model unavailable/);
+    const lastError = (store.db.prepare('SELECT last_error FROM scheduled_thoughts WHERE id=?').get('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa') as { last_error: string }).last_error;
+    assert.match(lastError, /model unavailable/);
+    await failingLife.heartbeat();
     assert.equal(calls, 2);
     const reminder = store.dueThoughts(10_000)[0]!;
     assert.equal(store.claimThought(reminder.id, 'old-owner', 10_000), true);

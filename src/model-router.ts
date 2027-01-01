@@ -79,7 +79,8 @@ export class RoutedModel implements Model {
   }
 
   private async request(channel: 'primary' | 'fallback', config: ModelConfig, messages: ChatMessage[], tools: ToolDefinition[], maxTokens: number, signal: AbortSignal | undefined, options: ModelCallOptions): Promise<Completion> {
-    const key = `${config.baseUrl}|${config.model}|${config.apiKey}`;
+    // timeoutMs 与 streamIdleTimeoutMs 在 OpenAIModel 构造时固化，必须进缓存键，否则只改超时不生效。
+    const key = `${config.baseUrl}|${config.model}|${config.apiKey}|${config.timeoutMs}|${config.streamIdleTimeoutMs ?? ''}`;
     let model = this.clients.get(key);
     if (!model) { model = new OpenAIModel(config, this.fetcher); this.clients.set(key, model); if (this.clients.size > 16) this.clients.delete(this.clients.keys().next().value!); }
     const started = this.now();

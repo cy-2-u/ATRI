@@ -272,13 +272,17 @@ export class LifeEngine {
             ? this.store.completeRecurringThought(reminder, next, owner, this.now())
             : this.store.completeThought(reminder.id, this.now(), owner);
           if (!completed) {
-            this.store.releaseThought(reminder.id, owner, '提醒结算时认领已变化', this.now(), true);
+            this.store.releaseThought(reminder.id, owner, '提醒认领已变化', this.now(), true);
             throw new Error('提醒认领已变化，未重复结算');
           }
         } catch (error) {
-          // 工具已经执行过的提醒不能因本地结算失败而再次触发；只保留待核对状态。
+          if (this.shutdown.signal.aborted) {
+            this.store.releaseThought(reminder.id, owner, error instanceof Error ? error.message : '提醒处理中断', this.now(), sideEffectStarted);
+            throw error;
+          }
+          // 单条提醒失败只释放并标记它自己：既不能饿死同批后续提醒，也不能打断本轮自主思考。
           this.store.releaseThought(reminder.id, owner, error instanceof Error ? error.message : '提醒处理失败', this.now(), sideEffectStarted);
-          throw error;
+          this.store.appendEvent('reminder_error', `${reminder.id}：${error instanceof Error ? compact(error.message, 200) : '提醒处理失败'}`, now);
         }
       }
 

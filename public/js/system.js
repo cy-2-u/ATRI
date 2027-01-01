@@ -97,6 +97,8 @@ export function bindSystem() {
     section = button.dataset.sys;
     for (const item of document.querySelectorAll('[data-sys]')) item.classList.toggle('selected', item === button);
     for (const panel of document.querySelectorAll('[data-sys-panel]')) { panel.hidden = panel.dataset.sysPanel !== section; panel.classList.toggle('selected', !panel.hidden); }
+    const views = $('views');
+    if (views) views.scrollTop = 0;
     if (section === 'sandbox') await loadSandbox().catch((error) => toast(error.message, true));
   };
   $('live-refresh').onclick = () => void refreshSystem().catch((error) => toast(error.message, true));
@@ -173,14 +175,30 @@ async function loadSandbox(query = '') {
   const root = el('button', '根目录', 'crumb-btn'); root.type = 'button'; root.onclick = () => { currentPath = '.'; void loadSandbox(); }; crumb.append(root);
   if (currentPath !== '.') { const up = el('button', '返回上级', 'crumb-btn'); up.type = 'button'; up.onclick = () => { currentPath = currentPath.split('/').slice(0, -1).join('/') || '.'; void loadSandbox(); }; crumb.append(up); }
   const list = $('sandbox-files'); list.replaceChildren();
+  if (result.truncated) list.append(el('p', '文件较多，列表只显示前 500 项；请输入关键词搜索定位。', 'hint'));
   if (!result.entries.length) empty(list, query ? '没有匹配的文件。' : '这个目录是空的。');
   for (const entry of result.entries) {
     const path = query ? entry.path : currentPath === '.' ? entry.name : `${currentPath}/${entry.name}`;
     const button = el('button', `${entry.kind === 'directory' ? '▸' : '·'} ${query ? path : entry.name}${entry.kind === 'file' ? ` · ${formatBytes(entry.size)}` : ''}`, 'sandbox-file-row');
     button.type = 'button';
-    button.onclick = () => entry.kind === 'directory' ? (currentPath = path, void loadSandbox()) : void openFile(path);
+    button.onclick = () => entry.kind === 'directory' ? (currentPath = path, $('sandbox-search').value = '', void loadSandbox().catch((error) => toast(error.message, true))) : void openFile(path);
     list.append(button);
   }
+}
+async function deleteEntry(path) {
+  try {
+    await api('/api/sandbox/delete', { method: 'POST', body: { path } });
+  } catch (error) {
+    if (!/目录非空/.test(error instanceof Error ? error.message : '')) throw error;
+    if (!(await uiConfirm(`文件夹「${path}」不是空的，确定连同里面的内容一起删除吗？此操作不可撤销。`))) return false;
+    await api('/api/sandbox/delete', { method: 'POST', body: { path, recursive: true } });
+  }
+  editorDirty = false;
+  return true;
+}
+function appendDownloadAction(preview, path) {
+  const download = el('a', '下载原文件', 'btn ghost small'); download.href = `/api/sandbox/raw?path=${enc(path)}&download=1`;
+  const actions = el('div', undefined, 'actions'); actions.append(download); preview.append(actions);
 }
 async function openFile(path) {
   if (!(await allowEditorSwitch())) return;
@@ -211,11 +229,16 @@ async function openFile(path) {
       }
     }
     const download = el('a', '下载原文件', 'btn ghost small'); download.href = `/api/sandbox/raw?path=${enc(path)}&download=1`;
-    const remove = confirmButton('删除', '确认删除？', async () => { await api('/api/sandbox/delete', { method: 'POST', body: { path } }); editorDirty = false; await refreshSandboxList(); empty(preview, '文件已删除。'); });
+    const remove = confirmButton('删除', '确认删除？', async () => {
+      if (!(await deleteEntry(path))) return;
+      await refreshSandboxList(); empty(preview, '已删除。');
+    });
     const actions = el('div', undefined, 'actions'); actions.append(download, remove); preview.append(actions);
   } catch (error) {
     editorDirty = false;
-    empty(preview, `无法打开文件：${error.message}，请下载后查看`);
+    // 大于在线预览上限（2 MB）或二进制不可读文本时，仍给出真实下载入口，不只写一句“请下载”。
+    empty(preview, `无法在线预览：${error.message}`);
+    appendDownloadAction(preview, path);
     toast(error.message, true);
   }
 }

@@ -111,7 +111,11 @@ export class Wall {
       this.store.db.prepare('INSERT INTO wall_comments(id,note_id,author,text,created_at) VALUES(?,?,?,?,?)').run(commentId, note.id, who, text, this.now());
       if (operationKey) this.store.finishEffect(operationKey, 'succeeded', '评论已发布', this.now());
       this.store.db.exec('COMMIT');
-    } catch (error) { this.store.db.exec('ROLLBACK'); throw error; }
+    } catch (error) {
+      this.store.db.exec('ROLLBACK');
+      if (operationKey) this.store.finishEffect(operationKey, 'failed', error instanceof Error ? error.message : '评论发布失败', this.now());
+      throw error;
+    }
     return this.note(note.id)!;
   }
 
@@ -123,7 +127,8 @@ export class Wall {
   }
 
   reactionsForHer(): Array<{ kind: 'like' | 'comment'; text?: string; note: string; at: number }> {
-    const since = Math.min(this.store.setting('wall:reactions-seen', 0), this.store.setting('wall:seen', 0));
+    // 只由互动游标推进：用 Math.min 和便签游标取小会在只读便签后把游标拉回去，导致重复提醒。
+    const since = this.store.setting('wall:reactions-seen', 0);
     const rows = this.store.db.prepare(`SELECT 'like' AS kind,'' AS text,n.text AS note,l.created_at AS at FROM wall_likes l JOIN wall_notes n ON n.id=l.note_id
       WHERE n.author='her' AND l.author='him' AND l.created_at>? UNION ALL
       SELECT 'comment',c.text,n.text,c.created_at FROM wall_comments c JOIN wall_notes n ON n.id=c.note_id

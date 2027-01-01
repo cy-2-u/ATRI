@@ -339,9 +339,94 @@ test('前端合约断言：清空必填文本不被静默丢弃、沙箱刷新�
   assert.match(settingsJs, /typeof value === 'string'\) body\[name\] = value/);
   const systemJs = readFileSync(join(import.meta.dirname, '../public/js/system.js'), 'utf8');
   assert.match(systemJs, /\$\('sandbox-refresh'\)\.onclick = async \(\) => \{[\s\S]*?await refreshSandboxList\(\)/);
-  assert.match(systemJs, /无法打开文件：\$\{error\.message\}，请下载后查看/);
+  assert.match(systemJs, /无法在线预览：\$\{error\.message\}/);
+  assert.match(systemJs, /appendDownloadAction\(preview, path\)/);
+  assert.match(systemJs, /recursive: true/);
+  assert.match(systemJs, /views\.scrollTop = 0/);
   const wallJs = readFileSync(join(import.meta.dirname, '../public/wall.js'), 'utf8');
   assert.match(wallJs, /addEventListener\('atri:unauthorized'/);
   const journalJs = readFileSync(join(import.meta.dirname, '../public/js/journal.js'), 'utf8');
   assert.match(journalJs, /boundary: '相处边界'/);
+});
+
+test('系统页滚动合约：分区不做内层定高滚动容器，底部为保存条与移动导航预留空间', () => {
+  const css = readFileSync(join(import.meta.dirname, '../public/app.css'), 'utf8');
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(clean, /@media[^{]*\{[^{}]*\.view\[data-panel='settings'\][^{}]*\{[^}]*overflow:\s*hidden/s);
+  const sysPanelBlock = clean.match(/\.sys-panel\s*\{([^}]*)\}/)?.[1] || '';
+  assert.doesNotMatch(sysPanelBlock, /overflow-y\s*:|height\s*:\s*100%/);
+  const sysContentBlock = clean.match(/\.sys-content\s*\{([^}]*)\}/)?.[1] || '';
+  assert.doesNotMatch(sysContentBlock, /height\s*:\s*clamp/);
+  assert.match(clean, /\.view\[data-panel='settings'\]\s*\{\s*padding-bottom:\s*96px;\s*\}/);
+  assert.match(clean, /@media \(max-width: 960px\)[\s\S]*\.view\[data-panel='settings'\]\s*\{\s*padding-bottom:\s*calc\(168px \+ env\(safe-area-inset-bottom\)\);\s*\}/);
+});
+
+test('单条到期提醒失败不会饿死同批后续提醒，也不会吞掉本轮自主思考', async (t) => {
+  const dir = tempDir(t, 'life-reminder-isolation-');
+  const now = Date.UTC(2026, 0, 1, 12); // 北京时间 20:00，处于清醒时段
+  const store = openStore(dir, () => now);
+  store.scheduleThought({ id: '11111111-1111-4111-8111-111111111111', thought: '第一条会失败的任务', dueAt: now - 60_000, createdAt: now - 120_000 });
+  store.scheduleThought({ id: '22222222-2222-4222-8222-222222222222', thought: '第二条要成功的任务', dueAt: now - 30_000, createdAt: now - 60_000 });
+  store.setSetting('life:nextBeatAt', now);
+  const seenPrompts: string[] = [];
+  const model: Model = { async complete(messages) {
+    const text = messages.map((m) => String(m.content)).join('\n');
+    if (text.includes('第一条会失败的任务')) { seenPrompts.push('first'); throw new Error('第一条提醒模型超时'); }
+    if (text.includes('第二条要成功的任务')) { seenPrompts.push('second'); return { text: '第二条提醒正常完成', toolCalls: [] }; }
+    seenPrompts.push('alone');
+    return { text: '自主思考照常执行', toolCalls: [] };
+  } };
+  const life = new LifeEngine(store, model, new ToolHost(store, { workDir: join(dir, 'artworks') }), {
+    timeZone: 'Asia/Shanghai', maxTokens: 300, maxToolRounds: 2, autonomousIntervalMs: 3_600_000,
+  }, () => now);
+  const result = await life.heartbeat();
+  assert.equal(result.thought, true);
+  assert.deepEqual(seenPrompts, ['first', 'second', 'alone']);
+  const rows = store.db.prepare('SELECT id, completed_at, last_error FROM scheduled_thoughts ORDER BY due_at').all() as Array<{ id: string; completed_at: number | null; last_error: string | null }>;
+  assert.equal(rows[0]?.completed_at, null);
+  assert.match(rows[0]?.last_error || '', /第一条提醒模型超时/);
+  assert.notEqual(rows[1]?.completed_at, null);
+  const kinds = store.events(20).map((e) => e.kind);
+  assert.ok(kinds.includes('reminder_error'));
+  assert.ok(kinds.includes('thought'));
+});
+
+test('路由模型缓存键包含超时：只改 timeoutMs 下一次请求立即按新超时生效', async () => {
+  const { RoutedModel } = await import('../src/model-router.js');
+  let timeoutMs = 50_000;
+  const timeouts: number[] = [];
+  const original = AbortSignal.timeout;
+  AbortSignal.timeout = ((ms: number) => { timeouts.push(ms); return original(ms); }) as typeof AbortSignal.timeout;
+  const fetcher = (async () => new Response(JSON.stringify({ choices: [{ message: { content: '好' }, finish_reason: 'stop' }] }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  try {
+    const router = new RoutedModel(() => ({ primary: { baseUrl: 'https://primary.example/v1', apiKey: 'k', model: 'm', timeoutMs } }), fetcher);
+    await router.complete([{ role: 'user', content: 'hi' }], [], 50, undefined, { stream: false, requestTimeoutMs: 50_000 });
+    timeoutMs = 10_000;
+    await router.complete([{ role: 'user', content: 'hi' }], [], 50, undefined, { stream: false, requestTimeoutMs: 50_000 });
+    assert.ok(timeouts[0]! > 45_000, `首次应接近 50s：${timeouts[0]}`);
+    assert.ok(timeouts[1]! <= 10_000, `改小后应不超过 10s：${timeouts[1]}`);
+  } finally { AbortSignal.timeout = original; }
+});
+
+test('朋友圈互动游标只由 reactions-seen 决定不倒退，评论失败落 failed 账本', async (t) => {
+  const { Wall } = await import('../src/wall.js');
+  const dir = tempDir(t, 'wall-cursor-');
+  let now = 10_000;
+  const store = openStore(dir, () => now);
+  const wall = new Wall(store, dir, () => now);
+  const note = wall.post('her', '她的便签');
+  now = 20_000;
+  wall.comment(note.id, 'him', '他的评论');
+  now = 30_000;
+  wall.markSeen({ notes: false, reactions: true });
+  assert.equal(wall.reactionsForHer().length, 0);
+  // 只读便签推进 wall:seen 或 wall:seen 仍为 0 时，互动都不应重复出现。
+  assert.equal(store.setting('wall:seen', 0), 0);
+  now = 40_000;
+  assert.equal(wall.reactionsForHer().length, 0, '互动游标不能被较小的便签游标拉回去重播');
+
+  const commentKey = 'test-wall-comment-fail';
+  store.db.exec("CREATE TRIGGER fail_comment_insert BEFORE INSERT ON wall_comments BEGIN SELECT RAISE(ABORT, 'comment insert boom'); END");
+  assert.throws(() => wall.comment(note.id, 'her', '会失败的评论', commentKey), /comment insert boom/);
+  assert.equal(store.effect(commentKey)?.status, 'failed');
 });

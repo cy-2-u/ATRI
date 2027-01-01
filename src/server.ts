@@ -509,7 +509,7 @@ export function createApp(config: AppConfig, engine: LifeEngine, store: Store, s
           if (method === 'GET' && path === '/api/sandbox/file') {
             const pathValue = url.searchParams.get('path') || '';
             if (!pathValue) throw new HttpError(400, '缺文件路径');
-            const result = await sandbox.read(pathValue); sendJson(response, 200, { ...result, truncated: result.content.length >= 2 * 1024 * 1024 }); return;
+            const result = await sandbox.read(pathValue); sendJson(response, 200, { ...result, truncated: false }); return;
           }
           if (method === 'GET' && path === '/api/sandbox/raw') {
             const pathValue = url.searchParams.get('path') || '';

@@ -695,6 +695,11 @@ input[type='checkbox']:disabled {
   padding: 26px 32px 56px;
 }
 
+/* 系统页底部 sticky 保存条浮在内容上方，预留空间保证末张卡片可完整滚出 */
+.view[data-panel='settings'] {
+  padding-bottom: 96px;
+}
+
 /* 桌面统一左缘基线：所有功能页与左侧导航右缘保持同一 32px 内边距，仅限制右端最大宽度 */
 @media (min-width: 961px) {
   .view[data-panel='journal'],
@@ -1715,7 +1720,6 @@ input.invalid-flash {
 .sys-content {
   width: 100%;
   min-width: 0;
-  height: clamp(560px, calc(100dvh - 190px), 980px);
 }
 
 .sys-panel {
@@ -1723,12 +1727,7 @@ input.invalid-flash {
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 16px;
-  height: 100%;
-  padding-right: 8px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border) transparent;
+  min-width: 0;
 }
 
 .sys-panel[hidden] {
@@ -2347,33 +2346,7 @@ input.invalid-flash {
 
 /* ── 响应式：平板与手机 ───────────────────────────────────── */
 
-@media (min-width: 961px) {
-  .view[data-panel='settings'] {
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-    padding-bottom: 20px;
-    overflow: hidden;
-  }
-
-  .view[data-panel='settings'] .sys-topbar {
-    flex: none;
-  }
-
-  .view[data-panel='settings'] .sys-shell {
-    flex: 1;
-    min-height: 0;
-  }
-
-  .view[data-panel='settings'] .sys-content {
-    height: 100%;
-  }
-
-  .view[data-panel='settings'] .sys-nav {
-    max-height: 100%;
-    overflow-y: auto;
-  }
-}
+/* 系统页由外层 .main 整体滚动，左侧分区导航 sticky 吸顶，避免嵌套固定高度裁切与内层滚动失效 */
 
 @media (max-width: 1100px) and (min-width: 961px) {
   .settings-columns {
@@ -2659,6 +2632,11 @@ input.invalid-flash {
     width: auto;
     margin: 0;
     padding: 9px 12px;
+  }
+
+  /* 移动端保存条 fixed 且底部还有导航栏：68 + 保存条约 60 + 余量 */
+  .view[data-panel='settings'] {
+    padding-bottom: calc(168px + env(safe-area-inset-bottom));
   }
 
   .sticker-grid {
