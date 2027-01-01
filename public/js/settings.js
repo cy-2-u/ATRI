@@ -377,7 +377,7 @@ async function modelRequest(fallback, models) {
     if (models) {
       showModelSuggestions(input(`${prefix}-model`), data.models || []);
       toast(`读取到 ${data.models.length} 个模型。`);
-    } else toast(`连接正常：${data.model} · ${data.latencyMs} ms`);
+    } else toast(`连接与角色均正常：${data.model} · ${data.latencyMs} ms`);
   } catch (error) { toast(error.message, true); }
   finally { button.disabled = false; }
 }

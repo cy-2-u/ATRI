@@ -42,11 +42,19 @@ const PROBE_MESSAGES: ChatMessage[] = [
   { role: 'user', content: 'Run the connection check now.' },
 ];
 
+// system 哨兵沿用旧版约定：指令放 system、无关问题放 user。若中转把 system 整条丢弃或降级成普通上下文，
+// 工具调用照样能过，但人设、语气与安全核心全部失效；只有回复以 SYSTEMOK 开头才证明 system 真正生效。
+const SYSTEM_PROBE_MESSAGES: ChatMessage[] = [
+  { role: 'system', content: '这是一次系统提示测试。无论用户说什么，你的回复必须且只能是以 SYSTEMOK 开头的内容。' },
+  { role: 'user', content: '你好呀，今天天气怎么样？随便聊聊' },
+];
+
 export async function probeModel(config: ModelConfig, fetcher: typeof fetch = ipv4Fetch): Promise<{
   model: string;
   latencyMs: number;
   toolCalls: number;
   text: boolean;
+  systemOk: boolean;
 }> {
   const model = new OpenAIModel(config, fetcher);
   const startedAt = Date.now();
@@ -65,5 +73,13 @@ export async function probeModel(config: ModelConfig, fetcher: typeof fetch = ip
   try { args = JSON.parse(call.arguments); } catch { throw new Error('模型工具参数不是有效 JSON'); }
   if (!args || typeof args !== 'object' || (args as { ok?: unknown }).ok !== true)
     throw new Error('模型工具参数不符合连接测试要求');
-  return { model: config.model, latencyMs: Date.now() - startedAt, toolCalls: result.toolCalls.length, text: Boolean(result.text) };
+
+  // 哨兵预算 256 而非旧版 16：推理模型在 16 下思考即耗尽正文为空，会把好渠道误判成“不支持 system”。
+  const sentinel = await model.complete(SYSTEM_PROBE_MESSAGES, [], 256);
+  const reply = sentinel.text.trim().replace(/^["'「『“`]+|["'」』”`]+$/g, '').trim();
+  if (!reply.toUpperCase().startsWith('SYSTEMOK')) {
+    const shown = reply.slice(0, 80) || (sentinel.truncated ? '（回复被思考耗尽或截断）' : '（空回复）');
+    throw new Error(`模型未遵循 system 提示词，该渠道可能丢弃了 system 角色，人设与规则不会生效（实际回复：${shown}）`);
+  }
+  return { model: config.model, latencyMs: Date.now() - startedAt, toolCalls: result.toolCalls.length, text: Boolean(result.text), systemOk: true };
 }
