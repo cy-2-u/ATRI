@@ -50,6 +50,7 @@ jobs:
           context: .
           load: true
           push: false
+          provenance: false
           tags: little-life:smoke
           labels: org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
