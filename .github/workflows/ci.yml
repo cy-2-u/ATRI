@@ -10,6 +10,7 @@ on:
 env:
   REGISTRY: ghcr.io
   IMAGE: ghcr.io/${{ github.repository }}
+  DOCKER_BUILD_RECORD_UPLOAD: 'false'
 
 jobs:
   # 唯一的门槛：类型检查（含 test/）+ 全部测试 + 生产构建，
