@@ -287,7 +287,11 @@ export function createApp(config: AppConfig, engine: LifeEngine, store: Store, s
         const apiKey = typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : sameBase ? fallback ? saved.fallbackApiKey ?? '' : saved.modelApiKey ?? '' : '';
         const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim().slice(0, 200) : fallback ? saved.fallbackModelName ?? '' : saved.modelName ?? '';
         if (!apiKey || !model) throw new HttpError(400, sameBase ? '请先填写模型名称和 API 密钥' : '地址已改变，请明确填写该服务对应的 API 密钥');
-        const probe: ModelConfig = { baseUrl, apiKey, model, timeoutMs: fallback ? saved.fallbackTimeoutMs : saved.modelTimeoutMs };
+        const rawEffort = typeof body.reasoningEffort === 'string' ? body.reasoningEffort : undefined;
+        const reasoningEffort = rawEffort !== undefined && ['low', 'medium', 'high'].includes(rawEffort)
+          ? rawEffort
+          : rawEffort === '' ? undefined : saved.reasoningEffort;
+        const probe: ModelConfig = { baseUrl, apiKey, model, timeoutMs: fallback ? saved.fallbackTimeoutMs : saved.modelTimeoutMs, ...(reasoningEffort ? { reasoningEffort } : {}) };
         try {
           if (path.endsWith('/models')) sendJson(response, 200, { models: await listModels(probe) });
           else sendJson(response, 200, { ok: true, ...(await probeModel(probe)) });

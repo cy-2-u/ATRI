@@ -51,11 +51,14 @@ export async function probeModel(config: ModelConfig, fetcher: typeof fetch = ip
   const model = new OpenAIModel(config, fetcher);
   const startedAt = Date.now();
   let result: Completion;
-  try { result = await model.complete(PROBE_MESSAGES, PROBE_TOOLS, 128); }
+  // 预算给足 512：推理模型在 128 下思考就可能耗尽额度把参数截成半截，导致好模型被误判。
+  try { result = await model.complete(PROBE_MESSAGES, PROBE_TOOLS, 512); }
   catch (error) {
     if (error instanceof Error && !/密钥|token/i.test(error.message)) throw error;
     throw new Error('模型连接测试没有完成');
   }
+  if (result.truncated || result.incompleteArgs || result.finishReason === 'length' || result.finishReason === 'max_tokens')
+    throw new Error(`模型回应被输出上限截断（finishReason=${result.finishReason ?? 'unknown'}），工具参数不完整`);
   const call = result.toolCalls.find((item) => item.name === 'connection_check');
   if (!call) throw new Error('模型已回应，但没有按要求调用工具；请更换支持工具调用的模型');
   let args: unknown;
