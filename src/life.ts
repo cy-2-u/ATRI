@@ -82,7 +82,7 @@ type RunResult = { text: string; usedTools: string[]; turnId: string; deliveries
 type ToolContext = { drawCount: number; turnId: string; turnSeen: Map<string, ToolResult>; onEffectStart: () => void; groupId?: string; signal?: AbortSignal };
 
 export class LifeEngine {
-  /** 双泳道：对话走 chatTail，日记/独处/提醒走 lifeTail；互不因为长后台任务堵住对方，写状态统一走 stateChain 串行合并。 */
+  /** 双泳道：对话走 chatTail，日记/独处/提醒走 lifeTail；互不因为长后台任务堵住对方。状态读改之间无 await，落库即原子提交。 */
   private chatTail: Promise<void> = Promise.resolve();
   private lifeTail: Promise<void> = Promise.resolve();
   private readonly prompts: PromptBuilder;

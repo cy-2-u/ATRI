@@ -20,7 +20,7 @@ export async function listModels(config: ModelConfig, fetcher: typeof fetch = ip
     if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
     const id = (item as { id?: unknown }).id;
     return typeof id === 'string' && id.trim() ? [id.trim().slice(0, 200)] : [];
-  }))].slice(0, 300);
+  }))];
 }
 
 const PROBE_TOOLS: ToolDefinition[] = [{

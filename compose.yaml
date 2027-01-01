@@ -24,6 +24,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+      # Linux 沙箱需在宿主先加载 deploy/apparmor/little-life-bwrap，再在 .env 设 APPARMOR_PROFILE=little-life-bwrap。
+      # 未配置时默认 docker-default：容器正常启动，但嵌套 mount 被默认策略拒绝，沙箱命令不可用（其余功能正常）。
+      - apparmor:${APPARMOR_PROFILE:-docker-default}
     cap_drop:
       - ALL
     healthcheck:

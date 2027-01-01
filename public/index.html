@@ -613,6 +613,13 @@
                   </div>
                   <p id="backup-state" class="hint backup-status-line"></p>
                 </div>
+                <div class="card">
+                  <h2>本地快照下载</h2>
+                  <p class="hint card-subhint">下载当前 SQLite 数据库的在线一致性快照（VACUUM INTO），含加密配置与记忆记录，不含明文密钥及作品/工作区文件。</p>
+                  <div class="actions">
+                    <a class="btn ghost" id="download-backup" href="/api/backup" download>下载本地快照</a>
+                  </div>
+                </div>
               </div>
 
               <!-- 5. 运行状态 -->

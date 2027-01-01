@@ -267,6 +267,17 @@ function prepareControls() {
   // 页面里直接写死的原生 <select> 也统一挂自绘下拉，禁止浏览器系统浮窗。
   for (const node of document.querySelectorAll('select:not(.select-native-hidden)')) mountSelectWidget(node);
 }
+// 密钥已保存时用占位小黑点提示；value 仍为空，留空提交继续走“沿用已保存密钥”，不会把占位点当密钥保存。
+const SECRET_DOTS_PLACEHOLDER = '••••••••••••';
+const SECRET_EMPTY_PLACEHOLDER = '留空则沿用已保存密钥';
+function syncSecretPlaceholders() {
+  if (!saved) return;
+  for (const [id, suffix] of Object.entries(secretControls)) {
+    const node = $(id);
+    if (!node) continue;
+    node.placeholder = saved[`has${suffix}`] ? SECRET_DOTS_PLACEHOLDER : SECRET_EMPTY_PLACEHOLDER;
+  }
+}
 function secretState(id, suffix) {
   const node = $(`${id}-state`);
   if (node) node.textContent = saved[`has${suffix}`] ? '已保存' : '';
@@ -289,6 +300,7 @@ function render() {
   const current = window.__lifeState;
   if (current) { $('persona-name').textContent = current.state.name; $('persona-relationship').textContent = current.state.relationshipName; }
   for (const [id, suffix] of Object.entries(secretControls)) { secretState(id, suffix); const button = $(`clear-${id}`); if (button) button.hidden = !saved[`has${suffix}`]; }
+  syncSecretPlaceholders();
   for (const [id, suffix] of [['primary-channel-pill', 'ModelApiKey'], ['fallback-channel-pill', 'FallbackApiKey']]) $(id).textContent = saved[`has${suffix}`] ? '密钥已保存' : '密钥未保存';
   const fallbackReady = Boolean(saved.fallbackBaseUrl && saved.fallbackModelName && saved.hasFallbackApiKey);
   $('fallback-on').checked = fallbackReady;
@@ -347,7 +359,7 @@ async function save() {
     else { savedVersion = requestedVersion; for (const id of Object.keys(secretControls)) if (input(id).value === (body[controls[id]] || '')) input(id).value = ''; toast('已保存提交时的修改；期间的新编辑仍未保存。'); }
     return true;
   } catch (error) { toast(error.message, true); return false; }
-  finally { saving = false; updateBars(); }
+  finally { saving = false; syncSecretPlaceholders(); updateBars(); }
 }
 export function discardUnsavedChanges() { version = savedVersion; saving = false; if (saved) render(); updateBars(); }
 export async function confirmDiscardSettings() {
@@ -386,10 +398,10 @@ function showModelSuggestions(inputNode, models) {
   }
   const render = () => {
     const query = inputNode.value.trim().toLowerCase();
-    const matched = models.filter((name) => !query || name.toLowerCase().includes(query));
-    const shown = (matched.length ? matched : models).slice(0, 60);
+    const matched = query ? models.filter((name) => name.toLowerCase().includes(query)) : models;
+    // 全部渲染，配合内部滚动一次滑到底；不再截断 60 条或塞“共 X 个”假尾行。
     panel.replaceChildren();
-    for (const name of shown) {
+    for (const name of matched) {
       const item = el('button', name, 'model-suggest-item');
       item.type = 'button';
       item.onmousedown = (event) => event.preventDefault();
@@ -400,8 +412,7 @@ function showModelSuggestions(inputNode, models) {
       };
       panel.append(item);
     }
-    if (models.length > shown.length) panel.append(el('p', `共 ${models.length} 个，输入关键字筛选`, 'model-suggest-hint'));
-    panel.hidden = shown.length === 0;
+    panel.hidden = matched.length === 0;
   };
   inputNode.renderModelSuggestions = render;
   render();

@@ -343,6 +343,15 @@ test('前端合约断言：清空必填文本不被静默丢弃、沙箱刷新�
   assert.match(systemJs, /appendDownloadAction\(preview, path\)/);
   assert.match(systemJs, /recursive: true/);
   assert.match(systemJs, /views\.scrollTop = 0/);
+  assert.match(systemJs, /\$\('tieba-bduss'\)\.placeholder = status\.configured \? '••••••••••••' : ''/);
+  // 已保存密钥显示小黑点占位但真实 value 留空；模型建议列表完整渲染不再截断 60 条。
+  assert.match(settingsJs, /SECRET_DOTS_PLACEHOLDER = '••••••••••••'/);
+  assert.match(settingsJs, /syncSecretPlaceholders\(\);/);
+  assert.doesNotMatch(settingsJs, /slice\(0, 60\)|model-suggest-hint/);
+  const indexHtml = readFileSync(join(import.meta.dirname, '../public/index.html'), 'utf8');
+  assert.match(indexHtml, /id="download-backup" href="\/api\/backup" download>下载本地快照<\/a>/);
+  const probeTs = readFileSync(join(import.meta.dirname, '../src/model-probe.ts'), 'utf8');
+  assert.doesNotMatch(probeTs, /slice\(0, 300\)/);
   const wallJs = readFileSync(join(import.meta.dirname, '../public/wall.js'), 'utf8');
   assert.match(wallJs, /addEventListener\('atri:unauthorized'/);
   const journalJs = readFileSync(join(import.meta.dirname, '../public/js/journal.js'), 'utf8');
@@ -429,4 +438,20 @@ test('朋友圈互动游标只由 reactions-seen 决定不倒退，评论失败�
   store.db.exec("CREATE TRIGGER fail_comment_insert BEFORE INSERT ON wall_comments BEGIN SELECT RAISE(ABORT, 'comment insert boom'); END");
   assert.throws(() => wall.comment(note.id, 'her', '会失败的评论', commentKey), /comment insert boom/);
   assert.equal(store.effect(commentKey)?.status, 'failed');
+});
+
+test('模型列表拉取超过 300 条完整返回不截断；AppArmor profile 与 compose 配置一致', async () => {
+  const { listModels } = await import('../src/model-probe.js');
+  const ids = Array.from({ length: 350 }, (_, i) => `model-${i}`);
+  const fetcher = (async () => new Response(JSON.stringify({ data: ids.map((id) => ({ id })) }), { status: 200 })) as typeof fetch;
+  const models = await listModels({ baseUrl: 'https://models.example/v1', apiKey: 'k', model: '', timeoutMs: 5000 }, fetcher);
+  assert.equal(models.length, 350);
+  assert.equal(models.at(-1), 'model-349');
+
+  const root = join(import.meta.dirname, '..');
+  const profile = readFileSync(join(root, 'deploy/apparmor/little-life-bwrap'), 'utf8');
+  assert.match(profile, /^profile little-life-bwrap flags=/m);
+  assert.match(profile, /\n  mount,\n/);
+  const compose = readFileSync(join(root, 'compose.yaml'), 'utf8');
+  assert.match(compose, /- apparmor:\$\{APPARMOR_PROFILE:-docker-default\}/);
 });

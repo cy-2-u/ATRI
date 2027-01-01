@@ -146,6 +146,7 @@ function renderTieba(status, forceLimit = false) {
   $('tieba-on').checked = Boolean(status.enabled);
   $('tieba-reply').checked = Boolean(status.replyEnabled);
   $('tieba-bduss-state').textContent = status.configured ? '已保存' : '';
+  $('tieba-bduss').placeholder = status.configured ? '••••••••••••' : '';
   $('tieba-bduss').title = status.detail || '贴吧凭证只加密保存，不会回显。';
   const limit = Number(status.dailyReplyLimit ?? 2);
   lastTiebaLimit = limit;
