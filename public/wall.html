@@ -1,5 +1,60 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>她的作品墙</title><link rel="icon" href="/atri.webp" type="image/webp"><link rel="stylesheet" href="/wall.css"></head>
-<body><main id="app"><header class="head"><h1>她的作品墙</h1><p class="sub">画笔留下来的东西，都在这里。点开可以看原图。</p><form id="work-search"><input id="work-query" maxlength="100" placeholder="按标题查找真实作品" aria-label="作品标题"><button class="btn ghost small" type="submit">查找</button></form></header><ol id="notes" aria-live="polite"></ol><div id="lightbox" hidden><img alt="作品原图"><span class="tip">长按图片可保存 · 点任意处关闭</span></div></main><script src="/wall.js" type="module"></script></body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>她的朋友圈</title>
+    <link rel="icon" href="/atri.webp" type="image/webp" />
+    <link rel="stylesheet" href="/wall.css" />
+  </head>
+  <body>
+    <main id="app">
+      <header class="head">
+        <a class="back-home" href="/">← 返回小栖</a>
+        <h1>她的朋友圈</h1>
+        <p class="sub">一张便签，一句回应。</p>
+      </header>
+
+      <section id="wall-login" class="wall-login" hidden>
+        <p class="sub">这是只给你和她看的页面，输入管理密码后继续。</p>
+        <form id="wall-login-form">
+          <input id="wall-password" type="password" autocomplete="current-password" placeholder="管理密码" aria-label="管理密码" required />
+          <button class="btn primary" type="submit">进入</button>
+        </form>
+      </section>
+
+      <div id="wall-content">
+      <form id="post">
+        <label>
+          <span>写点什么</span>
+          <textarea id="text" maxlength="500" rows="1" placeholder="留一张便签…"></textarea>
+        </label>
+        <button class="btn primary" type="submit">发布</button>
+        <label class="post-file">
+          <span>附图（可选，≤5 MB）</span>
+          <input id="image-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" />
+        </label>
+      </form>
+
+      <h2>便签</h2>
+      <ol id="notes" aria-live="polite"></ol>
+
+      <section>
+        <h2>她的画作</h2>
+        <form id="work-search">
+          <input id="work-query" type="text" maxlength="100" placeholder="按标题查找作品" aria-label="作品标题" />
+          <button class="btn ghost small" type="submit">查找</button>
+        </form>
+        <ol id="works"></ol>
+      </section>
+      </div>
+
+      <div id="lightbox" hidden>
+        <img alt="原图" />
+        <span class="tip">长按图片可保存 · 点击任意处关闭</span>
+      </div>
+    </main>
+    <script src="/wall.js" type="module"></script>
+  </body>
 </html>

@@ -53,6 +53,8 @@ export interface TiebaPublicStatus {
   blockedUntil: number;
   checkedAt: number;
   detail?: string;
+  dailyReplyLimit?: number;
+  todayReplies?: number;
 }
 
 export interface TiebaCredentialStore {
@@ -573,6 +575,8 @@ interface CacheEntry<T> { at: number; value: T }
 export interface TiebaSenseOptions {
   setEnabled?: (enabled: boolean) => void;
   enabled: () => boolean;
+  dailyReplyLimit?: () => number;
+  timeZone?: () => string;
   store: Store;
   credentialKey: () => string;
   web?: Pick<WebTools, 'open'>;
@@ -600,9 +604,33 @@ export class TiebaSense {
 
   status(): TiebaPublicStatus {
     const status = this.account.status();
-    const current = { ...status, enabled: this.options.enabled() };
-    if (status.blockedUntil > 0 && status.blockedUntil <= this.now()) return { ...this.account.update({ blockedUntil: 0, status: status.configured ? 'configured' : 'not_configured' }), enabled: current.enabled };
+    const current = { ...status, enabled: this.options.enabled(), dailyReplyLimit: this.replyLimit(), todayReplies: this.replyCountToday() };
+    if (status.blockedUntil > 0 && status.blockedUntil <= this.now()) {
+      this.account.update({ blockedUntil: 0, status: status.configured ? 'configured' : 'not_configured' });
+      return { ...current, blockedUntil: 0, status: status.configured ? 'configured' : 'not_configured' };
+    }
     return current;
+  }
+
+  private replyLimit(): number {
+    const raw = this.options.dailyReplyLimit?.() ?? 2;
+    return Number.isInteger(raw) && raw >= 0 && raw <= 50 ? raw : 2;
+  }
+
+  private replyDayKey(): string {
+    const timeZone = this.options.timeZone?.() ?? 'Asia/Shanghai';
+    try { return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(this.now()); }
+    catch { return new Date(this.now()).toISOString().slice(0, 10); }
+  }
+
+  private replyCountToday(): number {
+    const saved = this.options.store.setting<{ day?: unknown; count?: unknown }>('tieba:reply-quota', {});
+    return saved.day === this.replyDayKey() && typeof saved.count === 'number' && Number.isFinite(saved.count) ? Math.max(0, saved.count) : 0;
+  }
+
+  private bumpReplyCount(): void {
+    const count = this.replyCountToday() + 1;
+    this.options.store.setSetting('tieba:reply-quota', { day: this.replyDayKey(), count });
   }
 
   setCredential(cookie: string): TiebaPublicStatus {
@@ -708,6 +736,9 @@ export class TiebaSense {
 
   async reply(forum: string, tid: string, content: string, quotePid?: string): Promise<{ pid?: string; downgraded?: string }> {
     this.assertWriteOpen();
+    const limit = this.replyLimit();
+    const used = this.replyCountToday();
+    if (used >= limit) throw new TypeError(`今日贴吧回帖已达每日上限（${used}/${limit} 条），明天再回吧`);
     const text = content.trim();
     if (!text || text.length > 200) throw new TypeError('回帖需要 1 到 200 字');
     const fid = await this.forumFid(forum.trim());
@@ -751,13 +782,18 @@ export class TiebaSense {
       if (code !== '200' || raw.subarray(0, 1).toString() === '<') return this.tripUnknown('贴吧回帖结果未知');
       const result = parseAddPost(raw);
       if (result.errno !== 0) {
-        if (result.errno === 5 || /验证码|验证/.test(result.errmsg)) this.trip(Date.now() + BLOCK_MS, '回帖需要人工验证');
+        if (result.errno === 5 || /验证码|验证/.test(result.errmsg)) this.trip(this.now() + BLOCK_MS, '回帖需要人工验证');
         throw new Error(`贴吧回帖被拒（${result.errno}）：${result.errmsg.slice(0, 80) || '未知原因'}`);
       }
+      this.bumpReplyCount();
       return { ...(result.pid ? { pid: result.pid } : {}), ...(downgraded ? { downgraded } : {}) };
     } catch (error) {
-      if (error instanceof TiebaBlocked || error instanceof TiebaUnknown) throw error;
-      if (error instanceof Error && /连接中断|超时/.test(error.message)) throw new TiebaUnknown(error.message);
+      if (error instanceof TiebaBlocked || error instanceof TiebaUnknown) {
+        // 结果未知时平台可能已经收到回帖，保守计入当日额度防止超发。
+        this.bumpReplyCount();
+        throw error;
+      }
+      if (error instanceof Error && /连接中断|超时/.test(error.message)) { this.bumpReplyCount(); throw new TiebaUnknown(error.message); }
       throw error;
     } finally {
       await unlink(file).catch(() => {});

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadConfig } from './config.js';
+import { ipv4Fetch } from './net.js';
 import { ChannelHub } from './body/channels.js';
 import { SmsChannel } from './body/sms.js';
 import { WechatBody } from './body/wechat-body.js';
@@ -9,8 +10,13 @@ import { SandboxHand } from './environment/sandbox-hand.js';
 import { TiebaSense } from './environment/tieba.js';
 import { WebSense } from './environment/web-sense.js';
 import { WorldSim } from './environment/world.js';
-import { LifeEngine } from './life.js';
-import { OpenAIModel } from './llm.js';
+import { InboundUncertain, LifeEngine, type ChatResult } from './life.js';
+import { EmbeddingClient, MemoryIndex } from './memory-vectors.js';
+import { RoutedModel } from './model-router.js';
+import { Stickers } from './stickers.js';
+import { Wall } from './wall.js';
+import { WebDavBackup } from './webdav.js';
+import { tickSocialWorld } from './social.js';
 import { createApp } from './server.js';
 import { initialRuntimeConfig, RuntimeSettings } from './settings.js';
 import { Store } from './store.js';
@@ -30,7 +36,15 @@ const settings = new RuntimeSettings(
   initialRuntimeConfig(config),
   () => config.settingsKey ?? config.adminPassword ?? '',
 );
-const model = new OpenAIModel(() => settings.modelConfig());
+const embeddingClient = new EmbeddingClient(() => {
+  try { return settings.embeddingConfig() ?? {}; }
+  catch { return {}; } // 配置填了一半时退回本地哈希向量，绝不让半填配置卡住记忆检索。
+}, ipv4Fetch);
+const vectors = new MemoryIndex(store, embeddingClient);
+const model = new RoutedModel(() => {
+  const fallback = settings.fallbackModelConfig();
+  return { primary: settings.modelConfig(), ...(fallback ? { fallback } : {}) };
+}, ipv4Fetch);
 const painter = new ImagePainter(() => {
   const current = settings.get();
   return {
@@ -54,12 +68,17 @@ const sandbox = new SandboxHand(config.workDir, {
 const web = new WebSense(() => settings.get().webSearchApiKey ?? '');
 const tieba = new TiebaSense({
   enabled: () => settings.get().tiebaEnabled,
+  dailyReplyLimit: () => settings.get().tiebaDailyReplyLimit,
+  timeZone: () => settings.get().timeZone,
   setEnabled: (enabled) => settings.update({ tiebaEnabled: enabled }),
   store,
   credentialKey: () => config.settingsKey ?? config.adminPassword ?? '',
   web,
 });
 const world = new WorldSim(store, () => settings.get().timeZone, Date.now);
+const stickers = new Stickers(config.assetDir ?? config.publicDir, config.dataDir, store);
+const wall = new Wall(store, config.dataDir);
+const webdav = new WebDavBackup(store, config.dataDir, () => settings.get());
 const wechat = new WechatBody(store, {
   dataDir: config.dataDir,
   credentialKey: () => config.settingsKey ?? config.adminPassword ?? '',
@@ -72,6 +91,10 @@ const channels = new ChannelHub([
     return {
       ...(current.smsEndpoint ? { endpoint: current.smsEndpoint } : {}),
       ...(current.smsToken ? { token: current.smsToken } : {}),
+      provider: current.smsProvider,
+      ...(current.notifyUrl ? { notifyUrl: current.notifyUrl } : {}),
+      ...(current.notifyDeviceKey ? { notifyDeviceKey: current.notifyDeviceKey } : {}),
+      notifyTitle: current.notifyTitle,
     };
   }),
 ]);
@@ -85,6 +108,10 @@ const tools = new ToolHost(store, {
   web,
   tieba,
   world,
+  stickers,
+  wall,
+  onMemorySaved: (memory) => vectors.indexLocal(memory),
+  memorySearch: (query, limit) => vectors.search(query, limit),
 }, Date.now, channels);
 const engine = new LifeEngine(store, model, tools, () => {
   const current = settings.get();
@@ -98,12 +125,75 @@ const engine = new LifeEngine(store, model, tools, () => {
     sleepTime: current.sleepTime,
     diaryTime: current.diaryTime,
   };
-}, Date.now, channels, world);
+}, Date.now, channels, world, {
+  identity: () => ({ personaPrompt: settings.get().personaPrompt }),
+  stickers,
+  wall,
+  memorySearch: (query, limit, now) => vectors.search(query, limit, now),
+});
+
+// 微信连发尾随合并：持久化到 inbound_work 后才进内存缓冲；2.8 秒静默或 9 秒封顶触发一次思考，重启可从库里恢复未合并项。
+interface PendingWechat {
+  eventKey: string;
+  text: string;
+  media: Array<{ path: string; mime: string }>;
+  firstAt: number;
+  lastAt: number;
+}
+let pendingBatch: PendingWechat[] = [];
+let flushTimer: NodeJS.Timeout | undefined;
+
+function scheduleWechatFlush(): void {
+  if (stopped || !pendingBatch.length) return;
+  if (flushTimer) clearTimeout(flushTimer);
+  const first = pendingBatch[0]!;
+  const last = pendingBatch[pendingBatch.length - 1]!;
+  const quietMs = 2_800;
+  const maxMs = 9_000;
+  const now = Date.now();
+  const delay = Math.max(80, Math.min(quietMs - (now - last.lastAt), first.firstAt + maxMs - now));
+  flushTimer = setTimeout(() => void flushWechatBatch(), delay);
+  flushTimer.unref?.();
+}
+
+async function flushWechatBatch(): Promise<void> {
+  if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined; }
+  const batch = pendingBatch;
+  pendingBatch = [];
+  if (!batch.length || stopped) return;
+  const text = batch.map((item) => item.text).filter(Boolean).join('\n');
+  const media = batch.flatMap((item) => item.media).slice(0, 2);
+  const primaryKey = batch[0]!.eventKey;
+  try {
+    await processWechat(text, primaryKey, media, batch.slice(1).map((item) => item.eventKey));
+    // 只有确认思考完成（非 processing/未抛错）才清理被合并消息的持久化待办；收据已在 chat 内补齐。
+  } catch {
+    // 失败或结果未确认都留给下一轮心跳按 inbound_work 恢复；首条收据决定是否会重复回复。
+  }
+}
+
 wechat.setReceiver(async (incoming) => {
   store.saveInboundWork({ eventKey: `wechat:${incoming.eventKey}`, source: 'wechat', text: incoming.text, media: (incoming.media ?? []).map((item) => item.path) });
-  await processWechat(incoming.text, incoming.eventKey, incoming.media ?? []);
+  const existing = pendingBatch.find((item) => item.eventKey === incoming.eventKey);
+  if (existing) {
+    existing.text = incoming.text;
+    existing.media = incoming.media ?? [];
+    existing.lastAt = Date.now();
+  } else if (pendingBatch.length < 8) {
+    pendingBatch.push({ eventKey: incoming.eventKey, text: incoming.text, media: incoming.media ?? [], firstAt: Date.now(), lastAt: Date.now() });
+  } else {
+    await processWechat(incoming.text, incoming.eventKey, incoming.media ?? []);
+    return;
+  }
+  scheduleWechatFlush();
 });
-async function processWechat(text: string, eventKey: string, media: Array<{ path: string; mime: string }>): Promise<void> {
+
+async function processWechat(
+  text: string,
+  eventKey: string,
+  media: Array<{ path: string; mime: string }>,
+  extraEventKeys: readonly string[] = [],
+): Promise<ChatResult> {
   const attachments = [] as Array<{ mime: string; dataUri: string }>;
   for (const item of media) {
     if (!/^media\/[A-Za-z0-9._-]+$/.test(item.path) || !/^image\/(?:png|jpeg|gif|webp)$/i.test(item.mime)) continue;
@@ -115,9 +205,9 @@ async function processWechat(text: string, eventKey: string, media: Array<{ path
       // 附件不可读时保留正文，不把未看见的图片说成看见。
     }
   }
-  await engine.chat(text, 'wechat', attachments, eventKey);
+  return engine.chat(text, 'wechat', attachments, eventKey, extraEventKeys);
 }
-const server = createApp(config, engine, store, { wechat, sandbox, tieba, tools, settings });
+const server = createApp(config, engine, store, { wechat, sandbox, tieba, settings, stickers, wall, webdav, model, vectors });
 // 单条模型、绘画和沙箱工具已有自己的硬超时，HTTP 不再用更短的 60 秒静默截断。
 server.requestTimeout = 0;
 server.headersTimeout = 15_000;
@@ -126,15 +216,28 @@ server.keepAliveTimeout = 5_000;
 let stopped = false;
 let timer: NodeJS.Timeout | undefined;
 
-function scheduleHeartbeat(delay = 15_000): void {
-  if (stopped) return;
-  if (timer) clearTimeout(timer);
-  const current = settings.get();
-  const jitter = Math.floor(Math.random() * Math.min(300_000, current.autonomousIntervalMs / 5));
-  const interval = current.autonomousEnabled
+export function nextHeartbeatDelayMs(current: { autonomousEnabled: boolean; autonomousIntervalMs: number }, random = Math.random): number {
+  const jitter = Math.floor(random() * Math.min(300_000, current.autonomousIntervalMs / 5));
+  return current.autonomousEnabled
     ? Math.max(60_000, current.autonomousIntervalMs / 4) + jitter
     : 60_000;
-  timer = setTimeout(() => void heartbeat(), delay || interval);
+}
+
+function scheduleHeartbeat(delay?: number): void {
+  if (stopped) return;
+  if (timer) clearTimeout(timer);
+  timer = setTimeout(() => void heartbeat(), delay ?? nextHeartbeatDelayMs(settings.get()));
+  timer.unref?.();
+}
+
+function noteInboundFailure(eventKey: string, error: unknown): void {
+  // 结果未确认（uncertain）的消息不能自动重放，记录退避计数供无收据残留时参考。
+  if (error instanceof InboundUncertain) return;
+  const key = `inbound:failures:${eventKey}`;
+  store.setSettings({
+    [key]: Math.min(10, store.setting<number>(key, 0) + 1),
+    [`inbound:lastFail:${eventKey}`]: Date.now(),
+  });
 }
 
 function restoredMedia(path: string): { path: string; mime: string } | undefined {
@@ -151,16 +254,44 @@ async function heartbeat(): Promise<void> {
     // 已完成收据保留 90 天；处理中记录由领取逻辑单独判断过期，不在这里自动重放。
     store.pruneInbound(Date.now() - 90 * 24 * 60 * 60_000);
     store.pruneOperationalData(Date.now() - 90 * 24 * 60 * 60_000);
-    for (const item of store.recoverableInboundWork()) {
-      if (stopped) break;
-      if (item.source === 'wechat') {
-        const media = item.media.map(restoredMedia).filter((item): item is { path: string; mime: string } => item !== undefined);
-        await processWechat(item.text, item.eventKey.slice('wechat:'.length), media);
-      } else if (item.source === 'sms') {
-        await engine.chat(item.text, 'sms', [], item.eventKey.slice('sms:'.length));
+    // 30 秒内的待办可能正躺在内存合并批里，跳过避免与正常防抖流程抢跑；
+    // 超过 30 秒的微信待办按最多 8 条一组恢复合并，防止“第一批已回、后半批重放成单条”。
+    const cutoff = Date.now() - 30_000;
+    const ready = store.recoverableInboundWork(50, cutoff).filter((item) => {
+      // 连续瞬时失败按待办年龄指数退避（2m → 4m → 8m …封顶 1h），避免坏模型每周期空烧 token。
+      const failures = store.setting<number>(`inbound:failures:${item.eventKey}`, 0);
+      if (failures <= 0) return true;
+      const backoff = Math.min(3_600_000, 120_000 * 2 ** Math.min(5, failures - 1));
+      return Date.now() - item.createdAt >= backoff && Date.now() - store.setting<number>(`inbound:lastFail:${item.eventKey}`, 0) >= backoff;
+    });
+    const wechatReady = ready.filter((item) => item.source === 'wechat');
+    for (let i = 0; i < wechatReady.length && !stopped; i += 8) {
+      const group = wechatReady.slice(i, i + 8);
+      const media = group.flatMap((item) => item.media).slice(0, 2).map(restoredMedia).filter((entry): entry is { path: string; mime: string } => entry !== undefined);
+      try {
+        const result = await processWechat(group.map((item) => item.text).filter(Boolean).join('\n'), group[0]!.eventKey.slice('wechat:'.length), media, group.slice(1).map((item) => item.eventKey.slice('wechat:'.length)));
+        if (!result.processing) {
+          // complete 的待办已在 chat 内清理；这里只清结果已落库项的失败计数，不动人工核对项。
+          for (const item of group) if (store.inboundStatus(item.eventKey) === 'complete') store.setSetting(`inbound:failures:${item.eventKey}`, 0);
+        }
+      } catch (error) {
+        for (const item of group) noteInboundFailure(item.eventKey, error);
       }
     }
+    for (const item of ready) {
+      if (stopped) break;
+      if (item.source === 'sms' && !item.eventKey.startsWith('wechat:')) {
+        try {
+          const result = await engine.chat(item.text, 'sms', [], item.eventKey.slice('sms:'.length));
+          if (!result.processing) { store.removeInboundWork(item.eventKey); store.setSetting(`inbound:failures:${item.eventKey}`, 0); }
+        } catch (error) { noteInboundFailure(item.eventKey, error); }
+      }
+    }
+    const now = Date.now();
+    tickSocialWorld(store, now, world.observe(now), settings.get().timeZone);
     await engine.heartbeat();
+    await vectors.tickBackfill();
+    await webdav.tick();
   } catch {
     console.error('后台生活循环暂时失败；下个周期会再试。');
   }
@@ -185,6 +316,7 @@ async function shutdown(): Promise<void> {
   if (stopped) return;
   stopped = true;
   if (timer) clearTimeout(timer);
+  if (flushTimer) clearTimeout(flushTimer);
   await Promise.race([
     (async () => {
       await Promise.allSettled([wechat.stop(), sandbox.stop(), engine.stop()]);

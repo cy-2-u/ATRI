@@ -1,9 +1,10 @@
 import { $, api, toast } from './core.js';
-import { refreshStatus, bindChatDrawers, refreshWechatDrawer, closeWechatPolling, markIssuesSeen } from './chat.js';
+import { refreshStatus, bindChatDrawers, refreshWechatDrawer, closeWechatPolling, markIssuesSeen, resetIssuesList } from './chat.js';
 import { bindJournalTabs, refreshJournal } from './journal.js';
 import { fillPersona } from './persona.js';
 import { bindSystem, refreshSystem } from './system.js';
-import { bindRuntimeSettings, confirmDiscardSettings } from './settings.js';
+import { bindRuntimeSettings, confirmDiscardSettings, discardUnsavedChanges } from './settings.js';
+import { bindStickers, refreshStickers } from './stickers.js';
 import { refreshIssues } from './issues.js';
 
 let currentTab = 'chat';
@@ -29,7 +30,7 @@ async function refresh() {
 }
 
 async function switchTab(tab) {
-  if (tab !== currentTab && !(await confirmDiscardSettings())) return;
+  if (tab !== currentTab && !['persona', 'system'].includes(tab) && !(await confirmDiscardSettings())) return;
   currentTab = tab;
   for (const button of document.querySelectorAll('#nav [data-tab]')) {
     const on = button.dataset.tab === tab;
@@ -37,37 +38,72 @@ async function switchTab(tab) {
     button.setAttribute('aria-selected', String(on));
   }
   for (const view of document.querySelectorAll('#views .view')) view.hidden = view.id !== `view-${tab}`;
+  if (tab === 'stickers') await refreshStickers();
   if (tab === 'journal') {
     if (!latest && refreshing) latest = await refreshing;
     if (!latest) latest = await refreshStatus();
-    await refreshJournal(latest);
+    await refreshJournal(latest, { fresh: true }).catch((error) => toast(error.message, true));
     return;
   }
   if (refreshing) await refreshing;
 }
 
 function bindDrawers() {
-  const closeAll = () => {
-    for (const drawer of document.querySelectorAll('.drawer')) drawer.hidden = true;
-    closeWechatPolling();
+  const scrim = document.createElement('div');
+  scrim.className = 'drawer-scrim';
+  scrim.hidden = true;
+  $('dashboard').append(scrim);
+  const syncScrim = () => {
+    const anyOpen = [...document.querySelectorAll('.drawer')].some((drawer) => !drawer.hidden);
+    scrim.hidden = !anyOpen;
   };
+  const closeAll = () => {
+    for (const drawer of document.querySelectorAll('.drawer')) {
+      if (!drawer.hidden && drawer.id === 'drawer-issues') markIssuesSeen();
+      drawer.hidden = true;
+    }
+    closeWechatPolling();
+    syncScrim();
+  };
+  scrim.addEventListener('click', closeAll);
   for (const button of document.querySelectorAll('[data-drawer]')) {
+    button.setAttribute('aria-expanded', String(!$(button.dataset.drawer)?.hidden));
     button.addEventListener('click', () => {
       const target = $(button.dataset.drawer);
-      const open = !target.hidden;
+      if (!target) return;
+      const willOpen = target.hidden;
       closeAll();
-      target.hidden = open;
-      if (!open && target.id === 'drawer-connection') void refreshWechatDrawer();
-      if (!open && target.id === 'drawer-issues') void refreshIssues().catch(() => undefined);
-      if (open && target.id === 'drawer-issues') { markIssuesSeen(); void refreshStatus().catch(() => undefined); }
+      target.hidden = !willOpen;
+      for (const btn of document.querySelectorAll('[data-drawer]')) btn.setAttribute('aria-expanded', String(willOpen && btn === button));
+      syncScrim();
+      if (willOpen && target.id === 'drawer-connection') void refreshWechatDrawer();
+      if (willOpen && target.id === 'drawer-issues') {
+        resetIssuesList();
+        void refreshIssues().then(() => { markIssuesSeen(); }).catch(() => undefined);
+      }
     });
   }
   for (const drawer of document.querySelectorAll('.drawer')) drawer.addEventListener('click', (event) => {
-    if (event.target.closest('[data-close]')) { drawer.hidden = true; if (drawer.id === 'drawer-issues') markIssuesSeen(); }
+    if (event.target.closest('[data-close]')) {
+      drawer.hidden = true;
+      for (const btn of document.querySelectorAll('[data-drawer]')) btn.setAttribute('aria-expanded', 'false');
+      closeWechatPolling();
+      syncScrim();
+      if (drawer.id === 'drawer-issues') markIssuesSeen();
+    }
   });
   document.addEventListener('click', (event) => {
+    let changed = false;
     for (const drawer of document.querySelectorAll('.drawer')) {
-      if (!drawer.hidden && !drawer.contains(event.target) && !event.target.closest('[data-drawer]')) drawer.hidden = true;
+      if (!drawer.hidden && !drawer.contains(event.target) && !event.target.closest('[data-drawer]')) {
+        drawer.hidden = true;
+        changed = true;
+      }
+    }
+    if (changed) {
+      for (const btn of document.querySelectorAll('[data-drawer]')) btn.setAttribute('aria-expanded', 'false');
+      closeWechatPolling();
+      syncScrim();
     }
   });
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeAll(); });
@@ -104,31 +140,38 @@ async function init() {
   bindJournalTabs();
   bindSystem();
   bindRuntimeSettings();
+  bindStickers(() => refreshStatus());
   for (const button of document.querySelectorAll('#nav [data-tab]')) button.addEventListener('click', () => void switchTab(button.dataset.tab).catch((error) => toast(error.message, true)));
   $('login-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const button = event.currentTarget.querySelector('button[type="submit"]');
     button.disabled = true;
     $('login-error').textContent = '';
+    let loggedIn = false;
     try {
       await api('/api/login', { method: 'POST', body: { password: $('password').value } });
       $('password').value = '';
-      await showDashboard();
+      loggedIn = true;
     } catch (error) { showLogin(); $('login-error').textContent = error.message; }
-    finally { button.disabled = false; }
+    if (loggedIn) {
+      // 登录已成功；首屏数据拉取失败留在主界面走离线横幅与重试，不能误报成密码错误踢回登录页。
+      try { await showDashboard(); } catch (error) { toast(`登录成功，但首页数据加载失败：${error.message}`, true); }
+    }
+    button.disabled = false;
   });
   $('logout').addEventListener('click', async () => {
     if (!(await confirmDiscardSettings())) return;
     await api('/api/logout', { method: 'POST', body: {} }).catch(() => undefined);
     showLogin();
+    discardUnsavedChanges();
   });
   $('retry').addEventListener('click', () => void refresh().catch((error) => toast(error.message, true)));
   window.addEventListener('atri:unauthorized', () => { if (authenticated) showLogin(); });
-  try {
-    const session = await api('/api/session');
-    if (session.authenticated) await showDashboard();
-    else showLogin(session.configured);
-  } catch { showLogin(false); }
+  let session = null;
+  try { session = await api('/api/session'); } catch { showLogin(false); return; }
+  if (session.authenticated) {
+    try { await showDashboard(); } catch (error) { toast(`会话有效，但首页数据加载失败：${error.message}`, true); }
+  } else showLogin(session.configured);
 }
 
 void init();

@@ -80,21 +80,16 @@ test('独处思考只写入私密生活片段；后台间隔未到时不额外�
   ]);
   const env = setup(t, model, () => now);
 
-  const thought = await env.life.thinkNow();
-  assert.equal(thought.text, '今天先把那本书翻到下一章。');
-  assert.equal(env.store.events(10).some((event) => event.kind === 'thought'), true);
-  assert.equal(env.store.events(10).some((event) => event.kind === 'assistant'), false);
-  const before = model.calls.length;
-
-  now += 30 * 60_000;
   const early = await env.life.heartbeat();
   assert.equal(early.thought, false);
-  assert.equal(model.calls.length, before);
+  assert.equal(model.calls.length, 0);
 
-  now += 40 * 60_000;
+  now += 70 * 60_000;
   const later = await env.life.heartbeat();
   assert.equal(later.thought, true);
-  assert.equal(model.calls.length, before + 1);
+  assert.equal(model.calls.length, 1);
+  assert.equal(env.store.events(10).some((event) => event.kind === 'thought'), true);
+  assert.equal(env.store.events(10).some((event) => event.kind === 'assistant'), false);
 });
 
 test('新版从配置的名字和称呼开始，不继承旧人格或未定时心事', async (t) => {
@@ -204,12 +199,13 @@ test('同一轮最多画三幅，作品搜索和删除面对真实文件', async
   const missingId = env.store.artworks().find((work) => work.id !== id)!.id;
   const missing = env.store.artwork(missingId)!;
   await unlink(join(env.dir, 'artworks', missing.fileName));
-  await assert.rejects(env.tools.execute('delete_artwork', JSON.stringify({ artwork_id: missingId })), /ENOENT/);
-  assert.ok(env.store.artwork(missingId));
+  const cleanedMissing = await env.tools.execute('delete_artwork', JSON.stringify({ artwork_id: missingId }));
+  assert.match(cleanedMissing.text, /永久删除/);
+  assert.equal(env.store.artwork(missingId), undefined);
   const removed = await env.tools.execute('delete_artwork', JSON.stringify({ artwork_id: id }));
   assert.match(removed.text, /永久删除/);
   assert.equal(env.store.artwork(id), undefined);
-  assert.equal(env.store.artworks().length, 2);
+  assert.equal(env.store.artworks().length, 1);
 });
 
 test('外部通道对话：微信来信的自然回复回微信，发送事实进入独立投递账', async (t) => {

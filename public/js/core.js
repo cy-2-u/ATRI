@@ -39,7 +39,7 @@ export async function api(path, options = {}) {
   return data;
 }
 
-export function uiConfirm(message, { okLabel = '确定', cancelLabel = '取消', title = '确认一下' } = {}) {
+export function uiConfirm(message, { okLabel = '确定', cancelLabel = '取消', title = '请确认' } = {}) {
   return openModal((card, close) => {
     const body = el('p', message, 'hint');
     body.style.whiteSpace = 'pre-wrap';
@@ -59,6 +59,7 @@ export function uiConfirm(message, { okLabel = '确定', cancelLabel = '取消',
 export function uiPrompt(message, { defaultValue = '', title = '请输入', placeholder = '' } = {}) {
   return openModal((card, close) => {
     const input = el('input', undefined, 'modal-input');
+    input.type = 'text';
     input.value = defaultValue;
     input.placeholder = placeholder;
     input.onkeydown = (event) => {
@@ -78,7 +79,11 @@ export function uiPrompt(message, { defaultValue = '', title = '请输入', plac
   });
 }
 
+let closeActiveModal = null;
+export function closeOpenModal() { closeActiveModal?.(); }
+
 function openModal(build) {
+  document.querySelectorAll('.modal-mask').forEach((mask) => mask.remove());
   return new Promise((resolve) => {
     const mask = el('div', undefined, 'modal-mask');
     const card = el('div', undefined, 'modal-card');
@@ -90,9 +95,12 @@ function openModal(build) {
       if (done) return;
       done = true;
       document.removeEventListener('keydown', onKey, true);
+      if (closeActiveModal === closeSelf) closeActiveModal = null;
       mask.remove();
       resolve(value);
     };
+    const closeSelf = () => close(null);
+    closeActiveModal = closeSelf;
     const onKey = (event) => {
       if (event.key === 'Escape') { event.preventDefault(); close(null); }
     };
@@ -111,12 +119,14 @@ export function confirmButton(label, confirmLabel, action) {
   button.onclick = async () => {
     if (!armed) {
       armed = true;
+      button.classList.add('armed');
       button.textContent = confirmLabel;
-      timer = setTimeout(() => { armed = false; button.textContent = label; }, 3500);
+      timer = setTimeout(() => { armed = false; button.classList.remove('armed'); button.textContent = label; }, 3500);
       return;
     }
     clearTimeout(timer);
     armed = false;
+    button.classList.remove('armed');
     button.textContent = label;
     button.disabled = true;
     try { await action(); } catch (error) { toast(error.message, true); } finally { button.disabled = false; }

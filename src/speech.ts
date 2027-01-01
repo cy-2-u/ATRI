@@ -1,6 +1,7 @@
 import { compact } from './domain.js';
+import { parseInlineStickers } from './tools.js';
 
-/** 只清理协议残壳，不替模型重写语气或编造未发生的动作。 */
+/** 只清理协议残壳与内联表情标记，不替模型重写语气或编造未发生的动作。 */
 export function visibleSpeech(raw: string, max = 1_000): string {
   let text = raw
     .replace(/<\|(?:im_start|im_end|endoftext|eot_id|start_header_id|end_header_id)[^|]*\|>(?:assistant|system|user)?/gi, '')
@@ -15,7 +16,18 @@ export function visibleSpeech(raw: string, max = 1_000): string {
       text = typeof candidate === 'string' ? candidate : '';
     } catch { return ''; }
   }
-  return compact(text, max);
+  return compact(parseInlineStickers(text).cleanText, max);
+}
+
+/** 把多行自然回复拆成 1–3 个聊天短气泡；单句或无换行文本始终只有一条。 */
+export function splitBubbles(text: string, maxBubbles = 3): string[] {
+  const lines = text.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length <= 1) return text.trim() ? [text.trim()] : [];
+  if (lines.length <= maxBubbles && text.length <= 360 && lines.every((line) => line.length <= 160)) return lines;
+  const size = Math.ceil(lines.length / maxBubbles);
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i += size) out.push(lines.slice(i, i + size).join('\n'));
+  return out.filter(Boolean).slice(0, maxBubbles);
 }
 
 export function clipReceipt(text: string, max = 4_000): string {

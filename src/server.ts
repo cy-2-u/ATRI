@@ -1,19 +1,23 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile, unlink } from 'node:fs/promises';
+import { sniffMediaMime } from './body/wechat/media.js';
 import { join } from 'node:path';
 import QRCode from 'qrcode';
 import type { AppConfig } from './config.js';
-import { memorySalience } from './domain.js';
+import { memorySalience, computeHeart } from './domain.js';
 import { InboundUncertain, type LifeEngine } from './life.js';
 import type { WechatBody } from './body/wechat-body.js';
 import type { SandboxHand } from './environment/sandbox-hand.js';
 import { TiebaBlocked, TiebaUnknown, type TiebaSense } from './environment/tieba.js';
-import type { ToolHost } from './tools.js';
 import { Store } from './store.js';
 import type { RuntimeSettings } from './settings.js';
 import { listModels, probeModel } from './model-probe.js';
 import type { ModelConfig } from './llm.js';
+import type { Stickers } from './stickers.js';
+import type { Wall } from './wall.js';
+import type { WebDavBackup } from './webdav.js';
+import type { RoutedModel } from './model-router.js';
 
 const SESSION_MS = 12 * 60 * 60_000;
 const BODY_LIMIT = 24_000;
@@ -127,9 +131,13 @@ function sandboxHttpError(error: unknown): HttpError {
 export interface AppServices {
   wechat?: Pick<WechatBody, 'status' | 'contacts' | 'login' | 'logout' | 'approve'>;
   sandbox?: Pick<SandboxHand, 'enabled' | 'isolationInfo' | 'status' | 'start' | 'stop' | 'usage' | 'list' | 'search' | 'read' | 'readFile' | 'write' | 'writeBytes' | 'mkdir' | 'delete'>;
-  tieba?: Pick<TiebaSense, 'status' | 'setCredential' | 'clearCredential' | 'setEnabled' | 'setReplyEnabled' | 'check' | 'browse' | 'read' | 'notices'>;
-  tools?: Pick<ToolHost, 'execute'>;
+  tieba?: Pick<TiebaSense, 'status' | 'setCredential' | 'clearCredential' | 'setEnabled' | 'setReplyEnabled' | 'check'>;
   settings?: RuntimeSettings;
+  stickers?: Stickers;
+  wall?: Wall;
+  webdav?: WebDavBackup;
+  model?: RoutedModel;
+  vectors?: { status: () => { mode: string; model: string; vectorized: number; activeMemories: number; pending: number; lastError?: string } };
 }
 
 export function createApp(config: AppConfig, engine: LifeEngine, store: Store, services: AppServices = {}) {
@@ -144,6 +152,8 @@ export function createApp(config: AppConfig, engine: LifeEngine, store: Store, s
     smsEndpoint: config.smsEndpoint,
     smsInboundToken: config.smsInboundToken,
     smsInboundSender: config.smsInboundSender,
+    smsProvider: 'webhook' as const,
+    tiebaDailyReplyLimit: 2,
     wakeTime: '08:00', sleepTime: '00:00', diaryTime: '23:30',
   };
 
@@ -160,7 +170,8 @@ export function createApp(config: AppConfig, engine: LifeEngine, store: Store, s
         const file = staticFile(path);
         if (file) {
           const body = await readFile(join(config.publicDir, file.file));
-          response.writeHead(200, { 'content-type': file.mime, 'cache-control': 'no-cache', 'content-length': body.length });
+          // 前端静态资源体量小且更新频繁，禁用启发式/内存缓存，保证刷新后立刻运行最新代码。
+          response.writeHead(200, { 'content-type': file.mime, 'cache-control': 'no-store', 'content-length': body.length });
           response.end(body); return;
         }
       }
@@ -257,17 +268,26 @@ export function createApp(config: AppConfig, engine: LifeEngine, store: Store, s
         sendJson(response, 200, { ok: true, settings: settings.public(), applied: '下一轮模型、工具与后台生活立即使用新配置' });
         return;
       }
+      if (method === 'GET' && path === '/api/llm-calls') {
+        sendJson(response, 200, { calls: store.modelCalls(200), health: services.model?.status() }); return;
+      }
+      if (method === 'GET' && path === '/api/usage') {
+        const days = boundedInteger(url.searchParams.get('days'), 7, 1, 90);
+        sendJson(response, 200, { days: store.modelUsageDaily(now - days * 86_400_000, current().timeZone) }); return;
+      }
+
       if (method === 'POST' && (path === '/api/settings/models' || path === '/api/settings/test-model')) {
         if (!settings) throw new HttpError(503, '运行时配置尚未接入');
         const body = await readJson(request);
         const saved = settings.get();
-        const baseUrl = body.baseUrl === undefined ? saved.modelBaseUrl : typeof body.baseUrl === 'string' ? body.baseUrl.trim().replace(/\/+$/, '') : '';
+        const fallback = body.channel === 'fallback';
+        const baseUrl = body.baseUrl === undefined ? fallback ? saved.fallbackBaseUrl ?? '' : saved.modelBaseUrl : typeof body.baseUrl === 'string' ? body.baseUrl.trim().replace(/\/+$/, '') : '';
         if (!baseUrl || !/^https?:\/\//.test(baseUrl)) throw new HttpError(400, '模型地址无效');
-        const sameBase = baseUrl === saved.modelBaseUrl;
-        const apiKey = typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : sameBase ? saved.modelApiKey ?? '' : '';
-        const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim().slice(0, 200) : saved.modelName ?? '';
+        const sameBase = baseUrl === (fallback ? saved.fallbackBaseUrl : saved.modelBaseUrl);
+        const apiKey = typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : sameBase ? fallback ? saved.fallbackApiKey ?? '' : saved.modelApiKey ?? '' : '';
+        const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim().slice(0, 200) : fallback ? saved.fallbackModelName ?? '' : saved.modelName ?? '';
         if (!apiKey || !model) throw new HttpError(400, sameBase ? '请先填写模型名称和 API 密钥' : '地址已改变，请明确填写该服务对应的 API 密钥');
-        const probe: ModelConfig = { baseUrl, apiKey, model, timeoutMs: saved.modelTimeoutMs };
+        const probe: ModelConfig = { baseUrl, apiKey, model, timeoutMs: fallback ? saved.fallbackTimeoutMs : saved.modelTimeoutMs };
         try {
           if (path.endsWith('/models')) sendJson(response, 200, { models: await listModels(probe) });
           else sendJson(response, 200, { ok: true, ...(await probeModel(probe)) });
@@ -277,19 +297,100 @@ export function createApp(config: AppConfig, engine: LifeEngine, store: Store, s
         return;
       }
 
+      if (method === 'GET' && path === '/api/stickers') {
+        sendJson(response, 200, { stickers: services.stickers?.list(true) ?? [] }); return;
+      }
+      if (method === 'POST' && path === '/api/stickers') {
+        if (!services.stickers) throw new HttpError(503, '表情目录尚未接入');
+        const body = await readJson(request, 5 * 1024 * 1024);
+        if (typeof body.slug !== 'string' || typeof body.description !== 'string' || typeof body.base64 !== 'string' || !Array.isArray(body.tags)) throw new HttpError(400, '表情上传字段不完整');
+        try { sendJson(response, 201, services.stickers.add({ slug: body.slug, description: body.description, tags: body.tags as string[], base64: body.base64, ...(typeof body.code === 'string' ? { code: body.code } : {}) })); }
+        catch (error) { throw new HttpError(error instanceof TypeError ? 400 : 409, error instanceof Error ? error.message.slice(0, 240) : '表情没有保存'); }
+        return;
+      }
+      if (/^\/api\/stickers\/[a-z0-9_-]{1,40}\/(?:enable|disable)$/.test(path) && method === 'POST') {
+        if (!services.stickers) throw new HttpError(503, '表情目录尚未接入');
+        const slash = path.lastIndexOf('/');
+        const slug = path.slice('/api/stickers/'.length, slash);
+        try { if (path.endsWith('/enable')) services.stickers.enable(slug); else services.stickers.disable(slug); sendJson(response, 200, { ok: true, stickers: services.stickers.list(true) }); }
+        catch (error) { throw new HttpError(error instanceof TypeError ? 404 : 409, error instanceof Error ? error.message : '表情状态没有改变'); }
+        return;
+      }
+      if (method === 'DELETE' && /^\/api\/stickers\/[a-z0-9_-]{1,40}$/.test(path)) {
+        if (!services.stickers) throw new HttpError(503, '表情目录尚未接入');
+        try { services.stickers.remove(path.slice('/api/stickers/'.length)); sendJson(response, 200, { ok: true }); }
+        catch (error) { throw new HttpError(400, error instanceof Error ? error.message : '表情没有删除'); }
+        return;
+      }
+      if (method === 'GET' && /^\/api\/stickers\/[a-z0-9_-]{1,40}\/image$/.test(path)) {
+        if (!services.stickers) throw new HttpError(503, '表情目录尚未接入');
+        try {
+          const bytes = services.stickers.bytes(path.slice('/api/stickers/'.length, -'/image'.length));
+          response.writeHead(200, { 'content-type': sniffMediaMime(bytes) ?? 'application/octet-stream', 'cache-control': 'private, max-age=300', 'content-length': bytes.length }); response.end(bytes); return;
+        } catch { throw new HttpError(404, '表情图片不存在'); }
+      }
+      if (method === 'GET' && path === '/api/webdav/status') { sendJson(response, 200, { backup: services.webdav?.status() ?? { configured: false, running: false } }); return; }
+      if (method === 'POST' && path === '/api/webdav/backup') {
+        if (!services.webdav) throw new HttpError(503, 'WebDAV 备份尚未接入');
+        try { sendJson(response, 200, { ok: true, backup: await services.webdav.run() }); }
+        catch (error) { throw new HttpError(409, error instanceof Error ? error.message.slice(0, 240) : '备份没有完成'); }
+        return;
+      }
+      if (method === 'GET' && path === '/api/wall') {
+        services.wall?.markHisView(); sendJson(response, 200, { notes: services.wall?.list() ?? [] }); return;
+      }
+      if (method === 'POST' && path === '/api/wall') {
+        if (!services.wall) throw new HttpError(503, '朋友圈尚未接入');
+        const body = await readJson(request, 8 * 1024 * 1024);
+        const text = typeof body.text === 'string' ? body.text : '';
+        try { sendJson(response, 201, { note: services.wall.post('him', text, typeof body.base64 === 'string' ? Buffer.from(body.base64, 'base64') : undefined) }); }
+        catch (error) { throw new HttpError(400, error instanceof Error ? error.message : '便签没有发布'); }
+        return;
+      }
+      if (method === 'POST' && /^\/api\/wall\/[a-f0-9-]{4,36}\/(like|comment)$/i.test(path)) {
+        if (!services.wall) throw new HttpError(503, '朋友圈尚未接入');
+        const body = await readJson(request);
+        const id = path.slice('/api/wall/'.length, path.lastIndexOf('/'));
+        try {
+          const note = path.endsWith('/like') ? services.wall.like(id, 'him', body.on !== false) : services.wall.comment(id, 'him', typeof body.text === 'string' ? body.text : '');
+          sendJson(response, 200, { note }); return;
+        } catch (error) { throw new HttpError(400, error instanceof Error ? error.message : '朋友圈回应没有保存'); }
+      }
+      if (method === 'GET' && /^\/api\/wall\/images\/[a-f0-9-]{36}\.(png|jpg|gif|webp)$/i.test(path)) {
+        const bytes = services.wall?.imageBytes(path.slice('/api/wall/images/'.length));
+        if (!bytes) throw new HttpError(404, '墙图片不存在或已过期');
+        response.writeHead(200, { 'content-type': sniffMediaMime(bytes) ?? 'application/octet-stream', 'cache-control': 'private, max-age=300', 'content-length': bytes.length }); response.end(bytes); return;
+      }
+
       if (method === 'GET' && path === '/api/state') {
         const state = store.readState();
         const runtime = current();
+        const recentEvents = store.events(120);
+        const heart = computeHeart({
+          events: recentEvents,
+          deliveries: store.deliveries({ limit: 80 }),
+          lastContactAt: state.lastContactAt,
+          closeness: state.closeness,
+          connectionNeed: state.needs.connection,
+          now,
+        });
         sendJson(response, 200, {
           state, memoryCount: store.memoryCount(),
           forgottenCount: store.memoryCount(true),
+          heart: { ...heart, feelings: state.feelings ?? { [state.mood.emotion]: { intensity: state.mood.intensity, reason: state.mood.reason, updatedAt: state.updatedAt } } },
+          vectors: services.vectors?.status() ?? { mode: 'local', model: 'local:hash-ngram-512', vectorized: 0, activeMemories: store.memoryCount(), pending: store.memoryCount() },
+          notes: {
+            profile: store.setting<{ content?: string }>('memory:profile', {}).content ?? '',
+            topics: store.setting<{ content?: string }>('memory:topics', {}).content ?? '',
+          },
+          unsaid: store.deliveries({ status: 'unsaid', limit: 10 }),
           usage24h: store.usageSince(now - 86_400_000), usageAll: store.usageSince(0), artworks: store.artworks(200),
           thoughts: store.pendingThoughts(100),
-          recentLife: store.events(80).filter((event) => ['thought', 'diary', 'reminder', 'world_day', 'memory_saved', 'artwork'].includes(event.kind)),
+          recentLife: recentEvents.filter((event) => ['thought', 'diary', 'reminder', 'world_day', 'memory_saved', 'artwork', 'social'].includes(event.kind)),
           timeZone: runtime.timeZone, autonomousIntervalMs: runtime.autonomousIntervalMs,
           wakeTime: runtime.wakeTime, sleepTime: runtime.sleepTime, diaryTime: runtime.diaryTime,
           autonomousEnabled: settings?.get().autonomousEnabled ?? true,
-          wechatConfigured: services.wechat?.status().status === '已连接', smsConfigured: Boolean(runtime.smsEndpoint),
+          wechatConfigured: services.wechat?.status().status === '已连接', smsConfigured: runtime.smsProvider === 'timelynotify' ? Boolean(runtime.notifyUrl && runtime.notifyDeviceKey) : Boolean(runtime.smsEndpoint),
           deliveries: { recent: store.deliveries({ limit: 20 }), unresolved: store.unresolvedDeliveries(20) },
           sandbox: services.sandbox ? { enabled: services.sandbox.enabled, command: services.sandbox.status(), isolation: services.sandbox.isolationInfo(), usage: services.sandbox.usage() }
             : { enabled: false, command: { state: 'unsupported' }, isolation: { level: 'none', note: '沙箱身体尚未接入', network: '未知' }, usage: { files: 0, bytes: 0 } },
@@ -342,37 +443,18 @@ export function createApp(config: AppConfig, engine: LifeEngine, store: Store, s
         const body = await readJson(request);
         const hasEnabled = typeof body.enabled === 'boolean';
         const hasReplyEnabled = typeof body.replyEnabled === 'boolean';
-        if (!hasEnabled && !hasReplyEnabled) throw new HttpError(400, '贴吧设置内容为空');
+        const hasLimit = typeof body.dailyReplyLimit === 'number' || (typeof body.dailyReplyLimit === 'string' && body.dailyReplyLimit.trim() !== '');
+        if (!hasEnabled && !hasReplyEnabled && !hasLimit) throw new HttpError(400, '贴吧设置内容为空');
+        if (hasLimit) {
+          if (!settings) throw new HttpError(503, '运行设置服务尚未接入');
+          try { settings.update({ tiebaDailyReplyLimit: Number(body.dailyReplyLimit) }); }
+          catch (error) { if (error instanceof TypeError) throw new HttpError(400, error.message); throw error; }
+        }
         let status = services.tieba.status();
         if (hasEnabled) status = services.tieba.setEnabled(body.enabled as boolean);
         if (hasReplyEnabled) status = services.tieba.setReplyEnabled(body.replyEnabled as boolean);
+        status = services.tieba.status();
         sendJson(response, 200, { ok: true, status }); return;
-      }
-      if (method === 'GET' && path === '/api/tieba/browse') {
-        if (!services.tieba) throw new HttpError(503, '贴吧身体尚未接入');
-        const forum = url.searchParams.get('forum')?.trim() || '';
-        if (!forum) throw new HttpError(400, '缺少吧名');
-        try { sendJson(response, 200, { forum, threads: await services.tieba.browse(forum.slice(0, 80)) }); } catch (error) { throw tiebaHttpError(error); } return;
-      }
-      if (method === 'GET' && path === '/api/tieba/read') {
-        if (!services.tieba) throw new HttpError(503, '贴吧身体尚未接入');
-        const tid = url.searchParams.get('tid')?.trim() || '';
-        const rawLimit = url.searchParams.get('limit');
-        if (rawLimit !== null && !/^\d+$/.test(rawLimit.trim())) throw new HttpError(400, '楼层数量无效');
-        if (!tid) throw new HttpError(400, '缺少帖子编号');
-        try { sendJson(response, 200, { tid, floors: await services.tieba.read(tid.slice(0, 32), boundedInteger(rawLimit, 12, 4, 30)) }); } catch (error) { throw tiebaHttpError(error); } return;
-      }
-      if (method === 'GET' && path === '/api/tieba/notices') {
-        if (!services.tieba) throw new HttpError(503, '贴吧身体尚未接入');
-        try { sendJson(response, 200, { notices: await services.tieba.notices() }); } catch (error) { throw tiebaHttpError(error); } return;
-      }
-      if (method === 'POST' && path === '/api/tieba/action') {
-        if (!services.tools) throw new HttpError(503, '贴吧工具尚未接入');
-        const body = await readJson(request);
-        const name = body.action === 'reply' || body.action === 'like' || body.action === 'sign' ? `tieba_${body.action}` : '';
-        if (!name) throw new HttpError(400, '贴吧动作无效');
-        const args = { ...body }; delete args.action;
-        try { sendJson(response, 200, { ok: true, text: (await services.tools.execute(name, JSON.stringify(args))).text }); } catch (error) { throw tiebaHttpError(error); } return;
       }
       if (method === 'GET' && path === '/api/backup') {
         const backup = store.backup();
@@ -480,14 +562,6 @@ export function createApp(config: AppConfig, engine: LifeEngine, store: Store, s
         if (!store.deleteMemory(id)) throw new HttpError(404, '这条记忆已经不在了');
         store.appendEvent('memory_deleted', id, now); sendJson(response, 200, { ok: true }); return;
       }
-      if (method === 'POST' && path === '/api/chat') {
-        const body = await readJson(request);
-        if (typeof body.text !== 'string') throw new HttpError(400, '消息内容无效');
-        try { sendJson(response, 200, await engine.chat(body.text)); } catch (error) { throw engineHttpError(error, '消息处理失败'); } return;
-      }
-      if (method === 'POST' && path === '/api/think') {
-        try { sendJson(response, 200, await engine.thinkNow()); } catch (error) { throw engineHttpError(error, '思考没有完成'); } return;
-      }
       if (method === 'GET' && path === '/api/works') {
         sendJson(response, 200, { artworks: store.artworks(200, (url.searchParams.get('q') ?? '').slice(0, 100)) }); return;
       }
@@ -497,7 +571,7 @@ export function createApp(config: AppConfig, engine: LifeEngine, store: Store, s
         const work = store.artwork(id);
         if (!work || !/^[a-f0-9-]+\.(svg|png|jpe?g|gif|webp)$/i.test(work.fileName)) throw new HttpError(404, '作品不存在');
         try { await unlink(join(config.artworkDir, work.fileName)); }
-        catch (error) { if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') throw new HttpError(409, '作品文件已缺失，请先检查数据一致性'); throw error; }
+        catch (error) { if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error; }
         if (!store.deleteArtwork(id)) throw new HttpError(409, '作品文件已删除，但数据库记录发生变化');
         store.appendEvent('artwork_deleted', id, now);
         sendJson(response, 200, { ok: true }); return;

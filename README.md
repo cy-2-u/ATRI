@@ -8,7 +8,7 @@
 - **会记也会忘**：模型主动选择值得保留的事实；记忆按重要性和反复回想次数衰减；过淡的记忆退出召回，用户也能永久删除一条记忆。
 - **真实工具边界**：记忆、情绪、画笔、提醒、微信、短信、沙箱、网页、贴吧和模拟世界都是独立器官。微信与短信没有主备关系；她可以只用一个、同时用两个、写不同内容，失败不会自动改道。画笔可接 GPT-compatible 或 NovelAI；未配置时会画一张本地 SVG 抽象画。
 - **安全的手和眼睛**：应用镜像内置 bubblewrap，用户可在页面随时启动/停止命令；默认无网络、清空环境，只开放工作区和独立家目录，不需要额外沙箱镜像、Docker socket 或宿主路径。它使用与宿主同内核的 Linux namespace，不是独立虚拟机；内核不支持时明确失败，绝不回退宿主 shell。为避免继承外层容器进程环境及受限 procfs，命令使用独立 PID namespace 和空白 `/proc`，不支持 `ps` 等 procfs 进程查看。文件操作有目录、符号链接、容量和输出边界。网页读取走 IPv4 优先、公开地址校验、重定向和大小限制；贴吧默认关闭，公开浏览与账号能力分开，登录态加密保存，回帖/点赞/签到需要明确动作，不识别或绕过验证码。
-- **低 token**：不用 embedding；按关键词和记忆显著度召回最多 4 条；近期对话最多 8 条；稳定人格前缀与短动态状态分开；单轮输出默认 700 tokens，工具最多 3 轮；后台默认每小时才允许一次自主思考。醒来、入睡和每日日记时间可在页面设置，默认 08:00–00:00；停机不补写历史日记。模拟世界按天稳定生成，每轮最多观察一次并压缩进上下文，不额外调用模型。
+- **低 token 与向量记忆**：默认零外部请求使用本地哈希 n-gram 向量召回；配置可选 Embedding 接口后，后台单飞滴灌补齐远端语义向量并与本地空间分开计算。结合重要性与显著度召回最相关的记忆；近期对话精简去重，稳定人格前缀与短动态状态分开；单轮输出默认 700 tokens，工具轮数有上限并带防死循环收尾；后台默认每小时才允许一次自主思考。醒来、入睡和每日日记时间可在页面设置，默认 08:00–00:00；停机不补写历史日记。模拟世界按天稳定生成，每轮最多观察一次并压缩进上下文，不额外调用模型。
 - **可看见、可验证**：保留纸张视觉、导航、抽屉和作品墙样式，聊天、内心、人设、真实投递、沙箱文件与贴吧管理均连接新版真实接口。没有实际能力的控件不会保留成空按钮；作品墙展示真实画作，不伪造留言或点赞。
 - **云端边界**：独立 Node 24 服务，带登录、短期内存会话、基础限速、同源写操作校验、安全响应头、Docker 最小权限配置。默认只监听 `127.0.0.1`；Compose 也只映射到本机。只有明确接受明文 HTTP 风险时，才直接把管理端口开放到公网。
 
@@ -31,7 +31,7 @@ npm run dev
 
 ### 页面配置与部署环境
 
-- 模型、人格名字/称呼、时区、自主思考、醒来/入睡/日记时间、GPT/NAI 画笔、网页搜索和短信均可在页面保存。环境变量提供首次默认值，**页面保存后以 SQLite 中的运行时值为准**，重启仍然保留，下一轮请求真实生效。
+- 模型（含可选备用模型与推理强度）、人格提示词、时区、自主思考、醒来/入睡/日记时间、GPT/NAI 画笔、网页搜索、表情、向量服务、timelynotify、WebDAV 和贴吧均可在页面保存。名字与称呼取首次 `PERSONA_NAME` / `RELATIONSHIP_NAME`（页面只读展示）。环境变量提供首次默认值，**页面保存后以 SQLite 中的运行时值为准**，重启仍然保留，下一轮请求真实生效。备用模型需地址、名称、密钥填全才参与接管，只填一部分时视为未启用备用，不影响主模型调用。
 - `HOST`、`PORT`、`DATA_DIR`、`ADMIN_PASSWORD`、`SETTINGS_KEY`、`COOKIE_SECURE` 属于部署边界，需要修改部署环境并重启；沙箱不需要额外镜像、宿主工作目录或容器控制面，工作区、联网、容量和超时的运行时开关可在页面修改，但不能绕过隔离。
 - 密钥使用 AES-256-GCM 加密，接口和页面只显示是否已保存，绝不回显明文。密钥输入留空表示沿用，勾选对应的“清除”才会删除。地址改变后的模型测试不会自动携带旧地址的密钥。
 - 没有 `SETTINGS_KEY` 或 `ADMIN_PASSWORD` 时禁止保存新密钥，不会退回 SQLite 明文。忘记或更换保护密钥后，需要重新填写相关服务密钥。
@@ -75,22 +75,30 @@ docker compose up -d --build
 | `IMAGE_ENGINE`, `IMAGE_BASE_URL`, `IMAGE_MODEL`, `IMAGE_API_KEY` | GPT-compatible 画笔 | `gpt`；未配置时本地 SVG |
 | `NAI_BASE_URL`, `NAI_MODEL`, `NAI_API_KEY`, `NAI_STEPS` | NovelAI-compatible 画笔 | 未配置 |
 | `WEB_SEARCH_API_KEY` | Tavily-compatible 公开网页搜索 | 未配置；网页打开仍可独立使用 |
-| `TIEBA_ENABLED` | 贴吧公开浏览与账号器官总开关；回帖等还需在维护页单独打开 | `false` |
+| `TIEBA_ENABLED` | 贴吧公开浏览与账号器官总开关；回帖许可与每日上限在 **系统 → 感官与世界** 单独设置 | `false` |
 | `SANDBOX_ENABLED` | 文件工作区首次默认开关；命令仍须使用 Linux 镜像内置 bubblewrap | `true` |
 | `SANDBOX_NETWORK`, `SANDBOX_SIZE_LIMIT_MB`, `SANDBOX_TIMEOUT_SECONDS` | 隔离命令网络、工作区容量上限和单条命令时限的首次默认值 | `false`, `512`, `600`；容量检测不冒充命令期间硬磁盘配额 |
 | `SMS_ENDPOINT`, `SMS_TOKEN` | 可选短信出站 POST webhook | 未配置时绝不发送 |
 | `SMS_INBOUND_TOKEN`, `SMS_INBOUND_SENDER` | 可选短信入站 webhook 凭证与发送方校验 | 未配置时拒绝入站 |
 
-短信适配器只向配置的 HTTPS/HTTP webhook 发送 `POST` JSON：`{"text":"消息正文","channel":"sms","intentId":"..."}`，token 放在 `Authorization: Bearer ...` 请求头，不拼进 URL。另可接收 `POST /api/sms/inbound`（`Authorization: Bearer SMS_INBOUND_TOKEN`，JSON 至少含 `text`、稳定 `eventId` 和毫秒时间戳 `receivedAt`，`sender` 用于可选来源校验）；`eventId` 必须唯一且稳定，`receivedAt` 与服务端偏差不能超过 24 小时。入站去重后进入短信对话并自然回短信。模型失败且尚未产生副作用时，可用同一 `eventId` 安全重试；已产生副作用但结果未确认时返回 `409`，保留处理记录并等待人工核对，绝不自动重放副作用。完成和过期收据会周期清理。
+短信适配器只向配置的 HTTPS/HTTP webhook 发送 `POST` JSON：`{"text":"消息正文","channel":"sms","intentId":"..."}`，token 放在 `Authorization: Bearer ...` 请求头，不拼进 URL。另可接收 `POST /api/sms/inbound`（`Authorization: Bearer SMS_INBOUND_TOKEN`，JSON 至少含 `text`、稳定 `eventId` 和毫秒时间戳 `receivedAt`，`sender` 用于可选来源校验）；`eventId` 必须唯一且稳定，`receivedAt` 与服务端偏差不能超过 24 小时。入站去重后进入短信对话并自然回短信。模型失败且尚未产生副作用时，可用同一 `eventId` 安全重试（后台也会按 `inbound_work` 保留待办并指数退避自动恢复，微信断流恢复同样依赖它）；已产生副作用但结果未确认时返回 `409`，保留处理记录并等待人工核对，绝不自动重放副作用。完成和过期收据会周期清理。
 
 网络断流记为 `unknown`，HTTP 非 2xx 记为 `failed`；两者都不会自动改发微信或自动重发。只有后续新的模型决定才能产生另一个渠道的动作。顶部“待处理事项”可人工核对入站、提醒和未知投递；明确“重新处理”可能再次产生现实动作，必须确认后才执行。提醒支持严格本地时间或带时区 ISO 时间，可选每日、每周、每月周期；周期完成一次才生成下一次，停机不补跑。贴吧凭证只在管理登录态下加密保存，前端不回显，验证码必须人工处理。
 
+## 命令行备份、恢复与离线模拟
+
+- 备份：`npm run backup`（或 `node scripts/backup.mjs --data-dir ./data --out ./backups`）。使用 `VACUUM INTO` 在线生成一致性快照并做 `integrity_check`，不阻塞运行中的服务。
+- 恢复：`node scripts/restore.mjs ./backups/life-xxx.sqlite --data-dir ./data --yes`（先停止服务；脚本会校验源文件完整性、把当前库自动备份到 `backups/pre-restore-*.sqlite`、再原子替换并清理旧 WAL）。检测到本地 3000 端口服务仍在运行时脚本会拒绝执行，除非显式 `--force`。
+- 离线人生模拟：`npm run simulate -- --days 7`。用假时钟与本地剧本模型在独立临时目录跑多天对话、记忆、情绪和日记，零外部网络请求，跑完自动清理。
+- 容器内同样可用：`docker compose exec little-life node scripts/backup.mjs --data-dir /data`。
+
 ## 结构
 
-- `src/domain.ts`：人格、情绪、需求与记忆显著度规则
-- `src/store.ts`：Node 原生 SQLite 持久化
-- `src/prompt.ts`、`src/llm.ts`：低 token 上下文与模型适配
-- `src/life.ts`：串行生命循环、对话与自主思考
+- `src/domain.ts`：人格、多层情绪半衰期、真实回合想念/赌气、亲密度双向漂移与记忆显著度
+- `src/store.ts`：Node 原生 SQLite 持久化与记忆向量表
+- `src/memory-vectors.ts`：本地零成本哈希向量 + 可选远端 Embedding 后台滴灌混合检索
+- `src/prompt.ts`、`src/llm.ts`：低 token 上下文、SSE 流式与能力自学习模型网关
+- `src/life.ts`：对话/后台双泳道生命循环、防死循环收尾与视觉回执
 - `src/tools.ts`：记忆、情绪、画笔、提醒、隔离沙箱、网页/贴吧/世界观察和现实通道工具
 - `src/body/`：微信身体、短信通道、投递账本
 - `src/environment/`：GPT/NAI 画笔、SandboxHand、WebSense、TiebaSense、完整贴吧器官和 WorldSim

@@ -7,6 +7,7 @@ export interface AppConfig {
   workDir: string;
   artworkDir: string;
   publicDir: string;
+  assetDir?: string;
   adminPassword?: string;
   settingsKey?: string;
   cookieSecure: boolean;
@@ -79,6 +80,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     workDir: resolve(dataDir, 'workspace'),
     artworkDir: resolve(dataDir, 'artworks'),
     publicDir: resolve(import.meta.dirname, '../public'),
+    assetDir: resolve(import.meta.dirname, '../assets'),
     adminPassword: optional(env, 'ADMIN_PASSWORD'),
     settingsKey: optional(env, 'SETTINGS_KEY'),
     cookieSecure: env.COOKIE_SECURE?.trim().toLowerCase() === 'true',
@@ -106,8 +108,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ...(smsInboundSender ? { smsInboundSender } : {}),
     sandboxEnabled: env.SANDBOX_ENABLED?.trim().toLowerCase() !== 'false',
     sandboxNetwork: env.SANDBOX_NETWORK?.trim().toLowerCase() === 'true',
-    sandboxSizeLimitBytes: integerEnv(env, 'SANDBOX_SIZE_LIMIT_MB', 512, 0, 4_096) * 1024 * 1024,
-    sandboxTimeoutMs: integerEnv(env, 'SANDBOX_TIMEOUT_SECONDS', 600, 0, 3_600) * 1_000,
+    sandboxSizeLimitBytes: integerEnv(env, 'SANDBOX_SIZE_LIMIT_MB', 512, 1, 4_096) * 1024 * 1024,
+    sandboxTimeoutMs: integerEnv(env, 'SANDBOX_TIMEOUT_SECONDS', 600, 1, 3_600) * 1_000,
     ...(webSearchApiKey ? { webSearchApiKey } : {}),
     tiebaEnabled: env.TIEBA_ENABLED?.trim().toLowerCase() === 'true',
   };

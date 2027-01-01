@@ -12,7 +12,7 @@ export interface ChannelMessage {
 }
 
 export interface DeliveryResult {
-  status: Exclude<DeliveryStatus, 'pending' | 'sending' | 'unsaid'>;
+  status: Exclude<DeliveryStatus, 'pending' | 'sending'>;
   detail?: string;
   remoteId?: string;
 }

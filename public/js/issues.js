@@ -2,12 +2,13 @@ import { $, el, api, empty, timeText, toast, uiConfirm } from './core.js';
 
 export async function refreshIssues() {
   const box = $('issues-list');
+  box.dataset.full = '1';
   box.replaceChildren(el('p', '读取中…', 'hint'));
   try {
     const [issues, deliveries] = await Promise.all([api('/api/inbound/issues'), api('/api/deliveries')]);
     box.replaceChildren();
     const count = issues.inbound.length + issues.thoughts.length + deliveries.unresolved.length;
-    $('issues-count').hidden = !count;
+    $('issues-count').hidden = count === 0;
     $('issues-count').textContent = String(count);
     if (!count) empty(box, '没有待核对的现实动作。');
     for (const item of issues.inbound) {
@@ -18,7 +19,8 @@ export async function refreshIssues() {
       done.onclick = () => void resolve('/api/inbound/resolve', { eventKey: item.eventKey, action: 'done' }, '确认这条入站已人工核对，不再处理？');
       const retry = el('button', '明确重新处理', 'btn ghost small');
       retry.onclick = () => void resolve('/api/inbound/resolve', { eventKey: item.eventKey, action: 'retry' }, '明确重新处理可能再次执行工具或发送消息；确认已核对现实结果，仍要重新处理？');
-      card.append(done, retry);
+      done.type = 'button'; retry.type = 'button';
+      const row = el('div', undefined, 'actions'); row.append(done, retry); card.append(row);
       box.append(card);
     }
     for (const item of issues.thoughts) {
@@ -28,18 +30,22 @@ export async function refreshIssues() {
       done.onclick = () => void resolve(`/api/thoughts/${encodeURIComponent(item.id)}/resolve`, { action: 'done' }, '确认提醒已人工处理并完成？');
       const retry = el('button', '明确重新处理', 'btn ghost small');
       retry.onclick = () => void resolve(`/api/thoughts/${encodeURIComponent(item.id)}/resolve`, { action: 'retry' }, '重新处理可能再次执行现实动作；确认已核对，仍要继续？');
-      card.append(done, retry);
+      done.type = 'button'; retry.type = 'button';
+      const row = el('div', undefined, 'actions'); row.append(done, retry); card.append(row);
       box.append(card);
     }
     for (const item of deliveries.unresolved) {
       const card = el('article', undefined, 'entry');
       card.append(el('div', `${item.channel === 'sms' ? '短信' : '微信'}投递 ${item.status}：${item.text}`, 'entry-body'));
       card.append(el('div', item.detail || '请人工核对真实渠道结果', 'entry-time'));
-      for (const [action, label] of [['sent', '确认已送达'], ['failed', '确认未送达'], ['unsaid', '放弃这条投递']]) {
+      const row = el('div', undefined, 'actions');
+      for (const [action, label] of [['sent', '确认已送达'], ['failed', '确认未送达'], ['unsaid', '放弃投递']]) {
         const button = el('button', label, 'btn ghost small');
-        button.onclick = () => void resolve(`/api/deliveries/${encodeURIComponent(item.id)}/resolve`, { status: action }, `${label}？这里只修改账本，不会重新发送。`);
-        card.append(button);
+        button.type = 'button';
+        button.onclick = () => void resolve(`/api/deliveries/${encodeURIComponent(item.id)}/resolve`, { status: action }, `${label}？这里只更新账本记录，不会重发。`);
+        row.append(button);
       }
+      card.append(row);
       box.append(card);
     }
   } catch (error) { empty(box, `读取失败：${error.message}`); }

@@ -68,6 +68,10 @@ export class DeliveryLedger {
     } catch (error) {
       result = { status: 'failed', detail: detailOf(error) };
     }
+    // 微信主动发送门关闭（-14）时不硬撞：这句想说但没发出的话存成 unsaid，等她之后自己决定何时再说。
+    if (result.status === 'failed' && message.channel === 'wechat' && result.detail === 'DOOR_CLOSED') {
+      result = { status: 'unsaid', detail: '微信主动发送门暂时关闭，这句话先留在心里' };
+    }
     const record = this.store.finishDelivery(
       message.id,
       result.status,
@@ -97,16 +101,6 @@ export class DeliveryLedger {
   ): Promise<DeliveryRecord[]> {
     // 同一组多通道动作可以并行；任何一个失败都不会替另一个通道发消息。
     return Promise.all(messages.map((message) => this.deliver(message, signal, onEffectStart)));
-  }
-
-  async markUnsaid(id: string, reason: string): Promise<DeliveryRecord> {
-    const record = this.store.finishDelivery(id, 'unsaid', reason.slice(0, 240), this.now());
-    this.store.appendEvent(
-      'delivery_unsaid',
-      JSON.stringify({ id: record.id, channel: record.channel, text: record.text, detail: record.detail }),
-      record.updatedAt,
-    );
-    return record;
   }
 
   list(channel?: ChannelName, limit = 100): DeliveryRecord[] {

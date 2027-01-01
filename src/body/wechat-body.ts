@@ -233,12 +233,10 @@ export class WechatBody {
   }
 
   private clearSession(): void {
-    const account = this.session?.account;
     this.session = undefined;
     this.store.setSetting('wechat:session', null);
     this.store.setSetting('wechat:account', null);
-    if (account) this.store.setSetting(`wechat:contacts:${account}`, null);
-    if (account) this.store.setSetting(`wechat:cursor:${account}`, null);
+    // 保留已批准联系人与游标：重新扫码（同账号）后无需对方再发一条消息才能恢复联系。
   }
 
   private saveContacts(contacts: WechatStoredContact[]): void {

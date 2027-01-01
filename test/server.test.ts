@@ -18,7 +18,7 @@ class ReplyModel implements Model {
   }
 }
 
-test('HTTP 登录、同源写操作校验、受保护状态和聊天闭环', async (t) => {
+test('HTTP 登录、同源写操作校验、受保护状态和真实入站闭环', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'little-life-http-'));
   const now = Date.UTC(2026, 0, 1, 12);
   const accessValue = `${now}-local-test-access`;
@@ -151,7 +151,7 @@ test('HTTP 登录、同源写操作校验、受保护状态和聊天闭环', asy
   assert.equal((await fetch(`${origin}/js/../src/server.ts`)).status, 404);
   assert.equal((await fetch(`${origin}/api/works/${artworkId}`)).status, 401);
   const wall = await fetch(`${origin}/wall`, { headers: { cookie } });
-  assert.match(await wall.text(), /她的作品墙/);
+  assert.match(await wall.text(), /她的朋友圈/);
   const qrStatus = await fetch(`${origin}/api/wechat/status`, { headers: { cookie } });
   const qrPayload = await qrStatus.json() as { qr?: string; qrData?: string };
   assert.equal(qrPayload.qr, undefined);
@@ -265,13 +265,14 @@ test('HTTP 登录、同源写操作校验、受保护状态和聊天闭环', asy
   });
   assert.equal(csrfRejected.status, 403);
 
-  const chat = await fetch(`${origin}/api/chat`, {
-    method: 'POST',
-    headers: { cookie, 'content-type': 'application/json', 'x-life-request': '1' },
-    body: JSON.stringify({ text: '今天有点冷' }),
-  });
-  assert.equal(chat.status, 200);
-  assert.equal((await chat.json() as { text: string }).text, '我听见了。');
+  for (const path of ['/api/think', '/api/chat', '/api/tieba/action']) {
+    const removedEndpoint: Response = await fetch(`${origin}${path}`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json', 'x-life-request': '1' },
+      body: JSON.stringify({ text: '不应执行', action: 'reply' }),
+    });
+    assert.equal(removedEndpoint.status, 404, path);
+  }
 
   store.saveInboundWork({ eventKey: 'sms:manual', source: 'sms', text: '待人工核对', media: [] });
   store.claimInbound('sms:manual', 'owner', now);

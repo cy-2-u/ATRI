@@ -206,7 +206,7 @@ export class WechatClient {
           throw new WechatError(
             `微信接口拒绝请求（HTTP ${response.status}，ret ${String(code)}）`,
             false,
-            Number(code) === -14,
+            false,
             Number(code),
           );
         }
@@ -222,7 +222,7 @@ export class WechatClient {
         // 拒绝码随错误走：此前一律报「微信接口拒绝请求」，主动推送被
         // 拒（ret -14）与其它拒绝在管理页和她的材料里长得一模一样，
         // 24 条失败的主动气泡被当成了偶发。
-        throw new WechatError(`微信接口拒绝请求（ret ${String(code)}）`, false, code === -14, code);
+        throw new WechatError(`微信接口拒绝请求（ret ${String(code)}）`, false, false, Number(code));
       return value;
     } catch (error) {
       if (error instanceof WechatError) throw error;

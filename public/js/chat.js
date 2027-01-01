@@ -1,6 +1,6 @@
-import { $, el, enc, api, empty, timeText, MOOD_LABELS, confirmButton, toast, uiConfirm } from './core.js';
+import { $, el, api, empty, timeText, MOOD_LABELS, toast, uiConfirm } from './core.js';
 
-let chatSignature = '';
+let chatSignature = null;
 let lastState = null;
 let loginPoll = 0;
 
@@ -9,7 +9,7 @@ export async function refreshStatus() {
   lastState = state;
   renderState(state, eventData.events);
   renderMemories(memories.memories);
-  await refreshIssues(state.deliveries.unresolved);
+  refreshIssueBadge(state.deliveries.unresolved);
   return { ...state, events: eventData.events, memories: memories.memories };
 }
 
@@ -20,32 +20,57 @@ function renderState(data, events) {
   $('chat-head-sub').textContent = latestWorld ? '身边的生活仍在继续' : '在这里，过自己的日子';
   $('chat-head-state').textContent = MOOD_LABELS[self.mood.emotion] || self.mood.emotion;
   const box = $('self-chips');
+  const expandedLabels = new Set([...box.querySelectorAll('.her-card.expanded .her-card-label')].map((n) => n.textContent));
   box.replaceChildren();
   const makeCard = (label, brief) => {
-    const card = el('div', undefined, 'her-card');
+    const card = el('div', undefined, `her-card${expandedLabels.has(label) ? ' expanded' : ''}`);
     const head = el('div', undefined, 'her-card-head');
     head.append(el('span', label, 'her-card-label'), el('span', brief, 'her-card-brief'));
     card.append(head);
     card.addEventListener('click', () => card.classList.toggle('expanded'));
     return card;
   };
-  const mood = makeCard('心里', `${Math.round(self.mood.intensity * 100)}%`);
+  const heart = data.heart;
+  if (heart && (heart.urge > 0.35 || heart.pout > 0.2 || heart.hoursSinceContact < 0.5)) {
+    const moodNote = heart.pout > 0.45 ? `连续主动找了你 ${heart.unreciprocatedTurns} 次还没被接住，有点小情绪` : heart.pout > 0.2 ? '上次主动找你还没得到回应，有点在意' : heart.urge > 0.62 ? '挺想找你说话的' : heart.urge > 0.35 ? '有点惦记你' : '刚说过话，心里踏实';
+    const heartCard = makeCard('此刻心思', heart.pout > 0.2 ? '有点委屈' : heart.urge > 0.5 ? '想念你' : '踏实');
+    heartCard.classList.add('heart-note-card');
+    heartCard.append(el('p', moodNote, 'her-prose'));
+    box.append(heartCard);
+  }
+  const mood = makeCard('心里', `${MOOD_LABELS[self.mood.emotion] || self.mood.emotion} ${Math.round(self.mood.intensity * 100)}%`);
   mood.append(el('p', self.mood.reason || '心里挺平静的。', 'her-prose'));
   const bar = el('div', undefined, 'mood-bar');
   const fill = el('div', undefined, 'mood-fill');
   fill.style.width = `${Math.round(self.mood.intensity * 100)}%`;
   bar.append(fill);
   mood.append(bar);
+  const layers = Object.entries(heart?.feelings || {}).filter(([, layer]) => layer && layer.intensity >= 0.04).sort((a, b) => b[1].intensity - a[1].intensity);
+  if (layers.length > 1) {
+    const chips = el('div', undefined, 'feeling-chips');
+    for (const [emotion, layer] of layers.slice(0, 4)) chips.append(el('span', `${MOOD_LABELS[emotion] || emotion} ${Math.round(layer.intensity * 100)}%`, 'feeling-chip'));
+    mood.append(chips);
+  }
   box.append(mood);
   const doing = makeCard('正在过', '自己的日常');
   doing.append(el('p', latestWorld?.content || '今天还没有观察到新的环境。', 'her-prose'));
+  const socialRows = (data.recentLife || []).filter((event) => event.kind === 'social').slice(-2);
+  for (const row of socialRows) doing.append(el('p', row.content, 'mood-because social-snippet'));
   box.append(doing);
+  const unsaidList = data.unsaid || [];
+  if (unsaidList.length) {
+    const unsaidCard = makeCard('没说出口的话', `${unsaidList.length} 条`);
+    for (const item of unsaidList.slice(0, 3)) unsaidCard.append(el('p', `「${item.text}」`, 'her-prose unsaid-line'));
+    unsaidCard.append(el('p', '门暂时关着或没发出去的话会先留在心里，不会硬撞也不会偷偷改发别的渠道。', 'mood-because'));
+    box.append(unsaidCard);
+  }
   const needs = makeCard('需要', `亲近 ${Math.round(self.needs.connection * 100)}%`);
   const names = { connection: '亲近', curiosity: '好奇', autonomy: '自主', rest: '休息' };
   for (const [key, value] of Object.entries(self.needs)) needs.append(el('p', `${names[key] || key} ${Math.round(value * 100)}%`, 'mood-because'));
   box.append(needs);
   const relation = makeCard('牵挂', `在意 ${Math.round(self.closeness * 100)}%`);
-  relation.append(el('p', `熟悉度 ${Math.round(self.closeness * 100)}% · 记住 ${data.memoryCount} 件事`, 'her-prose'));
+  const targetText = data.notes?.topics ? `最近聊：${data.notes.topics.slice(0, 60)}` : '';
+  relation.append(el('p', `熟悉度 ${Math.round(self.closeness * 100)}% · 记住 ${data.memoryCount} 件事${targetText ? `\n${targetText}` : ''}`, 'her-prose'));
   box.append(relation);
   $('connection-text').textContent = data.modelConfigured ? '她在生活里' : '模型尚未配置';
   renderMessages(events, self.name);
@@ -60,7 +85,7 @@ function renderMessages(events, name) {
   chatSignature = signature;
   box.replaceChildren();
   if (!rows.length) {
-    box.append(el('p', `${name}今天醒着。随便说点什么，不必先想好话题。`, 'empty'));
+    box.append(el('p', `${name}今天醒着。她会在微信或短信里和你说话，这里只记录真实发生的交流。`, 'empty'));
     return;
   }
   for (const event of rows) {
@@ -82,62 +107,19 @@ function renderMemories(memories) {
   if (relation) relation.title = memories.map((memory) => memory.body).join('\n');
 }
 
-const issueKey = (item) => `${item.id}:${item.status}:${item.detail || ''}`;
-function issuesSeen() {
-  try { return new Set(JSON.parse(localStorage.getItem('issuesSeen') || '[]')); } catch { return new Set(); }
-}
 export function markIssuesSeen() {
-  try { localStorage.setItem('issuesSeen', JSON.stringify((lastState?.deliveries.unresolved || []).map(issueKey))); } catch { /* 红点继续保留 */ }
+  // 红点表示“现实里仍未处理的事项数”，人工核对清除后才消失，不用本地已读状态伪造清零。
 }
-export async function refreshIssues(items) {
-  const list = items || (await api('/api/state')).deliveries.unresolved;
-  const seen = issuesSeen();
-  const unseen = list.filter((item) => !seen.has(issueKey(item)));
-  $('issues-count').hidden = !unseen.length;
-  $('issues-count').textContent = String(unseen.length);
-  const box = $('issues-list');
-  box.replaceChildren();
-  if (!list.length) return empty(box, '没有待处理的事项。发送失败或结果不确定时会停在这里。');
-  for (const item of list) {
-    const card = el('div', undefined, 'entry');
-    card.append(el('div', item.text, 'entry-body'));
-    card.append(el('div', `${item.channel === 'wechat' ? '微信' : '短信'} · ${item.status === 'failed' ? '发送失败' : '发送结果未知'}${item.detail ? ` · ${item.detail}` : ''} · ${timeText(item.updatedAt)}`, 'entry-time'));
-    const row = el('div', undefined, 'actions');
-    const statuses = item.status === 'failed' ? ['failed'] : ['sent', 'failed'];
-    for (const status of statuses) {
-      row.append(confirmButton(status === 'sent' ? '确认已送达' : '确认未送达', '确定这样处理？', async () => {
-        await api(`/api/deliveries/${enc(item.id)}/resolve`, { method: 'POST', body: { status } });
-        toast('只更新现实记录，不会重发。');
-        await refreshStatus();
-      }));
-    }
-    card.append(row);
-    box.append(card);
-  }
+export function refreshIssueBadge(items) {
+  const count = (items || lastState?.deliveries.unresolved || []).length;
+  $('issues-count').hidden = count === 0;
+  $('issues-count').textContent = String(count);
+}
+export function resetIssuesList() {
+  $('issues-list').dataset.full = '';
 }
 
 export function bindChatDrawers() {
-  $('chat-form').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const input = $('chat-input');
-    const text = input.value.trim();
-    if (!text || $('chat-send').disabled) return;
-    $('chat-send').disabled = true;
-    try {
-      await api('/api/chat', { method: 'POST', body: { text } });
-      input.value = '';
-      await refreshStatus();
-    } catch (error) { toast(error.message, true); } finally { $('chat-send').disabled = false; input.focus(); }
-  });
-  $('chat-input').addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); $('chat-form').requestSubmit(); }
-  });
-  $('think-now').addEventListener('click', async () => {
-    const button = $('think-now');
-    button.disabled = true;
-    try { await api('/api/think', { method: 'POST', body: {} }); toast('她刚刚有了一段自己的时间。'); await refreshStatus(); }
-    catch (error) { toast(error.message, true); } finally { button.disabled = false; }
-  });
   $('wechat-login').addEventListener('click', async () => {
     try { await api('/api/wechat/login', { method: 'POST', body: {} }); toast('正在获取二维码…'); await refreshWechatDrawer(); }
     catch (error) { toast(error.message, true); }
@@ -156,6 +138,9 @@ export async function refreshWechatDrawer() {
   try {
     const [status, contactData] = await Promise.all([api('/api/wechat/status'), api('/api/wechat/contacts')]);
     $('wechat-status').replaceChildren(el('span', `${status.status || '未接入'}${status.doorClosed ? '（暂时关闭）' : ''}`, 'row-title'));
+    const loggedIn = Boolean(status.status && !['未接入', '未登录', 'offline', 'disconnected', 'logged_out'].includes(status.status));
+    const logoutButton = $('wechat-logout');
+    if (logoutButton) { logoutButton.hidden = !loggedIn; logoutButton.disabled = !loggedIn; }
     const qr = $('wechat-qr');
     const source = status.qrData || '';
     qr.hidden = !source;

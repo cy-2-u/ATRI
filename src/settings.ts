@@ -1,11 +1,13 @@
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 import type { AppConfig } from './config.js';
 import type { Store } from './store.js';
+import { DEFAULT_PERSONA_PROMPT } from './defaults.js';
 
 export interface RuntimeConfig {
   timeZone: string;
   personaName: string;
   relationshipName: string;
+  personaPrompt: string;
   autonomousEnabled: boolean;
   wakeTime: string;
   sleepTime: string;
@@ -13,10 +15,18 @@ export interface RuntimeConfig {
   modelBaseUrl: string;
   modelApiKey?: string;
   modelName?: string;
+  fallbackBaseUrl?: string;
+  fallbackApiKey?: string;
+  fallbackModelName?: string;
+  fallbackTimeoutMs: number;
   modelTimeoutMs: number;
+  reasoningEffort?: string;
   maxTokens: number;
   maxToolRounds: number;
   autonomousIntervalMs: number;
+  embeddingBaseUrl?: string;
+  embeddingModel?: string;
+  embeddingApiKey?: string;
   imageEngine: 'gpt' | 'nai';
   imageBaseUrl?: string;
   imageApiKey?: string;
@@ -28,6 +38,13 @@ export interface RuntimeConfig {
   webSearchApiKey?: string;
   smsEndpoint?: string;
   smsToken?: string;
+  smsProvider: 'webhook' | 'timelynotify';
+  notifyUrl?: string;
+  notifyDeviceKey?: string;
+  notifyTitle: string;
+  webdavUrl?: string;
+  webdavUser?: string;
+  webdavPassword?: string;
   smsInboundToken?: string;
   smsInboundSender?: string;
   sandboxEnabled: boolean;
@@ -35,9 +52,10 @@ export interface RuntimeConfig {
   sandboxSizeLimitBytes: number;
   sandboxTimeoutMs: number;
   tiebaEnabled: boolean;
+  tiebaDailyReplyLimit: number;
 }
 
-type SecretName = 'modelApiKey' | 'imageApiKey' | 'naiApiKey' | 'webSearchApiKey' | 'smsToken' | 'smsInboundToken';
+type SecretName = 'modelApiKey' | 'fallbackApiKey' | 'embeddingApiKey' | 'imageApiKey' | 'naiApiKey' | 'webSearchApiKey' | 'smsToken' | 'smsInboundToken' | 'notifyDeviceKey' | 'webdavPassword';
 type PublicRuntimeConfig = Omit<RuntimeConfig, SecretName> & Record<`has${Capitalize<SecretName>}`, boolean>;
 
 interface ProtectedBlob {
@@ -49,13 +67,14 @@ interface ProtectedBlob {
 }
 
 const SECRETS: readonly SecretName[] = [
-  'modelApiKey', 'imageApiKey', 'naiApiKey', 'webSearchApiKey', 'smsToken', 'smsInboundToken',
+  'modelApiKey', 'fallbackApiKey', 'embeddingApiKey', 'imageApiKey', 'naiApiKey', 'webSearchApiKey', 'smsToken', 'smsInboundToken', 'notifyDeviceKey', 'webdavPassword',
 ];
 const FIELDS = new Set([
-  'timeZone', 'personaName', 'relationshipName', 'autonomousEnabled', 'wakeTime', 'sleepTime', 'diaryTime', 'modelBaseUrl', 'modelApiKey',
-  'modelName', 'modelTimeoutMs', 'maxTokens', 'maxToolRounds', 'autonomousIntervalMs', 'imageEngine',
+  'timeZone', 'personaName', 'relationshipName', 'personaPrompt', 'autonomousEnabled', 'wakeTime', 'sleepTime', 'diaryTime', 'modelBaseUrl', 'modelApiKey',
+  'modelName', 'fallbackBaseUrl', 'fallbackApiKey', 'fallbackModelName', 'fallbackTimeoutMs', 'modelTimeoutMs', 'reasoningEffort', 'maxTokens', 'maxToolRounds', 'autonomousIntervalMs', 'embeddingBaseUrl', 'embeddingModel', 'embeddingApiKey', 'imageEngine',
   'imageBaseUrl', 'imageApiKey', 'imageModel', 'naiBaseUrl', 'naiApiKey', 'naiModel', 'naiSteps',
-  'webSearchApiKey', 'smsEndpoint', 'smsToken', 'smsInboundToken', 'smsInboundSender', 'tiebaEnabled',
+  'webSearchApiKey', 'smsEndpoint', 'smsToken', 'smsInboundToken', 'smsInboundSender', 'smsProvider', 'notifyUrl', 'notifyDeviceKey', 'notifyTitle',
+  'webdavUrl', 'webdavUser', 'webdavPassword', 'tiebaEnabled', 'tiebaDailyReplyLimit',
   'sandboxEnabled', 'sandboxNetwork', 'sandboxSizeLimitBytes', 'sandboxTimeoutMs',
   ...SECRETS.map((name) => `clear${name[0]!.toUpperCase()}${name.slice(1)}`),
 ]);
@@ -111,6 +130,7 @@ export function validateRuntimeConfig(value: RuntimeConfig): RuntimeConfig {
     timeZone: timeZone(value.timeZone),
     personaName: text(value.personaName, '名字', 40) ?? '',
     relationshipName: text(value.relationshipName, '称呼', 40) ?? '',
+    personaPrompt: text(value.personaPrompt, '人格提示词', 16_000) ?? '',
     autonomousEnabled: bool(value.autonomousEnabled, '自主思考开关'),
     wakeTime: clock(value.wakeTime, '醒来时间'),
     sleepTime: clock(value.sleepTime, '入睡时间'),
@@ -118,10 +138,22 @@ export function validateRuntimeConfig(value: RuntimeConfig): RuntimeConfig {
     modelBaseUrl: url(value.modelBaseUrl, '模型地址', false) ?? '',
     ...(value.modelApiKey ? { modelApiKey: text(value.modelApiKey, '模型密钥', 16_384) } : {}),
     ...(value.modelName ? { modelName: text(value.modelName, '模型名称', 200) } : {}),
+    ...(value.fallbackBaseUrl ? { fallbackBaseUrl: url(value.fallbackBaseUrl, '备用模型地址') } : {}),
+    ...(value.fallbackApiKey ? { fallbackApiKey: text(value.fallbackApiKey, '备用模型密钥', 16_384) } : {}),
+    ...(value.fallbackModelName ? { fallbackModelName: text(value.fallbackModelName, '备用模型名称', 200) } : {}),
+    fallbackTimeoutMs: integer(value.fallbackTimeoutMs, '备用模型超时', 5_000, 120_000),
     modelTimeoutMs: integer(value.modelTimeoutMs, '模型超时', 5_000, 120_000),
+    ...(value.reasoningEffort && value.reasoningEffort !== 'off' && value.reasoningEffort !== ''
+      ? ['low', 'medium', 'high'].includes(value.reasoningEffort)
+        ? { reasoningEffort: value.reasoningEffort }
+        : (() => { throw new TypeError('推理强度只能是 low、medium 或 high'); })()
+      : {}),
     maxTokens: integer(value.maxTokens, '输出 tokens', 128, 2_048),
     maxToolRounds: integer(value.maxToolRounds, '工具轮数', 0, 5),
     autonomousIntervalMs: integer(value.autonomousIntervalMs, '自主思考间隔', 15 * 60_000, 1_440 * 60_000),
+    ...(value.embeddingBaseUrl ? { embeddingBaseUrl: url(value.embeddingBaseUrl, '向量服务地址') } : {}),
+    ...(value.embeddingModel ? { embeddingModel: text(value.embeddingModel, '向量模型名称', 200) } : {}),
+    ...(value.embeddingApiKey ? { embeddingApiKey: text(value.embeddingApiKey, '向量服务密钥', 16_384) } : {}),
     imageEngine: value.imageEngine === 'gpt' || value.imageEngine === 'nai' ? value.imageEngine : (() => { throw new TypeError('画笔引擎只能是 gpt 或 nai'); })(),
     ...(value.imageBaseUrl ? { imageBaseUrl: url(value.imageBaseUrl, 'GPT 画笔地址') } : {}),
     ...(value.imageApiKey ? { imageApiKey: text(value.imageApiKey, 'GPT 画笔密钥', 16_384) } : {}),
@@ -133,6 +165,13 @@ export function validateRuntimeConfig(value: RuntimeConfig): RuntimeConfig {
     ...(value.webSearchApiKey ? { webSearchApiKey: text(value.webSearchApiKey, '网页搜索密钥', 16_384) } : {}),
     ...(value.smsEndpoint ? { smsEndpoint: url(value.smsEndpoint, '短信出站地址') } : {}),
     ...(value.smsToken ? { smsToken: text(value.smsToken, '短信出站密钥', 16_384) } : {}),
+    smsProvider: value.smsProvider === 'timelynotify' || value.smsProvider === 'webhook' ? value.smsProvider : (() => { throw new TypeError('短信服务类型只能是 webhook 或 timelynotify'); })(),
+    ...(value.notifyUrl ? { notifyUrl: url(value.notifyUrl, 'timelynotify 地址') } : {}),
+    ...(value.notifyDeviceKey ? { notifyDeviceKey: text(value.notifyDeviceKey, 'timelynotify Device Key', 16_384) } : {}),
+    notifyTitle: text(value.notifyTitle, 'timelynotify 标题', 120) ?? '',
+    ...(value.webdavUrl ? { webdavUrl: url(value.webdavUrl, 'WebDAV 地址') } : {}),
+    ...(value.webdavUser ? { webdavUser: text(value.webdavUser, 'WebDAV 用户名', 200) } : {}),
+    ...(value.webdavPassword ? { webdavPassword: text(value.webdavPassword, 'WebDAV 密码', 16_384) } : {}),
     ...(value.smsInboundToken ? { smsInboundToken: text(value.smsInboundToken, '短信入站密钥', 16_384) } : {}),
     ...(value.smsInboundSender ? { smsInboundSender: text(value.smsInboundSender, '短信发送方', 200) } : {}),
     sandboxEnabled: bool(value.sandboxEnabled, '工作区开关'),
@@ -140,6 +179,7 @@ export function validateRuntimeConfig(value: RuntimeConfig): RuntimeConfig {
     sandboxSizeLimitBytes: integer(value.sandboxSizeLimitBytes, '工作区容量', 1024 * 1024, 4 * 1024 * 1024 * 1024),
     sandboxTimeoutMs: integer(value.sandboxTimeoutMs, '命令超时', 1_000, 3_600_000),
     tiebaEnabled: bool(value.tiebaEnabled, '贴吧开关'),
+    tiebaDailyReplyLimit: integer(value.tiebaDailyReplyLimit ?? 2, '贴吧每日回帖次数', 0, 50),
   };
 }
 
@@ -148,6 +188,7 @@ export function initialRuntimeConfig(config: AppConfig): RuntimeConfig {
     timeZone: config.timeZone,
     personaName: config.personaName,
     relationshipName: config.relationshipName,
+    personaPrompt: DEFAULT_PERSONA_PROMPT,
     autonomousEnabled: true,
     wakeTime: '08:00',
     sleepTime: '00:00',
@@ -155,6 +196,7 @@ export function initialRuntimeConfig(config: AppConfig): RuntimeConfig {
     modelBaseUrl: config.modelBaseUrl,
     ...(config.modelApiKey ? { modelApiKey: config.modelApiKey } : {}),
     ...(config.modelName ? { modelName: config.modelName } : {}),
+    fallbackTimeoutMs: config.modelTimeoutMs,
     modelTimeoutMs: config.modelTimeoutMs,
     maxTokens: config.maxTokens,
     maxToolRounds: config.maxToolRounds,
@@ -170,6 +212,8 @@ export function initialRuntimeConfig(config: AppConfig): RuntimeConfig {
     ...(config.webSearchApiKey ? { webSearchApiKey: config.webSearchApiKey } : {}),
     ...(config.smsEndpoint ? { smsEndpoint: config.smsEndpoint } : {}),
     ...(config.smsToken ? { smsToken: config.smsToken } : {}),
+    smsProvider: 'webhook',
+    notifyTitle: '来自小栖的短信',
     ...(config.smsInboundToken ? { smsInboundToken: config.smsInboundToken } : {}),
     ...(config.smsInboundSender ? { smsInboundSender: config.smsInboundSender } : {}),
     sandboxEnabled: config.sandboxEnabled !== false,
@@ -177,6 +221,7 @@ export function initialRuntimeConfig(config: AppConfig): RuntimeConfig {
     sandboxSizeLimitBytes: config.sandboxSizeLimitBytes ?? 512 * 1024 * 1024,
     sandboxTimeoutMs: config.sandboxTimeoutMs ?? 600_000,
     tiebaEnabled: config.tiebaEnabled === true,
+    tiebaDailyReplyLimit: 2,
   });
 }
 
@@ -205,7 +250,7 @@ export class RuntimeSettings {
     return {
       ...safe,
       protectedSecrets: Boolean(this.secret()),
-      secretProtection: this.secret() ? 'AES-256-GCM 加密保存；留空沿用，显式清除才删除' : '缺少 SETTINGS_KEY 或 ADMIN_PASSWORD，不能保存新密钥',
+      secretProtection: this.secret() ? 'AES-\u0032\u0035\u0036-GCM（scrypt 派生密钥）加密保存；留空沿用，显式清除才删除' : '缺少 SETTINGS_KEY 或 ADMIN_PASSWORD，不能保存新密钥',
     } as PublicRuntimeConfig & { protectedSecrets: boolean; secretProtection: string };
   }
 
@@ -228,10 +273,9 @@ export class RuntimeSettings {
         if (value === undefined || value === '') continue;
         if (!this.secret()) throw new Error('请先在服务环境中配置 SETTINGS_KEY 或 ADMIN_PASSWORD，再保存密钥');
         next[key] = text(value, key, 16_384);
-      } else next[key] = value === '' && !['modelName', 'imageBaseUrl', 'imageModel', 'naiBaseUrl', 'naiModel', 'smsEndpoint', 'smsInboundSender'].includes(key)
-        ? undefined : value;
+      } else next[key] = value;
     }
-    for (const key of ['modelName', 'imageBaseUrl', 'imageModel', 'naiBaseUrl', 'naiModel', 'smsEndpoint', 'smsInboundSender'])
+    for (const key of ['modelName', 'fallbackBaseUrl', 'fallbackModelName', 'reasoningEffort', 'embeddingBaseUrl', 'embeddingModel', 'imageBaseUrl', 'imageModel', 'naiBaseUrl', 'naiModel', 'smsEndpoint', 'smsInboundSender', 'notifyUrl', 'webdavUrl', 'webdavUser', 'webdavPassword'])
       if (patch[key] === '') delete next[key];
     const validated = validateRuntimeConfig(next as unknown as RuntimeConfig);
     const plain: Record<string, unknown> = {};
@@ -264,14 +308,33 @@ export class RuntimeSettings {
     return this.get();
   }
 
-  modelConfig(override?: { baseUrl?: string; apiKey?: string; model?: string }): { baseUrl: string; apiKey: string; model: string; timeoutMs: number } {
+  modelConfig(override?: { baseUrl?: string; apiKey?: string; model?: string }): { baseUrl: string; apiKey: string; model: string; timeoutMs: number; reasoningEffort?: string } {
     const config = this.current;
     const baseUrl = override?.baseUrl ?? config.modelBaseUrl;
     const apiKey = override?.apiKey !== undefined
       ? override.apiKey : baseUrl === config.modelBaseUrl ? config.modelApiKey ?? '' : '';
     const model = override?.model ?? config.modelName ?? '';
     if (!apiKey || !model) throw new Error('请先在系统 → 基础配置填写模型名称和 API 密钥');
-    return { baseUrl, apiKey, model, timeoutMs: config.modelTimeoutMs };
+    return { baseUrl, apiKey, model, timeoutMs: config.modelTimeoutMs, ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}) };
+  }
+
+  fallbackModelConfig(): { baseUrl: string; apiKey: string; model: string; timeoutMs: number } | undefined {
+    const { fallbackBaseUrl, fallbackApiKey, fallbackModelName, fallbackTimeoutMs } = this.current;
+    // 半配置时视为未启用备用，绝不因备用字段没填全而拖垮正常的主模型请求。
+    if (!fallbackBaseUrl || !fallbackApiKey || !fallbackModelName) return undefined;
+    return { baseUrl: fallbackBaseUrl, apiKey: fallbackApiKey, model: fallbackModelName, timeoutMs: fallbackTimeoutMs };
+  }
+
+  get fallbackIncomplete(): boolean {
+    const { fallbackBaseUrl, fallbackApiKey, fallbackModelName } = this.current;
+    return Boolean((fallbackBaseUrl || fallbackApiKey || fallbackModelName) && !this.fallbackModelConfig());
+  }
+
+  embeddingConfig(): { baseUrl: string; model: string; apiKey: string; timeoutMs: number } | undefined {
+    const { embeddingBaseUrl, embeddingModel, embeddingApiKey } = this.current;
+    if (!embeddingBaseUrl && !embeddingModel && !embeddingApiKey) return undefined;
+    if (!embeddingBaseUrl || !embeddingModel || !embeddingApiKey) throw new Error('远端向量服务需要同时填写地址、模型名称和 API 密钥；不用远端向量请留空使用本地向量');
+    return { baseUrl: embeddingBaseUrl, model: embeddingModel, apiKey: embeddingApiKey, timeoutMs: 20_000 };
   }
 
   private read(): RuntimeConfig {
