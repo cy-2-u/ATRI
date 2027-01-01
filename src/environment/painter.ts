@@ -1,5 +1,5 @@
 import { isPrivateHostLiteral, ipv4Fetch, publicIpv4Fetch } from '../net.js';
-import { sniffMediaMime } from '../body/wechat/media.js';
+import { isVisionMime, sniffMediaMime } from '../body/wechat/media.js';
 
 const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 const PAINT_TIMEOUT_MS = 120_000;
@@ -115,9 +115,9 @@ export class ImagePainter implements Painter {
         : undefined;
     if (!bytes?.length) throw new Error('画笔画出来一张空图');
     const mime = sniffMediaMime(bytes);
-    if (!mime?.startsWith('image/')) throw new Error('画笔画出来的东西不是图');
+    if (!mime || !isVisionMime(mime)) throw new Error('画笔画出来的东西不是图（只支持 PNG/JPEG/GIF/WebP）');
     if (bytes.length > IMAGE_MAX_BYTES) throw new Error('图片超过 5 MB 上限，发不出去');
-    return { bytes, ext: mime.slice('image/'.length), mime };
+    return { bytes, ext: mime === 'image/jpeg' ? 'jpg' : mime.slice('image/'.length), mime };
   }
 
   private async download(url: string, signal?: AbortSignal): Promise<Buffer> {

@@ -326,8 +326,18 @@ export class WechatBody {
         const cursor = this.readProtected<string>(cursorKey) ?? '';
         const result = await client.updates(cursor, signal);
         signal.throwIfAborted();
-        for (const [index, message] of (result.msgs ?? []).entries())
-          await this.receiveOne(message, cursor, index, client);
+        for (const [index, message] of (result.msgs ?? []).entries()) {
+          try {
+            await this.receiveOne(message, cursor, index, client);
+          } catch (error) {
+            // 登录过期必须中止并重新扫码；单条消息入队/下载异常不能阻断游标推进，否则该批会被无限重拉、后续消息全部卡死。
+            if (error instanceof WechatError && error.expired) throw error;
+            this.deps.onError?.(error);
+            try {
+              this.store.appendEvent('wechat_ingest_error', (error instanceof Error ? error.message : '消息入队失败').slice(0, 240), this.now());
+            } catch { /* 记录失败不影响游标推进 */ }
+          }
+        }
         if (typeof result.get_updates_buf === 'string') this.writeProtected(cursorKey, result.get_updates_buf);
         this.state = { ...this.state, status: '已连接', lastPollAt: this.now() };
         if (result.msgs?.length) {

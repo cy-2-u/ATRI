@@ -574,7 +574,7 @@ export class Store {
     const safeLimit = safeLimitValue(limit, 100, 200);
     const rows = this.db.prepare(`
       SELECT id,thought,due_at,created_at,repeat_rule FROM scheduled_thoughts
-      WHERE completed_at IS NULL AND uncertain_at IS NULL ORDER BY due_at LIMIT ?
+      WHERE completed_at IS NULL AND uncertain_at IS NULL AND claimed_by IS NULL ORDER BY due_at LIMIT ?
     `).all(safeLimit) as unknown as ScheduleRow[];
     return rows.map((row) => ({
       id: row.id,
@@ -589,7 +589,7 @@ export class Store {
     const safeLimit = safeLimitValue(limit, 12, 100);
     const rows = this.db.prepare(`
       SELECT id,thought,due_at,created_at,repeat_rule FROM scheduled_thoughts
-      WHERE completed_at IS NULL AND uncertain_at IS NULL AND due_at<=? ORDER BY due_at LIMIT ?
+      WHERE completed_at IS NULL AND uncertain_at IS NULL AND claimed_by IS NULL AND due_at<=? ORDER BY due_at LIMIT ?
     `).all(now, safeLimit) as unknown as ScheduleRow[];
     return rows.map((row) => ({
       id: row.id,
@@ -645,7 +645,9 @@ export class Store {
   }
 
   cancelThought(id: string, at = this.now()): boolean {
-    return this.completeThought(id, at);
+    // 已被认领、正在执行的提醒不能被取消，避免一边执行一边报“已放下”。
+    return Number(this.db.prepare(`UPDATE scheduled_thoughts SET completed_at=?,claimed_by=NULL,claimed_at=NULL,last_error=NULL
+      WHERE id=? AND completed_at IS NULL AND claimed_by IS NULL`).run(at, id).changes) > 0;
   }
 
   recoverThoughtClaims(at = this.now()): number {
@@ -935,20 +937,57 @@ export class Store {
   dailyRelationFacts(dayStart: number, dayEnd: number): { userTurns: number; reciprocalTurns: number; herInitiatives: number; answeredInitiatives: number } {
     const rows = this.db.prepare("SELECT kind,created_at FROM life_events WHERE created_at>=? AND created_at<? AND kind IN ('user','user_wechat','user_sms','assistant') ORDER BY created_at")
       .all(dayStart, dayEnd) as Array<{ kind: string; created_at: number }>;
+    // 现实通道真实发出的文字/图片/表情（含工具主动发送）也算她的开口；和自然回复写入的 assistant 事件按 60 秒邻近去重。
+    const outboundRows = this.db.prepare("SELECT created_at FROM deliveries WHERE channel IN ('wechat','sms') AND status IN ('sent','unknown') AND created_at>=? AND created_at<? ORDER BY created_at")
+      .all(dayStart, dayEnd) as Array<{ created_at: number }>;
+    const herRaw: number[] = rows.filter((row) => row.kind === 'assistant').map((row) => row.created_at);
+    for (const out of outboundRows) {
+      if (!herRaw.some((at) => Math.abs(at - out.created_at) <= 60_000)) herRaw.push(out.created_at);
+    }
+    herRaw.sort((a, b) => a - b);
+    const userTimes = rows.filter((row) => row.kind !== 'assistant').map((row) => row.created_at);
+    // 只有“中间没有对方插话”的连续她的发言（5 分钟内的多气泡/图+文）才折叠为一回合；对方一回信立即开启新回合。
+    const herTurns: number[] = [];
+    let uCursor = 0;
+    for (const at of herRaw) {
+      while (uCursor < userTimes.length && userTimes[uCursor]! <= at) uCursor++;
+      const prevHer = herTurns.at(-1);
+      const lastUserBefore = uCursor > 0 ? userTimes[uCursor - 1]! : 0;
+      if (prevHer === undefined || prevHer < lastUserBefore || at - prevHer > 5 * 60_000) herTurns.push(at);
+    }
+
     let lastUserAt = 0;
     let userTurns = 0, reciprocalTurns = 0, herInitiatives = 0, answeredInitiatives = 0;
-    for (const row of rows) {
-      const isUser = row.kind !== 'assistant';
-      if (isUser) {
-        if (row.created_at - lastUserAt > 5 * 60_000) userTurns++;
-        lastUserAt = row.created_at;
-      } else if (row.kind === 'assistant') {
-        if (row.created_at - lastUserAt <= 30 * 60_000 && lastUserAt > 0) { reciprocalTurns++; lastUserAt = 0; }
-        else herInitiatives++;
+    let userIndex = 0;
+    const initiativeTimes: number[] = [];
+    for (const at of herTurns) {
+      while (userIndex < userTimes.length && userTimes[userIndex]! <= at) {
+        if (userTimes[userIndex]! - lastUserAt > 5 * 60_000) { userTurns++; lastUserAt = userTimes[userIndex]!; }
+        userIndex++;
+      }
+      if (lastUserAt > 0 && at - lastUserAt <= 30 * 60_000) {
+        reciprocalTurns++;
+        lastUserAt = 0;
+      } else {
+        herInitiatives++;
+        initiativeTimes.push(at);
       }
     }
-    const firstInboundAfterInitiative = this.db.prepare("SELECT COUNT(*) AS c FROM life_events WHERE kind IN ('user','user_wechat','user_sms') AND created_at>? AND created_at<=?").get(dayStart, dayEnd + 12 * 3_600_000) as { c: number };
-    if (herInitiatives > 0 && firstInboundAfterInitiative.c > 0) answeredInitiatives = Math.min(herInitiatives, firstInboundAfterInitiative.c);
+    while (userIndex < userTimes.length) {
+      if (userTimes[userIndex]! - lastUserAt > 5 * 60_000) { userTurns++; lastUserAt = userTimes[userIndex]!; }
+      userIndex++;
+    }
+    // 每次主动之后、下一次主动之前若对方有回信，算一次被接住的主动。
+    const allInbound = this.db.prepare("SELECT created_at FROM life_events WHERE kind IN ('user','user_wechat','user_sms') AND created_at>? AND created_at<=? ORDER BY created_at")
+      .all(dayStart, dayEnd + 12 * 3_600_000) as Array<{ created_at: number }>;
+    const inboundTimes = allInbound.map((row) => row.created_at);
+    let cursor = 0;
+    for (let i = 0; i < initiativeTimes.length; i++) {
+      const at = initiativeTimes[i]!;
+      const nextAt = initiativeTimes[i + 1] ?? Number.POSITIVE_INFINITY;
+      while (cursor < inboundTimes.length && inboundTimes[cursor]! <= at) cursor++;
+      if (cursor < inboundTimes.length && inboundTimes[cursor]! < nextAt) answeredInitiatives++;
+    }
     return { userTurns, reciprocalTurns, herInitiatives, answeredInitiatives };
   }
 
@@ -1016,6 +1055,17 @@ export class Store {
   delivery(id: string): DeliveryRecord | undefined {
     const row = this.db.prepare('SELECT * FROM deliveries WHERE id=?').get(id) as DeliveryRow | undefined;
     return row ? this.deliveryFromRow(row) : undefined;
+  }
+
+  /** 进程在发送中途退出时留下的 sending 行永远无法完成；启动时统一转 unknown 供人工核对（绝不自动重发）。 */
+  recoverInterruptedDeliveries(at = this.now()): number {
+    const rows = this.db.prepare("SELECT id,channel,text FROM deliveries WHERE status='sending'").all() as Array<{ id: string; channel: string; text: string }>;
+    if (!rows.length) return 0;
+    this.db.prepare("UPDATE deliveries SET status='unknown',detail='进程中断时正在投递，结果未确认',updated_at=? WHERE status='sending'").run(at);
+    for (const row of rows) {
+      this.appendEvent('delivery_unknown', JSON.stringify({ id: row.id, channel: row.channel, text: row.text, reason: '进程中断时正在投递，结果未确认' }), at);
+    }
+    return rows.length;
   }
 
   reserveDelivery(message: ChannelMessage, at = this.now()): DeliveryRecord {
@@ -1095,7 +1145,7 @@ export class Store {
     }
     const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
     const rows = this.db.prepare(
-      `SELECT * FROM deliveries ${where} ORDER BY created_at DESC LIMIT ?`,
+      `SELECT * FROM deliveries ${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`,
     ).all(...params, limit) as unknown as DeliveryRow[];
     return rows.map((row) => this.deliveryFromRow(row));
   }
@@ -1216,7 +1266,8 @@ export class Store {
   }
 
   modelUsageDaily(since: number, timeZone = 'UTC'): Array<{ day: string; calls: number; inputTokens: number; outputTokens: number; totalTokens: number }> {
-    const rows = this.db.prepare('SELECT created_at,input_tokens,output_tokens,total_tokens FROM model_calls WHERE created_at>=? ORDER BY created_at')
+    // 与 /api/state 的 usage24h/usageAll 同源（model_usage），避免同一页“24 小时调用量”和“7 天柱状图”口径不一致。
+    const rows = this.db.prepare('SELECT created_at,input_tokens,output_tokens,total_tokens FROM model_usage WHERE created_at>=? ORDER BY created_at')
       .all(since) as Array<{ created_at: number; input_tokens: number; output_tokens: number; total_tokens: number }>;
     const formatter = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
     const grouped = new Map<string, { day: string; calls: number; inputTokens: number; outputTokens: number; totalTokens: number }>();

@@ -37,6 +37,7 @@ export class SmsChannel implements ChannelAdapter {
         url.searchParams.set('title', config.notifyTitle || '来自小栖的短信');
         url.searchParams.set('content', message.text.slice(0, 300));
       }
+      if (timely && Array.from(message.text).length > 300) return { status: 'failed', detail: 'timelynotify 内容上限 300 字，超长未发送' };
       const response = await this.fetcher(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(!timely && config.token ? { authorization: `Bearer ${config.token}` } : {}) },

@@ -137,8 +137,15 @@ export class Wall {
   }
 
   markSeen(options: { notes?: boolean; reactions?: boolean } = {}): void {
-    if (options.notes !== false) this.store.setSetting('wall:seen', this.now());
-    if (options.reactions !== false) this.store.setSetting('wall:reactions-seen', this.now());
+    // 游标只推进到“库里当前已有的最新一条”的时间戳，不用墙钟 now()：避免读取与标记之间刚到的便签/评论被误标为已读。
+    const maxNote = this.store.db.prepare("SELECT COALESCE(MAX(created_at),0) AS m FROM wall_notes WHERE author='him'").get() as { m: number };
+    const maxReaction = this.store.db.prepare(`SELECT COALESCE(MAX(created_at),0) AS m FROM (
+      SELECT l.created_at AS created_at FROM wall_likes l JOIN wall_notes n ON n.id=l.note_id WHERE n.author='her' AND l.author='him'
+      UNION ALL
+      SELECT c.created_at FROM wall_comments c JOIN wall_notes n ON n.id=c.note_id WHERE n.author='her' AND c.author='him'
+    )`).get() as { m: number };
+    if (options.notes !== false) this.store.setSetting('wall:seen', Math.max(this.store.setting('wall:seen', 0), maxNote.m));
+    if (options.reactions !== false) this.store.setSetting('wall:reactions-seen', Math.max(this.store.setting('wall:reactions-seen', 0), maxReaction.m));
   }
 
   imageBytes(name: string): Buffer | undefined {

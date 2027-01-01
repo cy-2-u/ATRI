@@ -65,6 +65,19 @@ export interface ToolExecutionContext {
 const textField = (value: unknown, max: number): string =>
   typeof value === 'string' ? compact(value, max) : '';
 
+/** 网页与工具共用：删除沙箱文件/目录后同步清理作品名册与说明索引。 */
+export function removeWorkIndexUnder(store: Store, relPath: string): void {
+  const norm = relPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!norm) return;
+  const rawIndex = store.setting<Array<{ path?: unknown; description?: unknown; at?: unknown }>>('works:index', []);
+  const index = Array.isArray(rawIndex) ? rawIndex.filter((item) => item && typeof item.path === 'string') as Array<{ path: string; description: string; at: number }> : [];
+  const next = index.filter((item) => item.path !== norm && !item.path.startsWith(`${norm}/`));
+  if (next.length !== index.length) store.setSetting('works:index', next);
+  const notes = store.setting<Record<string, string>>('works:notes', {});
+  const nextNotes = Object.fromEntries(Object.entries(notes).filter(([key]) => key !== norm && !key.startsWith(`${norm}/`)));
+  if (Object.keys(nextNotes).length !== Object.keys(notes).length) store.setSetting('works:notes', nextNotes);
+}
+
 const numberField = (value: unknown, fallback: number): number =>
   typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 
@@ -572,9 +585,9 @@ export class ToolHost {
       case 'cancel_schedule': {
         const id = textField(args.id, 36);
         const pending = this.store.pendingThoughts(200).find((item) => item.id === id);
-        if (!pending) return { text: '这件心事不在未完成清单里，没有取消。' };
+        if (!pending) return { text: '这件心事不在可取消清单里（已完成、不存在或正在执行中），没有取消。' };
         context.onEffectStart?.();
-        this.store.cancelThought(id, now);
+        if (!this.store.cancelThought(id, now)) return { text: '这件心事刚好已开始执行，未能取消。' };
         this.store.appendEvent('reminder_cancelled', id, now);
         return { text: `已经放下这件心事：「${pending.thought}」。` };
       }
@@ -605,15 +618,16 @@ export class ToolHost {
       }
       case 'list_artworks': {
         const query = textField(args.query, 100);
-        const works = this.store.artworks(20, query);
-        const alive: typeof works = [];
+        // 先取足候选再筛掉磁盘已丢失的作品，凑满 20 条存活作品或候选耗尽为止，避免前 20 条全是死链就报空。
+        const works = this.store.artworks(200, query);
         const images: ToolImage[] = [];
         const lines: string[] = [];
+        let hasSvg = false;
         for (const work of works) {
-          // 磁盘文件已不存在的作品不再推荐给她白跑一趟。
+          if (lines.length >= 20) break;
           try { await readFile(join(this.config.workDir, work.fileName)); } catch { continue; }
-          alive.push(work);
-          if (lines.length < 20) lines.push(`${work.id} | ${work.title}${work.description ? ` | ${work.description}` : ''} | ${work.mime}`);
+          if (work.mime === 'image/svg+xml') hasSvg = true;
+          lines.push(`${work.id} | ${work.title}${work.description ? ` | ${work.description}` : ''} | ${work.mime}`);
           if (args.view === true && images.length < 3 && /^image\/(?:png|jpeg|webp|gif)$/.test(work.mime)) {
             try {
               const bytes = await readFile(join(this.config.workDir, work.fileName));
@@ -623,7 +637,7 @@ export class ToolHost {
         }
         return {
           text: lines.length
-            ? `作品库匹配（artwork_id 可直接用于 send_wechat_image / save_sticker / publish）：\n${lines.join('\n')}`
+            ? `作品库匹配（png/jpg/gif/webp 可直接用于 send_wechat_image / save_sticker / publish）：\n${lines.join('\n')}${hasSvg ? '\n（标注 image/svg+xml 的是未接画笔时的示意图，不能发微信或收表情）' : ''}`
             : query ? `没有找到与「${query}」匹配的作品。` : '作品库还是空的，可以用 draw 画第一张。',
           ...(images.length ? { images } : {}),
         };
@@ -650,7 +664,7 @@ export class ToolHost {
         if (!path || path === '.') return { text: '不能删除整个工作区根目录。' };
         context.onEffectStart?.();
         const result = await hand.delete(path, args.recursive === true);
-        this.removeWorkIndexUnder(result.path);
+        removeWorkIndexUnder(this.store, result.path);
         return { text: `已经删除 ${result.path}。` };
       }
       case 'write_file':
@@ -704,6 +718,8 @@ export class ToolHost {
       case 'send_wechat_image':
         return this.sendWechatImage(textField(args.artwork_id, 48), textField(args.path, 200), now, context);
       case 'send_sms':
+        if (typeof args.text === 'string' && Array.from(args.text.trim()).length > 180)
+          return { text: '短信超过 180 字上限，未发送；请精简到 180 字以内再发。', ok: false };
         return this.sendChannel('sms', textField(args.text, 180), now, context);
       case 'send_to_channels':
         return this.sendToChannels(args.messages, now, context);
@@ -826,21 +842,6 @@ export class ToolHost {
     this.store.setSetting('works:notes', { ...notes, [norm]: label });
     const next = [...this.workIndex().filter((item) => item.path !== norm), { path: norm, description: label, at }].slice(-300);
     this.store.setSetting('works:index', next);
-  }
-
-  private removeWorkIndexUnder(relPath: string): void {
-    const norm = relPath.replace(/\\/g, '/').replace(/\/+$/, '');
-    if (!norm) return;
-    const rest = this.workIndex().filter((item) => item.path !== norm && !item.path.startsWith(`${norm}/`));
-    this.store.setSetting('works:index', rest);
-    const notes = this.store.setting<Record<string, string>>('works:notes', {});
-    let changed = false;
-    const nextNotes: Record<string, string> = {};
-    for (const [key, value] of Object.entries(notes)) {
-      if (key === norm || key.startsWith(`${norm}/`)) { changed = true; continue; }
-      nextNotes[key] = value;
-    }
-    if (changed) this.store.setSetting('works:notes', nextNotes);
   }
 
   private async listFiles(path: string, query = ''): Promise<ToolResult> {
@@ -1027,7 +1028,7 @@ export class ToolHost {
     return {
       text: `用真实画笔完成了《${title}》（artwork_id=${id}），已放进作品库，以后用 list_artworks 搜标题或描述就能找回。图片已附上供你亲眼检查：满意可以直接用 send_wechat_image 的 artwork_id 发给他；如果画成了有梗的表情，可以用 save_sticker（artwork_id=${id}）收进你的表情包，以后随时发；也可以 publish 传 artwork_id 发朋友圈。不满意就先别发。`,
       artworkId: id,
-      ...(image && /^image\/(?:png|jpeg|webp)$/.test(image.mime)
+      ...(image && /^image\/(?:png|jpeg|gif|webp)$/.test(image.mime)
         ? { images: [{ mime: image.mime, dataUri: `data:${image.mime};base64,${image.bytes.toString('base64')}` }] }
         : {}),
     };
@@ -1042,16 +1043,21 @@ export class ToolHost {
     const sender = this.config.wechatImage;
     const stickers = this.config.stickers;
     if (parsed.sticker && stickers && sender) {
-      const slug = stickers.resolve(parsed.sticker);
-      if (slug) {
-        const bytes = stickers.bytes(slug);
-        const code = stickers.codeOf(slug);
-        const record = await this.ledger.deliverWith({ intentId: randomUUID(), ...(context.groupId ? { groupId: context.groupId } : {}), channel: 'wechat', text: `[表情] ${code}`, createdAt: now },
-          (_message, signal) => sender.sendImage(bytes, signal), context.signal, context.onEffectStart);
-        results.push(record);
-        inlineSent = [code];
-        notes.push(`表情「${code}」${this.deliveryText('wechat', record.status, record.detail)}`);
-      } else notes.push(`表情「${parsed.sticker}」不在启用目录里，没有发送该表情`);
+      try {
+        const slug = stickers.resolve(parsed.sticker);
+        if (slug) {
+          const bytes = stickers.bytes(slug);
+          const code = stickers.codeOf(slug);
+          const record = await this.ledger.deliverWith({ intentId: randomUUID(), ...(context.groupId ? { groupId: context.groupId } : {}), channel: 'wechat', text: `[表情] ${code}`, createdAt: now },
+            (_message, signal) => sender.sendImage(bytes, signal), context.signal, context.onEffectStart);
+          results.push(record);
+          inlineSent = [code];
+          notes.push(`表情「${code}」${this.deliveryText('wechat', record.status, record.detail)}`);
+        } else notes.push(`表情「${parsed.sticker}」不在启用目录里，没有发送该表情`);
+      } catch (error) {
+        // 单个表情文件缺失/损坏不能拖垮后面的文字气泡。
+        notes.push(`表情「${parsed.sticker}」读取失败（${error instanceof Error ? error.message : '文件无效'}），未发送该表情`);
+      }
     } else if (parsed.sticker && !sender) notes.push('微信图片通道未接好，内联表情没有发送');
     const bubbles = splitBubbles(parsed.cleanText);
     if (bubbles.length) {
@@ -1066,7 +1072,7 @@ export class ToolHost {
   }
 
   /** 自然回复正文里内联的 [表情：代号] 由对话收尾时真实发出。 */
-  async sendInlineSticker(code: string, now = this.now(), signal?: AbortSignal): Promise<ToolResult> {
+  async sendInlineSticker(code: string, now = this.now(), signal?: AbortSignal, turnId?: string, groupId?: string): Promise<ToolResult> {
     const stickers = this.config.stickers;
     const sender = this.config.wechatImage;
     if (!stickers || !sender) return { text: '微信图片通道未接好，内联表情没有发送' };
@@ -1075,7 +1081,7 @@ export class ToolHost {
     const bytes = stickers.bytes(slug);
     const resolvedCode = stickers.codeOf(slug);
     const record = await this.ledger.deliverWith(
-      { intentId: randomUUID(), channel: 'wechat', text: `[表情] ${resolvedCode}`, createdAt: now },
+      { intentId: turnId ?? randomUUID(), ...(groupId || turnId ? { groupId: groupId ?? turnId } : {}), channel: 'wechat', text: `[表情] ${resolvedCode}`, createdAt: now },
       (_message, sendSignal) => sender.sendImage(bytes, sendSignal),
       signal,
     );
@@ -1291,21 +1297,21 @@ export class ToolHost {
     if (!messages.length || new Set(messages.map((message) => message.channel)).size !== messages.length) {
       return { text: '通道动作内容不完整或重复选择了同一个通道，没有发送。' };
     }
+    const smsItem = messages.find((message) => message.channel === 'sms');
+    if (smsItem && this.channels.availability().find((item) => item.channel === 'sms')?.detail === 'timelynotify 推送' && Array.from(smsItem.text).length > 300) {
+      return { text: '多通道里的短信内容超过 timelynotify 推送上限（300 字），没有发送；请精简短信内容后重试。' };
+    }
     const groupId = context.groupId ?? randomUUID();
     const records: DeliveryRecord[] = [];
+    // schema 承诺“每个通道最多一条”：这里保持单条发送、共享 groupId，换行拆气泡只用于自然回复与 send_wechat。
     for (const message of messages) {
-      const intentId = randomUUID();
-      // 微信按换行拆成短气泡串行发出（保证到达顺序）；短信不拆，避免拆成多条计费短信。
-      const bubbles = message.channel === 'wechat' ? splitBubbles(message.text) : [message.text];
-      for (const bubble of bubbles) {
-        records.push(await this.ledger.deliver({
-          intentId,
-          groupId,
-          channel: message.channel,
-          text: bubble,
-          createdAt: now,
-        }, context.signal, context.onEffectStart));
-      }
+      records.push(await this.ledger.deliver({
+        intentId: randomUUID(),
+        groupId,
+        channel: message.channel,
+        text: message.text,
+        createdAt: now,
+      }, context.signal, context.onEffectStart));
     }
     return {
       text: records

@@ -148,13 +148,29 @@ export class LifeEngine {
   chat(rawText: string, source: InputSource = 'web', attachments: ChatAttachment[] = [], eventKey?: string, extraReceiptKeys: readonly string[] = []): Promise<ChatResult> {
     const receiptKey = eventKey && source !== 'web' ? `${source}:${eventKey}` : undefined;
     const existing = receiptKey ? this.store.inboundStatus(receiptKey) : undefined;
-    if (existing === 'complete') return Promise.resolve({ text: '', state: this.store.readState(), usedTools: [], deliveries: [], duplicate: true });
+    if (existing === 'complete') {
+      if (receiptKey) {
+        this.store.removeInboundWork(receiptKey);
+        for (const extra of extraReceiptKeys) {
+          const key = `${source}:${extra}`;
+          if (this.store.inboundStatus(key) === 'complete') this.store.removeInboundWork(key);
+        }
+      }
+      return Promise.resolve({ text: '', state: this.store.readState(), usedTools: [], deliveries: [], duplicate: true });
+    }
     if (existing === 'uncertain') return Promise.reject(new InboundUncertain());
     return this.lane('chat', async () => {
       const receiptOwner = receiptKey ? randomUUID() : undefined;
       if (receiptKey) {
         const claim = this.store.claimInbound(receiptKey, receiptOwner!, this.now());
-        if (claim === 'duplicate') return { text: '', state: this.store.readState(), usedTools: [], deliveries: [], duplicate: true };
+        if (claim === 'duplicate') {
+          this.store.removeInboundWork(receiptKey!);
+          for (const extra of extraReceiptKeys) {
+            const key = `${source}:${extra}`;
+            if (this.store.inboundStatus(key) === 'complete') this.store.removeInboundWork(key);
+          }
+          return { text: '', state: this.store.readState(), usedTools: [], deliveries: [], duplicate: true };
+        }
         if (claim === 'processing') return { text: '', state: this.store.readState(), usedTools: [], deliveries: [], processing: true };
         if (claim === 'uncertain') throw new InboundUncertain();
       }
@@ -181,7 +197,7 @@ export class LifeEngine {
         if (source !== 'web' && this.deliveries && !alreadySentToSource) {
           sideEffectStarted = true;
           if (result.inlineSticker && source === 'wechat') {
-            const stickerResult = await this.tools.sendInlineSticker(result.inlineSticker, this.now(), this.shutdown.signal);
+            const stickerResult = await this.tools.sendInlineSticker(result.inlineSticker, this.now(), this.shutdown.signal, result.turnId, result.turnId);
             if (stickerResult.deliveries?.length) deliveries.push(...stickerResult.deliveries);
           }
           if (result.text) {
@@ -206,7 +222,18 @@ export class LifeEngine {
           needs: { ...state.needs, connection: Math.max(0, state.needs.connection - 0.12) },
         };
         this.store.saveState(next);
-        if (result.text) this.store.appendEvent('assistant', result.text, this.now());
+        // 对话历史只记“真实送达（或结果未知但已尝试送达）的话”：工具发过图/字时不能用没发出去的自然正文顶替，
+        // 门关闭(unsaid)/失败的话也不能伪装成她说过。web 来源的回复直接由 HTTP 返回。
+        if (source === 'web') {
+          if (result.text) this.store.appendEvent('assistant', result.text, this.now());
+        } else {
+          const spoken: string[] = [];
+          for (const item of deliveries) {
+            if (item.channel !== source || (item.status !== 'sent' && item.status !== 'unknown')) continue;
+            if (spoken.at(-1) !== item.text) spoken.push(item.text);
+          }
+          if (spoken.length) this.store.appendEvent('assistant', spoken.join('\n'), this.now());
+        }
         if (receiptKey && !this.store.completeInbound(receiptKey, receiptOwner!, this.now()))
           throw new InboundUncertain();
         if (receiptKey) {
@@ -435,7 +462,7 @@ export class LifeEngine {
     });
     let toolRounds = 0;
     let wrapUpNudges = 0;
-    const parts: string[] = [];
+    let finalSpeech = '';
     const usedTools: string[] = [];
     const deliveries: DeliveryRecord[] = [];
     let inlineSticker: string | undefined;
@@ -460,8 +487,9 @@ export class LifeEngine {
             : enabledTools;
         let completion = await this.complete(messages, tools, budget.signal, now, { purpose: mode, deadlineAt: budget.deadlineAt });
         if (!inlineSticker && mode === 'conversation') inlineSticker = parseInlineStickers(completion.text).sticker;
+        // 工具轮之前的过渡碎语（如“我看看”）只属于中间过程，不能拼进最终发给用户的正文；每轮覆盖，只留最后一轮的话。
         const speech = visibleSpeech(completion.text);
-        if (speech) parts.push(speech);
+        finalSpeech = speech;
         if (completion.incompleteArgs || (completion.truncated && completion.toolCalls.length))
           throw new ModelError('模型返回了不完整工具参数，未执行任何本轮参数', 'truncated');
         // 纯文本达到 max_tokens 被截断：不报错吞掉整段话，记入协议事件并保留可见正文（提醒里建议调大输出上限）。
@@ -516,7 +544,7 @@ export class LifeEngine {
       budget.done();
     }
 
-    return { text: parts.join('\n\n'), usedTools, turnId, deliveries, ...(!toolSentSticker && inlineSticker ? { inlineSticker } : {}) };
+    return { text: finalSpeech, usedTools, turnId, deliveries, ...(!toolSentSticker && inlineSticker ? { inlineSticker } : {}) };
   }
 
   private assistantToolMessage(text: string, toolCalls: ToolCall[]): ChatMessage {

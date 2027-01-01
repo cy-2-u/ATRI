@@ -435,7 +435,7 @@ test('投递账本：sending 残留只转 unknown，不因重启盲目重放副�
   assert.equal(env.wechat.sent.length, 0);
 });
 
-test('send_wechat / send_to_channels 微信按换行拆成多条气泡依次发出，短信不拆', async (t) => {
+test('send_wechat 按换行拆成多条气泡依次发出；send_to_channels 保持每通道单条承诺且短信不拆', async (t) => {
   const env = setup(t);
   const r1 = await env.tools.execute('send_wechat', JSON.stringify({ text: '想看哪个？提前说清楚，我挑给你，免得又说我糊弄。\n\n就一个，多了不给 🤓' }));
   assert.match(r1.text, /微信已经发出去了/);
@@ -446,14 +446,15 @@ test('send_wechat / send_to_channels 微信按换行拆成多条气泡依次发�
 
   const r2 = await env.tools.execute('send_to_channels', JSON.stringify({
     messages: [
-      { channel: 'wechat', text: '看表情包？行啊，先给你看这个\n新年第一句还没答呢，别以为看个表情就过去了。' },
+      { channel: 'wechat', text: '看表情包？行啊，先给你看这个\n新年第一句还没答呢' },
       { channel: 'sms', text: '短信第一行\n短信第二行也不拆' },
     ],
   }));
   assert.match(r2.text, /微信已经发出去了/);
-  assert.equal(env.wechat.sent.at(-2)?.text, '看表情包？行啊，先给你看这个');
-  assert.equal(env.wechat.sent.at(-1)?.text, '新年第一句还没答呢，别以为看个表情就过去了。');
-  assert.equal(env.wechat.sent.at(-1)?.groupId, env.wechat.sent.at(-2)?.groupId);
+  // send_to_channels 的 schema 明确承诺“每个通道最多一条”，不能拆成多条。
+  assert.equal(env.wechat.sent.length, 3);
+  assert.equal(env.wechat.sent.at(-1)?.text, '看表情包？行啊，先给你看这个\n新年第一句还没答呢');
+  assert.equal(env.wechat.sent.at(-1)?.groupId, env.sms.sent[0]?.groupId);
   assert.equal(env.sms.sent.length, 1);
   assert.equal(env.sms.sent[0]?.text, '短信第一行\n短信第二行也不拆');
 });

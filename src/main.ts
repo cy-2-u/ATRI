@@ -30,6 +30,7 @@ const store = new Store(
   config.relationshipName,
 );
 store.recoverThoughtClaims();
+store.recoverInterruptedDeliveries();
 store.markInboundWorkUncertain();
 const settings = new RuntimeSettings(
   store,
@@ -175,7 +176,13 @@ async function flushWechatBatch(): Promise<void> {
 }
 
 wechat.setReceiver(async (incoming) => {
-  store.saveInboundWork({ eventKey: `wechat:${incoming.eventKey}`, source: 'wechat', text: incoming.text, media: (incoming.media ?? []).map((item) => item.path) });
+  const receiptKey = `wechat:${incoming.eventKey}`;
+  // 轮询重投时若已有 complete 收据，直接清理残留待办并返回，不再进合并缓冲或再次处理。
+  if (store.inboundStatus(receiptKey) === 'complete') {
+    store.removeInboundWork(receiptKey);
+    return;
+  }
+  store.saveInboundWork({ eventKey: receiptKey, source: 'wechat', text: incoming.text, media: (incoming.media ?? []).map((item) => item.path) });
   const existing = pendingBatch.find((item) => item.eventKey === incoming.eventKey);
   if (existing) {
     existing.text = incoming.text;
@@ -184,7 +191,9 @@ wechat.setReceiver(async (incoming) => {
   } else if (pendingBatch.length < 8) {
     pendingBatch.push({ eventKey: incoming.eventKey, text: incoming.text, media: incoming.media ?? [], firstAt: Date.now(), lastAt: Date.now() });
   } else {
-    await processWechat(incoming.text, incoming.eventKey, incoming.media ?? []);
+    // 满 8 条后的第 9 条也先进入内存缓冲尾部并立即触发一次 flush，不让长模型调用阻塞微信轮询游标推进。
+    pendingBatch.push({ eventKey: incoming.eventKey, text: incoming.text, media: incoming.media ?? [], firstAt: Date.now(), lastAt: Date.now() });
+    void flushWechatBatch();
     return;
   }
   scheduleWechatFlush();

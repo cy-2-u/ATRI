@@ -13,6 +13,7 @@ import { TiebaBlocked, TiebaUnknown, type TiebaSense } from './environment/tieba
 import { Store } from './store.js';
 import type { RuntimeSettings } from './settings.js';
 import { listModels, probeModel } from './model-probe.js';
+import { removeWorkIndexUnder } from './tools.js';
 import type { ModelConfig } from './llm.js';
 import type { Stickers } from './stickers.js';
 import type { Wall } from './wall.js';
@@ -395,7 +396,7 @@ export function createApp(config: AppConfig, engine: LifeEngine, store: Store, s
             topics: store.setting<{ content?: string }>('memory:topics', {}).content ?? '',
           },
           unsaid: store.deliveries({ status: 'unsaid', limit: 10 }),
-          usage24h: store.usageSince(now - 86_400_000), usageAll: store.usageSince(0), artworks: store.artworks(200),
+          usage24h: store.usageSince(now - 86_400_000), usageAll: store.usageSince(0),
           thoughts: store.pendingThoughts(100),
           recentLife: recentEvents.filter((event) => ['thought', 'diary', 'reminder', 'world_day', 'memory_saved', 'artwork', 'social'].includes(event.kind)),
           timeZone: runtime.timeZone, autonomousIntervalMs: runtime.autonomousIntervalMs,
@@ -545,7 +546,9 @@ export function createApp(config: AppConfig, engine: LifeEngine, store: Store, s
           if (method === 'POST' && path === '/api/sandbox/delete') {
             const body = await readJson(request);
             if (typeof body.path !== 'string' || !body.path) throw new HttpError(400, '缺文件路径');
-            sendJson(response, 200, await sandbox.delete(body.path, body.recursive === true)); return;
+            const result = await sandbox.delete(body.path, body.recursive === true);
+            removeWorkIndexUnder(store, result.path);
+            sendJson(response, 200, result); return;
           }
         } catch (error) { if (error instanceof HttpError) throw error; throw sandboxHttpError(error); }
       }
@@ -575,7 +578,13 @@ export function createApp(config: AppConfig, engine: LifeEngine, store: Store, s
         store.appendEvent('memory_deleted', id, now); sendJson(response, 200, { ok: true }); return;
       }
       if (method === 'GET' && path === '/api/works') {
-        sendJson(response, 200, { artworks: store.artworks(200, (url.searchParams.get('q') ?? '').slice(0, 100)) }); return;
+        const candidates = store.artworks(200, (url.searchParams.get('q') ?? '').slice(0, 100));
+        const alive: typeof candidates = [];
+        for (const work of candidates) {
+          if (!/^[a-f0-9-]+\.(svg|png|jpe?g|gif|webp)$/i.test(work.fileName)) continue;
+          try { await readFile(join(config.artworkDir, work.fileName)); alive.push(work); } catch { /* 磁盘文件已删的不展示 404 缩略图 */ }
+        }
+        sendJson(response, 200, { artworks: alive }); return;
       }
       if (method === 'DELETE' && path.startsWith('/api/works/')) {
         const id = path.slice('/api/works/'.length);
