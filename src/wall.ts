@@ -141,13 +141,6 @@ export class Wall {
     if (options.reactions !== false) this.store.setSetting('wall:reactions-seen', this.now());
   }
 
-  markHisView(): void {
-    const last = this.store.setting('wall:his-seen', 0);
-    const latest = this.store.db.prepare("SELECT created_at AS at FROM wall_notes WHERE author='her' ORDER BY created_at DESC LIMIT 1").get() as { at: number } | undefined;
-    if (last && this.now() - last < 60_000 && (latest?.at ?? 0) <= last) return;
-    this.store.setSetting('wall:his-seen', this.now());
-  }
-
   imageBytes(name: string): Buffer | undefined {
     if (!/^[a-f0-9-]{36}\.(png|jpg|gif|webp)$/i.test(name) || basename(name) !== name) return undefined;
     try {

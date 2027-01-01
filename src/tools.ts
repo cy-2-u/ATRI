@@ -388,7 +388,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       name: 'schedule',
       description: '安排未来某个时间提醒自己回头留意一件事，不会自动给对方发消息。',
       parameters: schema({
-        at: { type: 'string', description: '带时区的 ISO 8601 时间，或按页面时区解释的 YYYY-MM-DDTHH:mm' },
+        at: { type: 'string', description: '带 Z 或 ±HH:mm 偏移的 ISO 8601 时间，或按页面时区解释的 YYYY-MM-DD / YYYY-MM-DDTHH:mm' },
         thought: { type: 'string', maxLength: 180 },
         repeat: { type: 'string', enum: ['daily', 'weekly', 'monthly'], description: '只有明确要求周期提醒时才填写' },
       }, ['at', 'thought']),
@@ -398,7 +398,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'cancel_schedule',
-      description: '取消/放下自己之前安排的一件提醒或心事（用列表里的编号）。已经到期的不能取消。',
+      description: '取消/放下自己之前安排的一件未完成提醒或心事（用列表里的编号）；已到点但尚未完成的也可取消。',
       parameters: schema({ id: { type: 'string', maxLength: 36 } }, ['id']),
     },
   },
@@ -549,7 +549,7 @@ export class ToolHost {
       case 'cancel_schedule': {
         const id = textField(args.id, 36);
         const pending = this.store.pendingThoughts(200).find((item) => item.id === id);
-        if (!pending) return { text: '这件心事不在未到期清单里，没有取消。' };
+        if (!pending) return { text: '这件心事不在未完成清单里，没有取消。' };
         context.onEffectStart?.();
         this.store.cancelThought(id, now);
         this.store.appendEvent('reminder_cancelled', id, now);
@@ -655,7 +655,7 @@ export class ToolHost {
       case 'send_sticker':
         return this.sendSticker(textField(args.slug, 80), now, context);
       case 'save_sticker':
-        return this.saveSticker(textField(args.path, 200), textField(args.description, 200), textField(args.slug, 40), Array.isArray(args.tags) ? args.tags.filter((tag): tag is string => typeof tag === 'string') : []);
+        return this.saveSticker(textField(args.path, 200), textField(args.description, 200), textField(args.slug, 40), Array.isArray(args.tags) ? args.tags.filter((tag): tag is string => typeof tag === 'string') : [], context);
       case 'publish':
         return this.publishWall(textField(args.text, 500), textField(args.path, 200), textField(args.slug, 80), context);
       case 'read_wall':
@@ -668,11 +668,23 @@ export class ToolHost {
         const repeat = args.repeat === 'daily' || args.repeat === 'weekly' || args.repeat === 'monthly' ? args.repeat : undefined;
         if (args.repeat !== undefined && !repeat) return { text: '周期只能是 daily、weekly 或 monthly，未创建提醒。' };
         let dueAt: number;
-        try { dueAt = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(at) ? localDateTime(at, this.config.timeZone?.() ?? 'Asia/Shanghai') : Date.parse(at); }
+        try {
+          // 无时区的 YYYY-MM-DD 与 YYYY-MM-DDTHH:mm(:ss) 一律按页面时区严格解析；只有显式带 Z/±HH:mm 偏移才用 Date.parse。
+          if (/^\d{4}-\d{2}-\d{2}$/.test(at)) dueAt = localDateTime(`${at}T00:00`, this.config.timeZone?.() ?? 'Asia/Shanghai');
+          else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(at)) {
+            dueAt = localDateTime(at.slice(0, 16), this.config.timeZone?.() ?? 'Asia/Shanghai');
+            const seconds = at.length >= 19 ? Number(at.slice(17, 19)) : 0;
+            if (seconds > 59) throw new TypeError('秒数必须在 00 到 59 之间');
+            dueAt += seconds * 1_000;
+          }
+          else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(at)) dueAt = Date.parse(at);
+          else throw new TypeError('时间格式须为 YYYY-MM-DDTHH:mm 或带 Z/±HH:mm 时区偏移的 ISO 8601 时间');
+        }
         catch (error) { return { text: error instanceof Error ? error.message : '提醒时间无效' }; }
         if (!Number.isFinite(dueAt) || dueAt < now + 60_000 || dueAt > now + 366 * 86_400_000 || !thought) {
           return { text: '提醒时间无效；应在 1 分钟到 366 天之后。无时区日期按页面时区严格解释。' };
         }
+        context.onEffectStart?.();
         this.store.scheduleThought({ id: randomUUID(), thought, dueAt, createdAt: now, ...(repeat ? { repeat } : {}) });
         const zone = this.config.timeZone?.() ?? 'Asia/Shanghai';
         const localText = new Intl.DateTimeFormat('zh-CN', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(dueAt));
@@ -1014,10 +1026,11 @@ export class ToolHost {
     return { text: `表情「${code}」${this.deliveryText('wechat', record.status, record.detail)}`, deliveries: [record] };
   }
 
-  private async saveSticker(path: string, description: string, rawSlug: string, tags: string[]): Promise<ToolResult> {
+  private async saveSticker(path: string, description: string, rawSlug: string, tags: string[], context: ToolExecutionContext): Promise<ToolResult> {
     if (!this.config.stickers || !this.config.sandbox) return { text: '表情目录或沙箱尚未接好，没有收藏。' };
     if (!path || !description) return { text: '收藏表情需要真实图片路径和说明。' };
     const file = await this.config.sandbox.readFile(path, 3 * 1024 * 1024);
+    context.onEffectStart?.();
     const slug = rawSlug.replace(/[^a-z0-9_-]/g, '_').slice(0, 40) || `meme_${createHash('sha1').update(file.bytes).digest('hex').slice(0, 12)}`;
     const existing = new Set(this.config.stickers.list(true).map((item) => item.slug));
     let candidate = slug;
@@ -1044,6 +1057,7 @@ export class ToolHost {
     }
     const scope = context.groupId ?? `manual:${this.now()}`;
     const key = createHash('sha256').update(JSON.stringify(['wall:publish', scope, text, path, stickerQuery])).digest('hex');
+    context.onEffectStart?.();
     const note = wall.post('her', text, bytes, key);
     return { text: `已发布真实朋友圈便签（编号 ${note.id.slice(0, 8)}）：${note.text || '[图片]'}。` };
   }
@@ -1068,6 +1082,7 @@ export class ToolHost {
     const key = createHash('sha256').update(JSON.stringify(['wall:react', scope, note.id, like, text])).digest('hex');
     const previous = this.store.effect(key);
     if (previous) return { text: `这次朋友圈回应已经有结果（${previous.status}），没有重复执行。` };
+    context.onEffectStart?.();
     this.store.reserveEffect(key, 'wall:react', note.id, this.now());
     try {
       if (like !== undefined) wall.like(note.id, 'her', like);

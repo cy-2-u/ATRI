@@ -9,7 +9,7 @@ export async function refreshStatus() {
   lastState = state;
   renderState(state, eventData.events);
   renderMemories(memories.memories);
-  refreshIssueBadge(state.deliveries.unresolved);
+  refreshIssueBadge(state.issueCounts);
   return { ...state, events: eventData.events, memories: memories.memories };
 }
 
@@ -110,8 +110,9 @@ function renderMemories(memories) {
 export function markIssuesSeen() {
   // 红点表示“现实里仍未处理的事项数”，人工核对清除后才消失，不用本地已读状态伪造清零。
 }
-export function refreshIssueBadge(items) {
-  const count = (items || lastState?.deliveries.unresolved || []).length;
+export function refreshIssueBadge(counts) {
+  const c = counts || lastState?.issueCounts || { inbound: 0, thoughts: 0, deliveries: lastState?.deliveries?.unresolved?.length || 0 };
+  const count = typeof c === 'number' ? c : (c.inbound || 0) + (c.thoughts || 0) + (c.deliveries || 0);
   $('issues-count').hidden = count === 0;
   $('issues-count').textContent = String(count);
 }

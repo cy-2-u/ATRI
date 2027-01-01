@@ -398,7 +398,7 @@ export class Store {
   }): Memory {
     const body = input.body.trim();
     const duplicate = this.db
-      .prepare('SELECT * FROM memories WHERE forgotten_at IS NULL AND lower(body)=lower(?) LIMIT 1')
+      .prepare('SELECT * FROM memories WHERE forgotten_at IS NULL AND superseded_by IS NULL AND lower(body)=lower(?) LIMIT 1')
       .get(body) as MemoryRow | undefined;
     if (duplicate) {
       const importance = Math.max(duplicate.importance, input.importance);
@@ -777,8 +777,17 @@ export class Store {
       ON CONFLICT(event_key) DO NOTHING`).run(item.eventKey.slice(0, 240), item.source, item.text.slice(0, 12_000), JSON.stringify(item.media.slice(0, 2)), at);
   }
 
+  // 仅删除已无持久待办引用的图片；文件本身必须匹配落盘时的受控命名格式。
   removeInboundWork(eventKey: string): void {
-    this.db.prepare('DELETE FROM inbound_work WHERE event_key=?').run(eventKey.slice(0, 240));
+    const key = eventKey.slice(0, 240);
+    const row = this.db.prepare('SELECT media FROM inbound_work WHERE event_key=?').get(key) as { media: string } | undefined;
+    this.db.prepare('DELETE FROM inbound_work WHERE event_key=?').run(key);
+    if (row) {
+      try {
+        const refs: unknown = JSON.parse(row.media);
+        if (Array.isArray(refs)) this.removeInboundMedia(refs.filter((item): item is string => typeof item === 'string'));
+      } catch { /* 损坏索引跳过附件清理 */ }
+    }
   }
 
   markInboundWorkUncertain(): number {
@@ -869,17 +878,42 @@ export class Store {
       this.db.prepare(`DELETE FROM effect_runs WHERE status IN ('succeeded','failed') AND updated_at<?`).run(before);
       this.db.prepare(`DELETE FROM deliveries WHERE status IN ('sent','unsaid') AND updated_at<?`).run(before);
       this.db.prepare(`DELETE FROM scheduled_thoughts WHERE completed_at IS NOT NULL AND completed_at<?`).run(before);
-      for (const name of readdirSync(dirname(this.filePath)).slice(0, 1_000)) {
-        if (!/^backup-[a-f0-9-]{36}\.sqlite$/i.test(name)) continue;
-        const path = join(dirname(this.filePath), name);
-        if (statSync(path).isFile() && statSync(path).mtimeMs < this.now() - 24 * 3_600_000) unlinkSync(path);
-      }
       this.db.exec('COMMIT');
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
     }
+    // 文件清理放在 DB 事务外并逐个容错：与 /api/backup 下载后的 finally removeBackup 并发 ENOENT 不能回滚整轮清理或拖死心跳。
+    try {
+      for (const name of readdirSync(dirname(this.filePath)).slice(0, 1_000)) {
+        if (!/^backup-[a-f0-9-]{36}\.sqlite$/i.test(name)) continue;
+        const path = join(dirname(this.filePath), name);
+        try {
+          const stat = statSync(path, { throwIfNoEntry: false });
+          if (stat?.isFile() && stat.mtimeMs < this.now() - 24 * 3_600_000) unlinkSync(path);
+        } catch { /* 已被下载清理并发删除或无权限时跳过单文件 */ }
+      }
+      // 入站图片在 chat 完成或人工确认后就不再有任何读取者；只清超过保留期且无 inbound_work 引用的孤儿文件，防 media 无限增长。
+      const referenced = new Set<string>();
+      for (const row of this.db.prepare('SELECT media FROM inbound_work').all() as Array<{ media: string }>) {
+        try {
+          const items: unknown = JSON.parse(row.media);
+          if (Array.isArray(items)) for (const item of items) if (typeof item === 'string') referenced.add(item);
+        } catch { /* 忽略坏行 */ }
+      }
+      for (const name of readdirSync(this.mediaDir()).slice(0, 10_000)) {
+        if (!/^\d+-[a-z0-9]+\.(png|jpeg|jpg|gif|webp)$/i.test(name)) continue;
+        if (referenced.has(`media/${name}`)) continue;
+        const path = join(this.mediaDir(), name);
+        try {
+          const stat = statSync(path, { throwIfNoEntry: false });
+          if (stat?.isFile() && stat.mtimeMs < before) unlinkSync(path);
+        } catch { /* 单文件并发删除或权限问题忽略 */ }
+      }
+    } catch { /* 目录不存在时无需清理 */ }
   }
+
+  private mediaDir(): string { return join(dirname(this.filePath), 'media'); }
 
   /** 分页或按游标读取历史原文，供 read_history 工具使用。 */
   historyPage(options: { limit?: number; beforeId?: number; query?: string } = {}): LifeEvent[] {
@@ -1205,7 +1239,15 @@ export class Store {
   removeBackup(file: string): void {
     const path = resolve(file);
     if (dirname(path) !== dirname(this.filePath) || !/^backup-[a-f0-9-]{36}\.sqlite$/i.test(basename(path))) throw new Error('备份路径无效');
-    unlinkSync(path);
+    try { unlinkSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }
+
+  /** 清理某条入站关联的磁盘图片（仅在持久待办也已删除、无恢复/人工重试需求后调用）。 */
+  removeInboundMedia(refs: readonly string[]): void {
+    for (const ref of refs) {
+      if (!/^media\/\d+-[a-z0-9]+\.(png|jpeg|jpg|gif|webp)$/i.test(ref)) continue;
+      try { unlinkSync(join(this.mediaDir(), basename(ref))); } catch { /* 已删或不存在 */ }
+    }
   }
 
   close(): void {

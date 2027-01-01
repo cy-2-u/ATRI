@@ -251,11 +251,13 @@ export class LifeEngine {
       const forgotten = this.store.forgetFadedMemories(now);
       const diaryDay = this.diaryDay(now);
       const diaryDone = diaryDay && this.store.setting<string>('life:lastDiaryDay', '') === diaryDay;
+      let diaryWritten = false;
       if (diaryDay && !diaryDone) {
         try {
           const result = await this.run('diary', undefined, now);
           if (result.text) this.store.appendEvent('diary', result.text, this.now());
           this.store.setSetting('life:lastDiaryDay', diaryDay);
+          diaryWritten = true;
         } catch (error) {
           if (this.shutdown.signal.aborted) throw error;
           this.store.appendEvent('diary_error', error instanceof Error ? compact(error.message, 240) : '日记整理失败', now);
@@ -297,20 +299,28 @@ export class LifeEngine {
         this.store.setSetting(nextBeatKey, nextBeatAt);
       }
       if (this.config.autonomousEnabled === false || !this.isAwake(now) || now < nextBeatAt) {
-        return { thought: false, forgotten, reminders: due.length, diary: Boolean(diaryDay && !diaryDone) };
+        return { thought: false, forgotten, reminders: due.length, diary: diaryWritten };
       }
-      const result = await this.run('alone', undefined, now);
-      const state = this.projectedState(this.now());
-      const next = {
-        ...state,
-        lastThoughtAt: this.now(),
-        needs: { ...state.needs, autonomy: Math.max(0, state.needs.autonomy - 0.18) },
-      };
-      this.store.saveState(next);
-      this.store.setSetting('life:lastBeatAt', this.now());
-      this.store.setSetting(nextBeatKey, this.now() + this.computeBeatDelay(this.now()));
-      if (result.text) this.store.appendEvent('thought', result.text, this.now());
-      return { thought: true, forgotten, reminders: due.length, diary: Boolean(diaryDay && !diaryDone) };
+      try {
+        const result = await this.run('alone', undefined, now);
+        const state = this.projectedState(this.now());
+        const next = {
+          ...state,
+          lastThoughtAt: this.now(),
+          needs: { ...state.needs, autonomy: Math.max(0, state.needs.autonomy - 0.18) },
+        };
+        this.store.saveState(next);
+        this.store.setSetting('life:lastBeatAt', this.now());
+        this.store.setSetting(nextBeatKey, this.now() + this.computeBeatDelay(this.now()));
+        if (result.text) this.store.appendEvent('thought', result.text, this.now());
+        return { thought: true, forgotten, reminders: due.length, diary: diaryWritten };
+      } catch (error) {
+        if (this.shutdown.signal.aborted) throw error;
+        // 独处思考失败就地退避 15 分钟并记事件：既不把 nextBeatAt 留在过去导致每拍紧重试烧 token，也不向心跳上层抛出。
+        this.store.appendEvent('thought_error', error instanceof Error ? compact(error.message, 240) : '独处思考失败', now);
+        this.store.setSetting(nextBeatKey, this.now() + 15 * 60_000);
+        return { thought: false, forgotten, reminders: due.length, diary: diaryWritten };
+      }
     });
   }
 
@@ -343,9 +353,9 @@ export class LifeEngine {
     const today = this.localParts(now).day;
     const lastDay = this.store.setting<string>('life:relationDay', '');
     if (lastDay >= today) return;
-    const prevDayStart = now - 36 * 3_600_000;
-    const yesterdayStart = this.dayStartOf(prevDayStart);
-    const yesterdayEnd = yesterdayStart + 86_400_000;
+    // 以本地今日零点为右端点、其前 1ms 所在本地日为昨天：中午后才首次心跳或 DST 日长 23/25h 都不会错算成前天或漏算。
+    const yesterdayEnd = this.dayStartOf(now);
+    const yesterdayStart = this.dayStartOf(yesterdayEnd - 1);
     const facts = this.store.dailyRelationFacts(yesterdayStart, yesterdayEnd);
     const current = this.store.readState();
     const target = closenessTarget({

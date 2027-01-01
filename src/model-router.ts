@@ -85,7 +85,7 @@ export class RoutedModel implements Model {
     if (!model) { model = new OpenAIModel(config, this.fetcher); this.clients.set(key, model); if (this.clients.size > 16) this.clients.delete(this.clients.keys().next().value!); }
     const started = this.now();
     try {
-      const result = await model.complete(messages, tools, maxTokens, signal, { ...options, reasoningEffort: config.reasoningEffort });
+      const result = await model.complete(messages, tools, maxTokens, signal, { ...options, reasoningEffort: config.reasoningEffort ?? options.reasoningEffort });
       this.record(channel, config, options, started, true, result);
       if (channel === 'primary' && !(result.truncated || result.incompleteArgs)) this.health = undefined;
       return result;

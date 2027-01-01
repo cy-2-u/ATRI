@@ -282,7 +282,7 @@ async function heartbeat(): Promise<void> {
     }
     for (const item of ready) {
       if (stopped) break;
-      if (item.source === 'sms' && !item.eventKey.startsWith('wechat:')) {
+      if (item.source === 'sms') {
         try {
           const result = await engine.chat(item.text, 'sms', [], item.eventKey.slice('sms:'.length));
           if (!result.processing) { store.removeInboundWork(item.eventKey); store.setSetting(`inbound:failures:${item.eventKey}`, 0); }
@@ -291,9 +291,8 @@ async function heartbeat(): Promise<void> {
     }
     const now = Date.now();
     tickSocialWorld(store, now, world.observe(now), settings.get().timeZone);
-    await engine.heartbeat();
-    await vectors.tickBackfill();
-    await webdav.tick();
+    // 三个后台子任务各自隔离故障：独处/日记异常不能连带跳过向量回填与每日 WebDAV 备份。
+    await Promise.allSettled([engine.heartbeat(), vectors.tickBackfill(), webdav.tick()]);
   } catch {
     console.error('后台生活循环暂时失败；下个周期会再试。');
   }

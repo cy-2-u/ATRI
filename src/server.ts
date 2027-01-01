@@ -281,19 +281,26 @@ export function createApp(config: AppConfig, engine: LifeEngine, store: Store, s
         const body = await readJson(request);
         const saved = settings.get();
         const fallback = body.channel === 'fallback';
-        const baseUrl = body.baseUrl === undefined ? fallback ? saved.fallbackBaseUrl ?? '' : saved.modelBaseUrl : typeof body.baseUrl === 'string' ? body.baseUrl.trim().replace(/\/+$/, '') : '';
-        if (!baseUrl || !/^https?:\/\//.test(baseUrl)) throw new HttpError(400, '模型地址无效');
-        const sameBase = baseUrl === (fallback ? saved.fallbackBaseUrl : saved.modelBaseUrl);
-        const apiKey = typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : sameBase ? fallback ? saved.fallbackApiKey ?? '' : saved.modelApiKey ?? '' : '';
-        const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim().slice(0, 200) : fallback ? saved.fallbackModelName ?? '' : saved.modelName ?? '';
-        if (!apiKey || !model) throw new HttpError(400, sameBase ? '请先填写模型名称和 API 密钥' : '地址已改变，请明确填写该服务对应的 API 密钥');
+        const wantsModels = path.endsWith('/models');
+        const normBase = (value: string) => value.trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
+        const baseUrl = normBase(typeof body.baseUrl === 'string' ? body.baseUrl : (fallback ? saved.fallbackBaseUrl || '' : saved.modelBaseUrl));
+        if (!baseUrl || !/^https?:\/\/\S+/.test(baseUrl)) throw new HttpError(400, '模型地址无效');
+        const sameBase = baseUrl === normBase(fallback ? saved.fallbackBaseUrl ?? '' : saved.modelBaseUrl);
+        // 填好密钥就能拉取：地址与已保存的一致（忽略尾斜杠与 /chat/completions 后缀）时密钥框留空可沿用已保存密钥；
+        // 拉模型列表本身不需要模型名称，只有“测试连接”才强制要求模型名（显式传空串尊重清空，不静默拿旧模型名去测）。
+        const typedKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+        const apiKey = typedKey || (sameBase ? (fallback ? saved.fallbackApiKey : saved.modelApiKey) ?? '' : '');
+        const model = (typeof body.model === 'string' ? body.model.trim() : (fallback ? saved.fallbackModelName : saved.modelName) ?? '').slice(0, 200);
+        if (!apiKey) throw new HttpError(400, sameBase ? '请填写 API 密钥' : '地址已改变，请明确填写该服务对应的 API 密钥');
+        if (!wantsModels && !model) throw new HttpError(400, '测试连接请先填写模型名称（可先点击拉取列表选择）');
         const rawEffort = typeof body.reasoningEffort === 'string' ? body.reasoningEffort : undefined;
+        // 备用模型生产请求不带 reasoning_effort（settings.fallbackModelConfig 无此字段），探测也不应回落主模型的推理强度误报备用不可用。
         const reasoningEffort = rawEffort !== undefined && ['low', 'medium', 'high'].includes(rawEffort)
           ? rawEffort
-          : rawEffort === '' ? undefined : saved.reasoningEffort;
+          : rawEffort === '' || fallback ? undefined : saved.reasoningEffort;
         const probe: ModelConfig = { baseUrl, apiKey, model, timeoutMs: fallback ? saved.fallbackTimeoutMs : saved.modelTimeoutMs, ...(reasoningEffort ? { reasoningEffort } : {}) };
         try {
-          if (path.endsWith('/models')) sendJson(response, 200, { models: await listModels(probe) });
+          if (wantsModels) sendJson(response, 200, { models: await listModels(probe) });
           else sendJson(response, 200, { ok: true, ...(await probeModel(probe)) });
         } catch (error) {
           throw new HttpError(502, error instanceof Error ? error.message.slice(0, 240) : '模型检查没有完成');
@@ -341,7 +348,7 @@ export function createApp(config: AppConfig, engine: LifeEngine, store: Store, s
         return;
       }
       if (method === 'GET' && path === '/api/wall') {
-        services.wall?.markHisView(); sendJson(response, 200, { notes: services.wall?.list() ?? [] }); return;
+        sendJson(response, 200, { notes: services.wall?.list() ?? [] }); return;
       }
       if (method === 'POST' && path === '/api/wall') {
         if (!services.wall) throw new HttpError(503, '朋友圈尚未接入');
@@ -396,6 +403,7 @@ export function createApp(config: AppConfig, engine: LifeEngine, store: Store, s
           autonomousEnabled: settings?.get().autonomousEnabled ?? true,
           wechatConfigured: services.wechat?.status().status === '已连接', smsConfigured: runtime.smsProvider === 'timelynotify' ? Boolean(runtime.notifyUrl && runtime.notifyDeviceKey) : Boolean(runtime.smsEndpoint),
           deliveries: { recent: store.deliveries({ limit: 20 }), unresolved: store.unresolvedDeliveries(20) },
+          issueCounts: { inbound: store.uncertainInboundWork().length, thoughts: store.unresolvedThoughts().length, deliveries: store.unresolvedDeliveries(500).length },
           sandbox: services.sandbox ? { enabled: services.sandbox.enabled, command: services.sandbox.status(), isolation: services.sandbox.isolationInfo(), usage: services.sandbox.usage() }
             : { enabled: false, command: { state: 'unsupported' }, isolation: { level: 'none', note: '沙箱身体尚未接入', network: '未知' }, usage: { files: 0, bytes: 0 } },
           modelConfigured: Boolean(runtime.modelApiKey && runtime.modelName),

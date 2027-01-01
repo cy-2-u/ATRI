@@ -1,4 +1,5 @@
 import { $, el, api, empty, timeText, toast, uiConfirm } from './core.js';
+import { refreshIssueBadge } from './chat.js';
 
 export async function refreshIssues() {
   const box = $('issues-list');
@@ -8,8 +9,7 @@ export async function refreshIssues() {
     const [issues, deliveries] = await Promise.all([api('/api/inbound/issues'), api('/api/deliveries')]);
     box.replaceChildren();
     const count = issues.inbound.length + issues.thoughts.length + deliveries.unresolved.length;
-    $('issues-count').hidden = count === 0;
-    $('issues-count').textContent = String(count);
+    refreshIssueBadge({ inbound: issues.inbound.length, thoughts: issues.thoughts.length, deliveries: deliveries.unresolved.length });
     if (!count) empty(box, '没有待核对的现实动作。');
     for (const item of issues.inbound) {
       const card = el('article', undefined, 'entry');

@@ -132,13 +132,28 @@ export class SandboxHand {
     const rel = relative(this.root, target);
     if (rel.startsWith('..') || isAbsolute(rel) || rel.split(sep).includes('..'))
       throw new Error('路径超出了你的工作目录');
-    let probe = target;
-    while (!existsSync(probe) && probe !== dirname(probe)) probe = dirname(probe);
-    if (existsSync(probe)) {
-      const realRel = relative(realpathSync(this.root), realpathSync(probe));
-      if (realRel.startsWith('..') || isAbsolute(realRel)) throw new Error('路径超出了你的工作目录');
-    }
+    this.assertResolvedInsideRoot(target);
     return target;
+  }
+
+  /** existsSync 对悬空软链/junction 返回 false；必须用 lstatSync 探测链接本身，并解析到最终真实父路径核对。 */
+  private assertResolvedInsideRoot(target: string): void {
+    const realRoot = realpathSync(this.root);
+    let probe = target;
+    while (!lstatSync(probe, { throwIfNoEntry: false })) {
+      const parent = dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+    }
+    let realParent: string;
+    try { realParent = realpathSync(probe); } catch { throw new Error('路径包含无法解析的悬空链接，不能操作'); }
+    const realRel = relative(realRoot, realParent);
+    if (realRel.startsWith('..') || isAbsolute(realRel)) throw new Error('路径超出了你的工作目录');
+  }
+
+  private assertInsideRootAfterCreate(target: string): void {
+    const realRel = relative(realpathSync(this.root), realpathSync(dirname(target)));
+    if (realRel.startsWith('..') || isAbsolute(realRel)) throw new Error('路径超出了你的工作目录');
   }
 
   private assertWithinQuota(extraBytes = 0, overwritePath?: string): void {
@@ -159,7 +174,9 @@ export class SandboxHand {
   private openForWrite(path: string, append = false): { fd: number; target: string } {
     const target = this.safePath(path);
     mkdirSync(dirname(target), { recursive: true });
-    if (existsSync(target) && !lstatSync(target).isFile()) throw new Error('只能写入普通文件');
+    // mkdir 之后复验真实父目录：即使路径在并发/预检窗口被换链，也不能在工作区外建目录或写文件。
+    this.assertInsideRootAfterCreate(target);
+    if (lstatSync(target, { throwIfNoEntry: false }) && !lstatSync(target).isFile()) throw new Error('只能写入普通文件');
     const fd = openSync(target, fsConstants.O_WRONLY | fsConstants.O_CREAT |
       (append ? fsConstants.O_APPEND : fsConstants.O_TRUNC) |
       (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0), 0o600);
@@ -257,8 +274,10 @@ export class SandboxHand {
   mkdir(path: string): { path: string } {
     if (!this.enabled) throw new Error('工作区已关闭，目录未创建');
     const target = this.safePath(path);
-    if (existsSync(target) && !lstatSync(target).isDirectory()) throw new Error('同名文件已存在');
+    const existing = lstatSync(target, { throwIfNoEntry: false });
+    if (existing && (existing.isSymbolicLink() || !existing.isDirectory())) throw new Error('同名文件已存在');
     mkdirSync(target, { recursive: true });
+    this.assertInsideRootAfterCreate(join(target, '.keep'));
     return { path: relative(this.root, target).split(sep).join('/') || '.' };
   }
 

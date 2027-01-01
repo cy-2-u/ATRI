@@ -277,7 +277,7 @@ export class RuntimeSettings {
         next[key] = text(value, key, 16_384);
       } else next[key] = value;
     }
-    for (const key of ['modelName', 'fallbackBaseUrl', 'fallbackModelName', 'reasoningEffort', 'embeddingBaseUrl', 'embeddingModel', 'imageBaseUrl', 'imageModel', 'naiBaseUrl', 'naiModel', 'smsEndpoint', 'smsInboundSender', 'notifyUrl', 'webdavUrl', 'webdavUser', 'webdavPassword'])
+    for (const key of ['modelName', 'fallbackBaseUrl', 'fallbackModelName', 'reasoningEffort', 'embeddingBaseUrl', 'embeddingModel', 'imageBaseUrl', 'imageModel', 'naiBaseUrl', 'naiModel', 'smsEndpoint', 'smsInboundSender', 'notifyUrl', 'webdavUrl', 'webdavUser'])
       if (patch[key] === '') delete next[key];
     const validated = validateRuntimeConfig(next as unknown as RuntimeConfig);
     const plain: Record<string, unknown> = {};

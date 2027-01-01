@@ -373,7 +373,9 @@ async function modelRequest(fallback, models) {
   const button = $(fallback ? models ? 'fetch-models-fallback' : 'test-llm-fallback' : models ? 'fetch-models' : 'test-llm');
   button.disabled = true;
   try {
-    const data = await api(`/api/settings/${models ? 'models' : 'test-model'}`, { method: 'POST', body: { channel: fallback ? 'fallback' : 'primary', baseUrl: input(`${prefix}-url`).value.trim(), model: input(`${prefix}-model`).value.trim(), apiKey: input(`${prefix}-key`).value, ...(!models && !fallback ? { reasoningEffort: input('primary-reasoning-effort').value } : {}) } });
+    const typedBaseUrl = input(`${prefix}-url`).value.trim();
+    const body = { channel: fallback ? 'fallback' : 'primary', ...(typedBaseUrl ? { baseUrl: typedBaseUrl } : {}), model: input(`${prefix}-model`).value.trim(), apiKey: input(`${prefix}-key`).value, ...(!models && !fallback ? { reasoningEffort: input('primary-reasoning-effort').value } : {}) };
+    const data = await api(`/api/settings/${models ? 'models' : 'test-model'}`, { method: 'POST', body });
     if (models) {
       showModelSuggestions(input(`${prefix}-model`), data.models || []);
       toast(`读取到 ${data.models.length} 个模型。`);

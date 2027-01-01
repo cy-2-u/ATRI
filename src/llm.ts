@@ -360,17 +360,18 @@ export class OpenAIModel implements Model {
   ): Promise<Completion> {
     let config = this.config;
     let cap = this.learned.get(this.capabilityKey(config)) ?? {};
-    const wantStream = options.stream !== undefined ? options.stream : cap.stream !== false;
+    let wantStream = options.stream !== undefined ? options.stream : cap.stream !== false;
     const effort = options.reasoningEffort ?? config.reasoningEffort;
-    const temperature = cap.temperature === null ? undefined : (config.temperature ?? 0.75);
     const idleTimeoutMs = Math.max(5_000, Math.min(config.streamIdleTimeoutMs ?? 35_000, config.timeoutMs));
 
     const budgetLimit = options.requestTimeoutMs !== undefined
       ? Math.max(1, Math.min(config.timeoutMs, options.requestTimeoutMs))
       : undefined;
     const budgetDeadline = budgetLimit !== undefined ? Date.now() + budgetLimit : undefined;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    // 初始请求 + 最多三次能力摘除（stream / reasoning_effort / temperature），三种同时被拒的渠道第 4 发修正请求才能发出。
+    for (let attempt = 0; attempt < 4; attempt++) {
       const activeEffort = effort && cap.reasoningEffort !== null ? effort : undefined;
+      const temperature = cap.temperature === null ? undefined : (config.temperature ?? 0.75);
       // 能力降级重试共享同一份请求预算，不每轮重置成满额把单次超时放大 3 倍。
       const remaining = budgetDeadline !== undefined
         ? budgetDeadline - Date.now()
@@ -410,6 +411,7 @@ export class OpenAIModel implements Model {
         const detail = await readBoundedText(response, 8_192, combined).catch(() => '');
         if (signal?.aborted) throw new ModelError('本轮思考已中断', 'aborted');
         if (wantStream && response.status === 400 && /stream/i.test(detail) && CAPABILITY_HINT.test(detail)) {
+          wantStream = false; // 必须同步更新本轮请求参数；否则摘掉的 stream 只记入下轮缓存，本次重试仍原样发 stream:true 空撞 400。
           cap = { ...cap, stream: false };
           this.learned.set(this.capabilityKey(config), cap);
           continue;

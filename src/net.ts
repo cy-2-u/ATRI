@@ -122,17 +122,58 @@ export function causeCode(error: unknown): string {
   return '';
 }
 
+function isPrivateIpv4Bytes(a: number, b: number): boolean {
+  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+    || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+}
+
+/** 把合法 IPv6（含 :: 压缩与末尾点分 IPv4）展开成 16 字节；调用方保证 net.isIPv6 为真。 */
+function ipv6Bytes(ip: string): number[] {
+  const clean = ip.split('%')[0]!.toLowerCase();
+  const tailV4 = clean.includes('.') ? clean.slice(clean.lastIndexOf(':') + 1) : undefined;
+  const v6 = tailV4
+    ? `${clean.slice(0, clean.length - tailV4.length)}${(() => {
+        const [a = 0, b = 0, c = 0, d = 0] = tailV4.split('.').map(Number);
+        return `${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+      })()}`
+    : clean;
+  const [head = '', tail] = v6.split('::');
+  const headGroups = head ? head.split(':').map((g) => parseInt(g, 16)) : [];
+  const tailGroups = tail !== undefined ? (tail ? tail.split(':').map((g) => parseInt(g, 16)) : []) : [];
+  const groups = tail !== undefined
+    ? [...headGroups, ...Array(Math.max(0, 8 - headGroups.length - tailGroups.length)).fill(0), ...tailGroups]
+    : headGroups;
+  return groups.flatMap((g) => [g >> 8, g & 0xff]);
+}
+
 export function isPrivateAddress(ip: string): boolean {
-  const address = ip.replace(/^::ffff:/i, '');
-  if (net.isIPv4(address)) {
-    const [a = 0, b = 0] = address.split('.').map(Number);
-    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254)
-      || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
-      || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  const clean = ip.trim().replace(/^\[|\]$/g, '').split('%')[0]!;
+  const mapped = clean.replace(/^::ffff:/i, '');
+  if (net.isIPv4(mapped)) {
+    const [a = 0, b = 0] = mapped.split('.').map(Number);
+    return isPrivateIpv4Bytes(a, b);
   }
-  const lower = address.toLowerCase();
-  return lower === '::1' || lower === '::' || lower.startsWith('fc') || lower.startsWith('fd')
-    || lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb');
+  if (net.isIPv4(clean)) {
+    const [a = 0, b = 0] = clean.split('.').map(Number);
+    return isPrivateIpv4Bytes(a, b);
+  }
+  if (!net.isIPv6(clean)) return true;
+  const b = ipv6Bytes(clean);
+  // IPv4-mapped（::ffff:7f00:1）与 IPv4-compatible（::7f00:1，含 ::/::1 落进 0.x 私网段）内嵌 IPv4 必须同样校验，
+  // 否则 URL 解析器把 [::ffff:127.0.0.1] 规范成 [::ffff:7f00:1] 后会绕过字符串前缀判断。
+  if (b.slice(0, 10).every((byte) => byte === 0) && b[10] === 0xff && b[11] === 0xff)
+    return isPrivateIpv4Bytes(b[12]!, b[13]!);
+  if (b.slice(0, 12).every((byte) => byte === 0)) return isPrivateIpv4Bytes(b[12]!, b[13]!);
+  // NAT64（64:ff9b::/96）与 6to4（2002::/16）内嵌私网 IPv4 同样拦截。
+  if (b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b && b.slice(4, 12).every((byte) => byte === 0))
+    return isPrivateIpv4Bytes(b[12]!, b[13]!);
+  if (b[0] === 0x20 && b[1] === 0x02) return isPrivateIpv4Bytes(b[2]!, b[3]!);
+  return b.every((byte) => byte === 0)
+    || (b.slice(0, 15).every((byte) => byte === 0) && b[15] === 1)
+    || b[0] === 0xfc || b[0] === 0xfd
+    || (b[0] === 0xfe && (b[1]! & 0xc0) === 0x80)
+    || b[0] === 0xff;
 }
 
 export function isPrivateHostLiteral(hostname: string): boolean {
