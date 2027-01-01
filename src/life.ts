@@ -82,7 +82,7 @@ export class TurnBudget {
 }
 
 type RunResult = { text: string; usedTools: string[]; turnId: string; deliveries: DeliveryRecord[]; inlineSticker?: string };
-type ToolContext = { drawCount: number; turnId: string; turnSeen: Map<string, ToolResult>; onEffectStart: () => void; groupId?: string; signal?: AbortSignal };
+type ToolContext = { drawCount: number; turnId: string; turnSeen: Map<string, ToolResult>; onEffectStart: () => void; groupId?: string; signal?: AbortSignal; inboundImages?: ChatAttachment[] };
 
 export class LifeEngine {
   /** 双泳道：对话走 chatTail，日记/独处/提醒走 lifeTail；互不因为长后台任务堵住对方。状态读改之间无 await，落库即原子提交。 */
@@ -441,7 +441,7 @@ export class LifeEngine {
     let inlineSticker: string | undefined;
     let toolSentSticker = false;
     const turnId = randomUUID();
-    const toolContext: ToolContext = { drawCount: 0, turnId, turnSeen: new Map(), onEffectStart: onToolStart };
+    const toolContext: ToolContext = { drawCount: 0, turnId, turnSeen: new Map(), onEffectStart: onToolStart, ...(attachments.length ? { inboundImages: attachments } : {}) };
     const budget = new TurnBudget(10 * 60_000, this.shutdown.signal);
 
     try {

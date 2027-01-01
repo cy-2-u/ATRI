@@ -8,7 +8,7 @@ import { ChannelHub } from './body/channels.js';
 import { DeliveryLedger } from './body/delivery.js';
 import type { ChannelName, DeliveryRecord } from './core/ports.js';
 import type { WechatImageSender } from './body/wechat.js';
-import { sniffMediaMime } from './body/wechat/media.js';
+import { isVisionMime, sniffMediaMime } from './body/wechat/media.js';
 import type { Painter } from './environment/painter.js';
 import type { SandboxHand } from './environment/sandbox-hand.js';
 import { TiebaUnknown, type TiebaSense } from './environment/tieba.js';
@@ -55,6 +55,8 @@ export interface ToolExecutionContext {
   signal?: AbortSignal;
   drawCount?: number;
   onEffectStart?: () => void;
+  /** 当前这轮对话对方发来的图片（仅用于本轮内收藏表情或发朋友圈，不持久化为待办引用）。 */
+  inboundImages?: Array<{ mime: string; dataUri: string }>;
   /** 单次思考轮次内共享的副作用去重表，避免模型手滑在同一轮里把同一条消息发两遍。 */
   turnSeen?: Map<string, ToolResult>;
 }
@@ -145,7 +147,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'draw',
-      description: '用已配置的画笔生成一幅画；没有配置真实画笔时明确返回一幅本地抽象 SVG，不冒充图像模型结果。每轮最多三幅。',
+      description: '用已配置的画笔生成一幅画并存进作品库；没有配置真实画笔时明确返回一幅本地抽象 SVG，不冒充图像模型结果。每轮最多三幅。画之前先用 list_artworks 搜搜有没有画过类似的旧作可以复用。',
       parameters: schema({
         title: { type: 'string', maxLength: 48 },
         description: { type: 'string', maxLength: 500 },
@@ -156,8 +158,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'list_artworks',
-      description: '按标题关键词查找真实作品，用于复用已有画作；不展示不存在的点赞或评论。',
-      parameters: schema({ query: { type: 'string', maxLength: 100 } }, []),
+      description: '按标题或描述关键词查找作品库里的旧作（留空列出最近作品），用于发旧图、收进表情包或发朋友圈前找回以前画过的作品。传 view=true 可亲眼看看搜到的前几张图。',
+      parameters: schema({ query: { type: 'string', maxLength: 100 }, view: { type: 'boolean', description: 'true 时把结果里的前 3 张位图附给你亲眼查看' } }, []),
     },
   },
   {
@@ -208,8 +210,16 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'list_files',
-      description: '查看自己工作目录里的文件和目录清单。',
-      parameters: schema({ path: { type: 'string', maxLength: 200 } }, ['path']),
+      description: '查看自己沙箱工作目录里的文件；传 query 时可按文件名递归搜索以前写好的脚本、笔记或图片（不用一层层翻目录）。',
+      parameters: schema({ path: { type: 'string', maxLength: 200 }, query: { type: 'string', maxLength: 100 } }, []),
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'keep_work',
+      description: '给沙箱工作区里做过的好作品/脚本/工具登记一句用途说明，方便以后用 list_files 带 query 时按说明搜到并复用。',
+      parameters: schema({ path: { type: 'string', maxLength: 200 }, description: { type: 'string', maxLength: 120 } }, ['path', 'description']),
     },
   },
   {
@@ -354,16 +364,28 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'save_sticker',
-      description: '把自己沙箱工作区里的一张真实图片收藏到表情目录，供以后选择。需要准确的说明和可选标签。',
-      parameters: schema({ path: { type: 'string', maxLength: 200 }, description: { type: 'string', maxLength: 200 }, slug: { type: 'string', maxLength: 40 }, tags: { type: 'array', items: { type: 'string' }, maxItems: 8 } }, ['path', 'description']),
+      description: '把一张真实图片收藏成你的专属表情，供以后写 [表情：代号] 或 send_sticker 随时发出。图片来源三选一：刚画的作品 artwork_id、沙箱图片 path、或对方刚发给你的图片（inbound_image=true）。画成有梗的图特别适合收进表情。',
+      parameters: schema({
+        artwork_id: { type: 'string', maxLength: 48, description: '作品库里的图片编号（draw 或 list_artworks 返回）' },
+        path: { type: 'string', maxLength: 200, description: '沙箱工作区里的图片路径' },
+        inbound_image: { type: 'boolean', description: 'true 表示收藏对方在本次对话里刚发来的第一张图片' },
+        description: { type: 'string', maxLength: 200 },
+        slug: { type: 'string', maxLength: 40 },
+        tags: { type: 'array', items: { type: 'string' }, maxItems: 8 },
+      }, ['description']),
     },
   },
   {
     type: 'function',
     function: {
       name: 'publish',
-      description: '真实发布一条自己的朋友圈便签；可以只写文字，也可以附沙箱图片或启用表情。不会自动发给对方。',
-      parameters: schema({ text: { type: 'string', maxLength: 500 }, path: { type: 'string', maxLength: 200 }, slug: { type: 'string', maxLength: 80 } }, []),
+      description: '真实发布一条自己的朋友圈便签；可以只写文字，也可以附作品库画作（artwork_id）、沙箱图片（path）或启用表情（slug），只选一种。不会自动发给对方。',
+      parameters: schema({
+        text: { type: 'string', maxLength: 500 },
+        artwork_id: { type: 'string', maxLength: 48 },
+        path: { type: 'string', maxLength: 200 },
+        slug: { type: 'string', maxLength: 80 },
+      }, []),
     },
   },
   {
@@ -581,9 +603,29 @@ export class ToolHost {
         return { ...drawn, text: slot >= 3 ? `${drawn.text}\n（已经画了三幅：${slot}/3，本轮剩余额度已用完）` : `${drawn.text}\n（本轮已画 ${slot}/3 幅）` };
       }
       case 'list_artworks': {
-        const query = textField(args.query, 100).toLocaleLowerCase();
-        const works = this.store.artworks(100).filter((work) => !query || `${work.title} ${work.fileName}`.toLocaleLowerCase().includes(query)).slice(0, 20);
-        return { text: works.length ? works.map((work) => `${work.id} | ${work.title} | ${work.mime}`).join('\n') : '没有找到符合条件的真实作品。' };
+        const query = textField(args.query, 100);
+        const works = this.store.artworks(20, query);
+        const alive: typeof works = [];
+        const images: ToolImage[] = [];
+        const lines: string[] = [];
+        for (const work of works) {
+          // 磁盘文件已不存在的作品不再推荐给她白跑一趟。
+          try { await readFile(join(this.config.workDir, work.fileName)); } catch { continue; }
+          alive.push(work);
+          if (lines.length < 20) lines.push(`${work.id} | ${work.title}${work.description ? ` | ${work.description}` : ''} | ${work.mime}`);
+          if (args.view === true && images.length < 3 && /^image\/(?:png|jpeg|webp|gif)$/.test(work.mime)) {
+            try {
+              const bytes = await readFile(join(this.config.workDir, work.fileName));
+              if (bytes.length <= 5 * 1024 * 1024) images.push({ mime: work.mime, dataUri: `data:${work.mime};base64,${bytes.toString('base64')}` });
+            } catch { /* 刚被删除则只回文字 */ }
+          }
+        }
+        return {
+          text: lines.length
+            ? `作品库匹配（artwork_id 可直接用于 send_wechat_image / save_sticker / publish）：\n${lines.join('\n')}`
+            : query ? `没有找到与「${query}」匹配的作品。` : '作品库还是空的，可以用 draw 画第一张。',
+          ...(images.length ? { images } : {}),
+        };
       }
       case 'delete_artwork': {
         const id = textField(args.artwork_id, 48);
@@ -607,6 +649,7 @@ export class ToolHost {
         if (!path || path === '.') return { text: '不能删除整个工作区根目录。' };
         context.onEffectStart?.();
         const result = await hand.delete(path, args.recursive === true);
+        this.removeWorkIndexUnder(result.path);
         return { text: `已经删除 ${result.path}。` };
       }
       case 'write_file':
@@ -617,7 +660,18 @@ export class ToolHost {
           context.onEffectStart,
         );
       case 'list_files':
-        return this.listFiles(textField(args.path, 200) || '.');
+        return this.listFiles(textField(args.path, 200) || '.', textField(args.query, 100));
+      case 'keep_work': {
+        const hand = this.config.sandbox;
+        if (!hand) return this.handUnavailable();
+        const path = textField(args.path, 200);
+        const description = textField(args.description, 120);
+        if (!path || !description) return { text: '登记作品需要路径和一句用途说明。' };
+        if (!hand.has(path)) return { text: `沙箱里没有普通文件 ${path}，先用 list_files 确认路径。` };
+        context.onEffectStart?.();
+        this.upsertWorkIndex(hand, path, description, now);
+        return { text: `已记入作品名册：${path} ——「${description}」。以后用 list_files 带 query 就能搜到它。` };
+      }
       case 'search_web':
         return this.searchWeb(textField(args.query, 600), textField(args.freshness, 20), context.signal, now);
       case 'open_web':
@@ -655,9 +709,16 @@ export class ToolHost {
       case 'send_sticker':
         return this.sendSticker(textField(args.slug, 80), now, context);
       case 'save_sticker':
-        return this.saveSticker(textField(args.path, 200), textField(args.description, 200), textField(args.slug, 40), Array.isArray(args.tags) ? args.tags.filter((tag): tag is string => typeof tag === 'string') : [], context);
+        return this.saveSticker({
+          artworkId: textField(args.artwork_id, 48),
+          path: textField(args.path, 200),
+          inboundImage: args.inbound_image === true,
+          description: textField(args.description, 200),
+          slug: textField(args.slug, 40),
+          tags: Array.isArray(args.tags) ? args.tags.filter((tag): tag is string => typeof tag === 'string') : [],
+        }, context);
       case 'publish':
-        return this.publishWall(textField(args.text, 500), textField(args.path, 200), textField(args.slug, 80), context);
+        return this.publishWall(textField(args.text, 500), textField(args.path, 200), textField(args.slug, 80), textField(args.artwork_id, 48), context);
       case 'read_wall':
         return this.readWall(textField(args.from, 10), textField(args.id, 36), Math.round(numberField(args.limit, 10)));
       case 'react':
@@ -744,19 +805,72 @@ export class ToolHost {
     if (!path) return { text: '文件路径不能为空，没有写入。' };
     onEffectStart?.();
     const result = await hand.write(path, content, append);
-    return { text: `已经${append ? '追加' : '写入'} ${result.path}（${result.bytes} 字节）。` };
+    const index = this.workIndex();
+    if (index.some((item) => item.path === result.path)) this.upsertWorkIndex(hand, result.path, index.find((item) => item.path === result.path)!.description, this.now());
+    return { text: `已经${append ? '追加' : '写入'} ${result.path}（${result.bytes} 字节）。如果是值得以后复用的作品/工具，可用 keep_work 登记一句说明方便搜到。` };
   }
 
-  private async listFiles(path: string): Promise<ToolResult> {
+  private workIndex(): Array<{ path: string; description: string; at: number }> {
+    const raw = this.store.setting<Array<{ path?: unknown; description?: unknown; at?: unknown }>>('works:index', []);
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((item): item is { path: string; description: string; at: number } =>
+      Boolean(item) && typeof item.path === 'string' && typeof item.description === 'string');
+  }
+
+  private upsertWorkIndex(hand: SandboxHand, relPath: string, description: string, at: number): void {
+    const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+    if (!norm || norm.split('/').includes('..') || !hand.has(norm)) return;
+    const label = compact(description, 120);
+    const notes = this.store.setting<Record<string, string>>('works:notes', {});
+    this.store.setSetting('works:notes', { ...notes, [norm]: label });
+    const next = [...this.workIndex().filter((item) => item.path !== norm), { path: norm, description: label, at }].slice(-300);
+    this.store.setSetting('works:index', next);
+  }
+
+  private removeWorkIndexUnder(relPath: string): void {
+    const norm = relPath.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!norm) return;
+    const rest = this.workIndex().filter((item) => item.path !== norm && !item.path.startsWith(`${norm}/`));
+    this.store.setSetting('works:index', rest);
+    const notes = this.store.setting<Record<string, string>>('works:notes', {});
+    let changed = false;
+    const nextNotes: Record<string, string> = {};
+    for (const [key, value] of Object.entries(notes)) {
+      if (key === norm || key.startsWith(`${norm}/`)) { changed = true; continue; }
+      nextNotes[key] = value;
+    }
+    if (changed) this.store.setSetting('works:notes', nextNotes);
+  }
+
+  private async listFiles(path: string, query = ''): Promise<ToolResult> {
     const hand = this.config.sandbox;
     if (!hand) return this.handUnavailable();
-    const result = await hand.list(path || '.');
+    if (!query.trim()) {
+      const result = await hand.list(path || '.');
+      return {
+        text: JSON.stringify({
+          path: result.path,
+          entries: result.entries,
+          truncated: result.truncated,
+          hint: result.entries.length ? '要按说明或文件名递归找旧文件，可传 query 或用 keep_work 登记作品。' : undefined,
+        }),
+      };
+    }
+    // 有搜索词：递归匹配文件名 + 作品名册说明，只返回当前仍真实存在的文件。
+    const base = hand.search('', path || '.');
+    const needle = query.trim().toLocaleLowerCase();
+    const notes = this.store.setting<Record<string, string>>('works:notes', {});
+    const matched = base.entries
+      .filter((entry) => entry.kind === 'file')
+      .map((entry) => ({ ...entry, description: notes[entry.path] || '' }))
+      .filter((entry) => entry.name.toLocaleLowerCase().includes(needle) || entry.description.toLocaleLowerCase().includes(needle))
+      .slice(0, 60);
     return {
-      text: JSON.stringify({
-        path: result.path,
-        entries: result.entries,
-        truncated: result.truncated,
-      }),
+      text: matched.length
+        ? `找到 ${matched.length} 个匹配文件（可直接 read_file 查看${matched.some((m) => /\.(png|jpe?g|gif|webp)$/i.test(m.path)) ? '，图片路径可直接用于 send_wechat_image / save_sticker / publish' : ''}）：\n` +
+          matched.map((entry) => `${entry.path}（${entry.size}B）${entry.description ? ` —— ${entry.description}` : ''}`).join('\n') +
+          (base.truncated ? '\n（目录较大只扫描了一部分，可缩小 path 范围再搜）' : '')
+        : `沙箱里没搜到文件名或说明包含「${query}」的文件，可以不带 query 用 list_files 看看目录结构。`,
     };
   }
 
@@ -900,7 +1014,7 @@ export class ToolHost {
     const bytes = image?.bytes ?? Buffer.from(abstractSvg(title, description), 'utf8');
     onEffectStart?.();
     await writeFile(path, bytes, { flag: 'wx' });
-    this.store.saveArtwork({ id, title, fileName, mime, createdAt: now });
+    this.store.saveArtwork({ id, title, description, fileName, mime, createdAt: now });
     this.store.appendEvent('artwork', id, now);
     if (!configured) {
       return {
@@ -910,7 +1024,7 @@ export class ToolHost {
       };
     }
     return {
-      text: `用真实画笔完成了《${title}》（编号 ${id}），已放进作品集。图片已附上供你亲眼检查：如果效果满意再用 send_wechat_image 的 artwork_id 发给他，不满意就先别发。`,
+      text: `用真实画笔完成了《${title}》（artwork_id=${id}），已放进作品库，以后用 list_artworks 搜标题或描述就能找回。图片已附上供你亲眼检查：满意可以直接用 send_wechat_image 的 artwork_id 发给他；如果画成了有梗的表情，可以用 save_sticker（artwork_id=${id}）收进你的表情包，以后随时发；也可以 publish 传 artwork_id 发朋友圈。不满意就先别发。`,
       artworkId: id,
       ...(image && /^image\/(?:png|jpeg|webp)$/.test(image.mime)
         ? { images: [{ mime: image.mime, dataUri: `data:${image.mime};base64,${image.bytes.toString('base64')}` }] }
@@ -1026,37 +1140,71 @@ export class ToolHost {
     return { text: `表情「${code}」${this.deliveryText('wechat', record.status, record.detail)}`, deliveries: [record] };
   }
 
-  private async saveSticker(path: string, description: string, rawSlug: string, tags: string[], context: ToolExecutionContext): Promise<ToolResult> {
-    if (!this.config.stickers || !this.config.sandbox) return { text: '表情目录或沙箱尚未接好，没有收藏。' };
-    if (!path || !description) return { text: '收藏表情需要真实图片路径和说明。' };
-    const file = await this.config.sandbox.readFile(path, 3 * 1024 * 1024);
+  /** 统一按 artwork_id / path / inbound_image 三选一解析图片字节，供收藏表情与发朋友圈共用。 */
+  private async resolveImageSource(source: { artworkId?: string; path?: string; stickerQuery?: string; inboundImage?: boolean }, maxBytes: number, context: ToolExecutionContext, allowSticker: boolean): Promise<{ bytes: Buffer } | { error: string }> {
+    const modes = [Boolean(source.artworkId), Boolean(source.path), Boolean(source.inboundImage), allowSticker && Boolean(source.stickerQuery)].filter(Boolean).length;
+    if (modes === 0) return { error: `需要指定图片来源（${allowSticker ? 'artwork_id / path / slug ' : 'artwork_id / path / inbound_image=true '}至少填一个）。` };
+    if (modes > 1) return { error: '一次只能选一种图片来源（artwork_id、path、slug、inbound_image 不要同时填）。' };
+    if (source.artworkId) {
+      if (!/^[a-f0-9-]{36}$/i.test(source.artworkId)) return { error: '作品编号格式不对，用 list_artworks 查真实编号。' };
+      const artwork = this.store.artwork(source.artworkId);
+      if (!artwork || !/^[a-f0-9-]{36}\.(?:png|jpe?g|gif|webp)$/i.test(artwork.fileName)) return { error: '没有找到这幅作品，或它不是支持的表情图片格式（SVG 示意图不能收为表情）。' };
+      try { return { bytes: await readFile(join(this.config.workDir, artwork.fileName)) }; }
+      catch { return { error: '作品文件已经不在磁盘上，换一张作品或沙箱图片。' }; }
+    }
+    if (source.path) {
+      if (!this.config.sandbox) return { error: '沙箱尚未接好，读不到工作区图片。' };
+      try { return { bytes: (await this.config.sandbox.readFile(source.path, maxBytes)).bytes }; }
+      catch (error) { return { error: `读取沙箱图片失败：${error instanceof Error ? error.message : '路径不存在或超限'}` }; }
+    }
+    if (source.inboundImage) {
+      const latest = context.inboundImages?.[0];
+      if (!latest) return { error: '这轮对话里没有对方刚发来的图片（或图片已超出本轮上下文），也可以先用 path 选沙箱图片或 artwork_id 选作品。' };
+      try { return { bytes: Buffer.from(latest.dataUri.slice(latest.dataUri.indexOf(',') + 1), 'base64') }; }
+      catch { return { error: '对方发来的图片数据无法解析。' }; }
+    }
+    const slug = this.config.stickers?.resolve(source.stickerQuery || '');
+    if (!slug || !this.config.stickers) return { error: '启用的表情目录里没有这个代号。' };
+    return { bytes: this.config.stickers.bytes(slug) };
+  }
+
+  private async saveSticker(input: { artworkId: string; path: string; inboundImage: boolean; description: string; slug: string; tags: string[] }, context: ToolExecutionContext): Promise<ToolResult> {
+    if (!this.config.stickers) return { text: '表情目录尚未接好，没有收藏。' };
+    if (!input.description) return { text: '收藏表情需要写清楚它的含义/适用场景说明。' };
+    let resolved: { bytes: Buffer } | { error: string };
+    try { resolved = await this.resolveImageSource(input, 3 * 1024 * 1024, context, false); }
+    catch (error) { return { text: `读取图片来源失败：${error instanceof Error ? error.message : '未知错误'}` }; }
+    if ('error' in resolved) return { text: resolved.error };
+    const mime = sniffMediaMime(resolved.bytes);
+    if (!mime || !isVisionMime(mime) || resolved.bytes.length > 3 * 1024 * 1024) {
+      return { text: '这张文件不是 3 MB 以内的 PNG/JPEG/GIF/WebP 图片，没有收进表情目录。' };
+    }
     context.onEffectStart?.();
-    const slug = rawSlug.replace(/[^a-z0-9_-]/g, '_').slice(0, 40) || `meme_${createHash('sha1').update(file.bytes).digest('hex').slice(0, 12)}`;
+    const slug = input.slug.replace(/[^a-z0-9_-]/g, '_').slice(0, 40) || `meme_${createHash('sha1').update(resolved.bytes).digest('hex').slice(0, 12)}`;
     const existing = new Set(this.config.stickers.list(true).map((item) => item.slug));
     let candidate = slug;
     for (let n = 2; existing.has(candidate); n++) candidate = `${slug.slice(0, 34)}_${n}`;
     try {
-      const added = this.config.stickers.add({ slug: candidate, description, tags, base64: file.bytes.toString('base64') });
-      return { text: `${added.duplicate ? '这张图以前已经收藏' : '已收藏'}为表情「${added.code}」，${added.enabled ? '现在可以使用' : '已保存但未启用，目录长度或启停状态受限'}。` };
+      // Stickers.add 内部在触发启用上限自动腾位时会回调 enable()；这里若候选 slug 是某条已存在记录，
+      // 确保它不是刚被腾位恢复的同一 slug（每次 n 递增候选都不同，且 add 对同内容返回 duplicate）。
+      const added = this.config.stickers.add({ slug: candidate, description: input.description, tags: input.tags, base64: resolved.bytes.toString('base64') });
+      const autoNote = added.autoDisabled.length ? `（为腾出启用位自动停用了 ${added.autoDisabled.length} 个旧表情，可在网页表情管理里调整）` : '';
+      return { text: `${added.duplicate ? '这张图以前已经收藏过' : '已收藏'}为表情「${added.code}」，${added.enabled ? '现在就可以用 [表情：' + added.code + '] 或 send_sticker 发出' : '已保存但暂未启用'}。${autoNote}` };
     } catch (error) { return { text: `表情没有收藏：${error instanceof Error ? error.message : '格式不支持'}` }; }
   }
 
-  private async publishWall(text: string, path: string, stickerQuery: string, context: ToolExecutionContext): Promise<ToolResult> {
+  private async publishWall(text: string, path: string, stickerQuery: string, artworkId: string, context: ToolExecutionContext): Promise<ToolResult> {
     const wall = this.config.wall;
     if (!wall) return { text: '朋友圈尚未接好，没有发布。' };
-    if (!text && !path && !stickerQuery) return { text: '文字、图片至少要有一样，没有发布。' };
-    if (path && stickerQuery) return { text: '一条便签只附一张图片，没有发布。' };
+    if (!text && !path && !stickerQuery && !artworkId) return { text: '文字、图片至少要有一样，没有发布。' };
     let bytes: Buffer | undefined;
-    if (path) {
-      if (!this.config.sandbox) return { text: '沙箱尚未接好，不能附这张图片。' };
-      bytes = (await this.config.sandbox.readFile(path, 5 * 1024 * 1024)).bytes;
-    } else if (stickerQuery) {
-      const slug = this.config.stickers?.resolve(stickerQuery);
-      if (!slug || !this.config.stickers) return { text: '启用的表情目录里没有这个代号，没有发布。' };
-      bytes = this.config.stickers.bytes(slug);
+    if (path || stickerQuery || artworkId) {
+      const resolved = await this.resolveImageSource({ artworkId, path, stickerQuery }, 5 * 1024 * 1024, context, true);
+      if ('error' in resolved) return { text: resolved.error };
+      bytes = resolved.bytes;
     }
     const scope = context.groupId ?? `manual:${this.now()}`;
-    const key = createHash('sha256').update(JSON.stringify(['wall:publish', scope, text, path, stickerQuery])).digest('hex');
+    const key = createHash('sha256').update(JSON.stringify(['wall:publish', scope, text, path, stickerQuery, artworkId])).digest('hex');
     context.onEffectStart?.();
     const note = wall.post('her', text, bytes, key);
     return { text: `已发布真实朋友圈便签（编号 ${note.id.slice(0, 8)}）：${note.text || '[图片]'}。` };
@@ -1105,11 +1253,14 @@ export class ToolHost {
     context: ToolExecutionContext,
   ): Promise<ToolResult> {
     if (!text) return { text: `${channel === 'sms' ? '短信' : '微信'}内容为空，没有发送。` };
+    // 表情协议标签只由微信专用路径解析成图片；纯文字通道必须剥掉标签，绝不能把“[表情：xx]”原样发给用户。
+    const cleanText = parseInlineStickers(text).cleanText;
+    if (!cleanText) return { text: `${channel === 'sms' ? '短信' : '微信'}正文剥掉表情标签后为空，没有发送空消息；单独发表情请用 send_sticker。` };
     const record = await this.ledger.deliver({
       intentId: randomUUID(),
       ...(context.groupId ? { groupId: context.groupId } : {}),
       channel,
-      text,
+      text: cleanText,
       createdAt: now,
     }, context.signal, context.onEffectStart);
     return { text: this.deliveryText(record.channel, record.status, record.detail), deliveries: [record] };
@@ -1128,7 +1279,9 @@ export class ToolHost {
       const row = item as { channel?: unknown; text?: unknown };
       const channel = row.channel === 'wechat' || row.channel === 'sms' ? row.channel : undefined;
       const text = typeof row.text === 'string' ? compact(row.text, 2_000) : '';
-      return channel && text ? [{ channel, text }] : [];
+      // 剥掉纯文字通道无法解析成图片的 [表情：xx] 标签，防止标签字符串直接出现在短信里。
+      const clean = parseInlineStickers(text).cleanText;
+      return channel && clean ? [{ channel, text: clean }] : [];
     });
     if (!messages.length || new Set(messages.map((message) => message.channel)).size !== messages.length) {
       return { text: '通道动作内容不完整或重复选择了同一个通道，没有发送。' };

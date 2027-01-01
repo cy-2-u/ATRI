@@ -76,6 +76,7 @@ export interface ScheduledThought {
 export interface Artwork {
   id: string;
   title: string;
+  description?: string;
   fileName: string;
   mime: string;
   createdAt: number;

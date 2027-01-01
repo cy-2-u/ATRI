@@ -203,6 +203,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS artworks (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
         file_name TEXT NOT NULL,
         mime TEXT NOT NULL,
         created_at INTEGER NOT NULL
@@ -300,6 +301,10 @@ export class Store {
     const modelCallColumns = this.db.prepare('PRAGMA table_info(model_calls)').all() as Array<{ name: string }>;
     if (!modelCallColumns.some((column) => column.name === 'cached_tokens')) {
       this.db.exec('ALTER TABLE model_calls ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0');
+    }
+    const artworkColumns = this.db.prepare('PRAGMA table_info(artworks)').all() as Array<{ name: string }>;
+    if (!artworkColumns.some((column) => column.name === 'description')) {
+      this.db.exec("ALTER TABLE artworks ADD COLUMN description TEXT NOT NULL DEFAULT ''");
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS memories_superseded ON memories(superseded_by)');
     // 旧表以 memory_id 单列为主键时，本地与远端向量会互相覆盖；无损迁移为 (memory_id, model) 复合主键。
@@ -657,37 +662,34 @@ export class Store {
 
   saveArtwork(artwork: Artwork): void {
     this.db.prepare(`
-      INSERT INTO artworks(id,title,file_name,mime,created_at) VALUES(?,?,?,?,?)
-    `).run(artwork.id, artwork.title, artwork.fileName, artwork.mime, artwork.createdAt);
+      INSERT INTO artworks(id,title,description,file_name,mime,created_at) VALUES(?,?,?,?,?,?)
+    `).run(artwork.id, artwork.title, artwork.description ?? '', artwork.fileName, artwork.mime, artwork.createdAt);
+  }
+
+  private mapArtwork(row: ArtworkRow & { description?: string }): Artwork {
+    return {
+      id: row.id,
+      title: row.title,
+      ...(row.description ? { description: row.description } : {}),
+      fileName: row.file_name,
+      mime: row.mime,
+      createdAt: row.created_at,
+    };
   }
 
   artwork(id: string): Artwork | undefined {
     const row = this.db.prepare(`
-      SELECT id,title,file_name,mime,created_at FROM artworks WHERE id=?
+      SELECT id,title,description,file_name,mime,created_at FROM artworks WHERE id=?
     `).get(id) as ArtworkRow | undefined;
-    return row
-      ? {
-          id: row.id,
-          title: row.title,
-          fileName: row.file_name,
-          mime: row.mime,
-          createdAt: row.created_at,
-        }
-      : undefined;
+    return row ? this.mapArtwork(row) : undefined;
   }
 
   artworks(limit = 20, query = ''): Artwork[] {
     const rows = query.trim()
-      ? this.db.prepare(`SELECT id,title,file_name,mime,created_at FROM artworks
-        WHERE instr(lower(title || file_name),lower(?))>0 ORDER BY created_at DESC LIMIT ?`).all(query.trim().slice(0, 100), safeLimitValue(limit, 20, 200)) as unknown as ArtworkRow[]
-      : this.db.prepare('SELECT id,title,file_name,mime,created_at FROM artworks ORDER BY created_at DESC LIMIT ?').all(safeLimitValue(limit, 20, 200)) as unknown as ArtworkRow[];
-    return rows.map((row) => ({
-      id: row.id,
-      title: row.title,
-      fileName: row.file_name,
-      mime: row.mime,
-      createdAt: row.created_at,
-    }));
+      ? this.db.prepare(`SELECT id,title,description,file_name,mime,created_at FROM artworks
+        WHERE instr(lower(title || ' ' || description || ' ' || file_name),lower(?))>0 ORDER BY created_at DESC LIMIT ?`).all(query.trim().slice(0, 100), safeLimitValue(limit, 20, 200)) as unknown as ArtworkRow[]
+      : this.db.prepare('SELECT id,title,description,file_name,mime,created_at FROM artworks ORDER BY created_at DESC LIMIT ?').all(safeLimitValue(limit, 20, 200)) as unknown as ArtworkRow[];
+    return rows.map((row) => this.mapArtwork(row));
   }
 
   deleteArtwork(id: string): boolean {
