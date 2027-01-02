@@ -5,15 +5,20 @@ let lastState = null;
 let loginPoll = 0;
 
 export async function refreshStatus() {
-  const [state, eventData, memories] = await Promise.all([api('/api/state'), api('/api/events'), api('/api/memories')]);
-  lastState = state;
-  renderState(state, eventData.events);
+  const [state, eventData, memories, stickerData] = await Promise.all([
+    api('/api/state'),
+    api('/api/events'),
+    api('/api/memories'),
+    api('/api/stickers').catch(() => ({ stickers: [] })),
+  ]);
+  lastState = { ...state, stickers: stickerData.stickers || [] };
+  renderState(lastState, eventData.events, eventData.deliveries || []);
   renderMemories(memories.memories);
   refreshIssueBadge(state.issueCounts);
   return { ...state, events: eventData.events, memories: memories.memories };
 }
 
-function renderState(data, events) {
+function renderState(data, events, deliveries = []) {
   const self = data.state;
   $('chat-head-name').textContent = self.name;
   const latestWorld = [...events].reverse().find((event) => event.kind === 'world_day');
@@ -73,27 +78,76 @@ function renderState(data, events) {
   relation.append(el('p', `熟悉度 ${Math.round(self.closeness * 100)}% · 记住 ${data.memoryCount} 件事${targetText ? `\n${targetText}` : ''}`, 'her-prose'));
   box.append(relation);
   $('connection-text').textContent = data.modelConfigured ? '她在生活里' : '模型尚未配置';
-  renderMessages(events, self.name);
+  renderMessages(events, deliveries, self.name);
 }
 
-function renderMessages(events, name) {
-  const rows = events.filter((event) => ['user', 'user_wechat', 'user_sms', 'assistant'].includes(event.kind));
-  const signature = rows.map((event) => event.id).join(',');
+/** 表情代号优先精确匹配 slug/code（忽略大小写），找不到时返回 undefined 退化为文字标签。 */
+function findStickerSlug(stickers, code) {
+  const q = String(code || '').trim().toLowerCase();
+  if (!q) return undefined;
+  const hit = (stickers || []).find((s) => !s.disabled && (String(s.code || '').toLowerCase() === q || String(s.slug || '').toLowerCase() === q));
+  return hit?.slug;
+}
+
+function appendBubbleContent(bubble, content) {
+  const stickerMatch = String(content).trim().match(/^\[表情[：:]\s*([^\]]+)\]$/);
+  if (stickerMatch) {
+    const code = stickerMatch[1].trim();
+    const slug = findStickerSlug(lastState?.stickers, code);
+    if (slug) {
+      const img = el('img', undefined, 'bubble-sticker');
+      img.src = `/api/stickers/${encodeURIComponent(slug)}/image`;
+      img.alt = code;
+      img.loading = 'lazy';
+      bubble.append(img);
+      return bubble;
+    }
+  }
+  bubble.textContent = content;
+  return bubble;
+}
+
+function renderMessages(events, deliveries, name) {
+  // 对方来信与网页对话来自 life_events；微信/短信出站统一以投递账本为准（含工具主动消息、表情与图片），避免漏记或重复。
+  const items = events
+    .filter((event) => {
+      if (event.kind !== 'user' && event.kind !== 'assistant') return false;
+      if (event.kind === 'assistant') {
+        // 紧随投递账本（60 秒内）的 assistant 历史只是同一批出站消息的账本摘要，不重复展示成气泡。
+        const dup = deliveries.some((d) => (d.status === 'sent' || d.status === 'unknown') && Math.abs(d.createdAt - event.createdAt) <= 60_000);
+        if (dup) return false;
+      }
+      return true;
+    })
+    .map((event) => ({ id: `e${event.id}`, sortAt: event.createdAt, tie: 0, kind: event.kind, content: event.content, createdAt: event.createdAt }));
+  for (const d of deliveries) {
+    if (d.status !== 'sent' && d.status !== 'unknown') continue;
+    items.push({
+      id: `d${d.id}`,
+      sortAt: d.createdAt,
+      tie: 1,
+      kind: d.channel === 'sms' ? 'deliver_sms' : 'deliver_wechat',
+      content: d.text.startsWith('[表情] ') ? d.text.replace(/^\[表情\]\s*/, '[表情：') + ']' : d.text,
+      createdAt: d.updatedAt || d.createdAt,
+    });
+  }
+  items.sort((a, b) => a.sortAt - b.sortAt || a.tie - b.tie);
+  const signature = items.map((item) => item.id).join(',');
   const box = $('chat-messages');
   if (signature === chatSignature) return;
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
   chatSignature = signature;
   box.replaceChildren();
-  if (!rows.length) {
+  if (!items.length) {
     box.append(el('p', `${name}今天醒着。她会在微信或短信里和你说话，这里只记录真实发生的交流。`, 'empty'));
     return;
   }
-  for (const event of rows) {
-    const mine = event.kind !== 'assistant';
+  for (const item of items) {
+    const mine = item.kind !== 'assistant' && item.kind !== 'deliver_wechat' && item.kind !== 'deliver_sms';
     const wrap = el('div', undefined, `msg ${mine ? 'mine' : 'her'}`);
-    wrap.append(el('div', event.content, 'bubble'));
-    const channel = event.kind === 'user_wechat' ? '微信 · ' : event.kind === 'user_sms' ? '短信 · ' : '';
-    wrap.append(el('div', `${channel}${timeText(event.createdAt)}`, 'bubble-meta'));
+    wrap.append(appendBubbleContent(el('div', undefined, 'bubble'), item.content));
+    const channel = item.kind === 'user_wechat' || item.kind === 'deliver_wechat' ? '微信 · ' : item.kind === 'user_sms' || item.kind === 'deliver_sms' ? '短信 · ' : '';
+    wrap.append(el('div', `${channel}${timeText(item.createdAt)}`, 'bubble-meta'));
     box.append(wrap);
   }
   if (nearBottom || !box.dataset.scrolled) {

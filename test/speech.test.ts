@@ -8,6 +8,9 @@ test('正文净化去掉工具协议、半截 JSON 和无正文 JSON 信封', ()
   assert.equal(visibleSpeech('{"name":"send_sms","arguments":{}'), '');
   assert.equal(visibleSpeech('{"tool_call":{"name":"send_wechat"}}'), '');
   assert.equal(visibleSpeech('<tool_call>{"name":"send_wechat"'), '');
+  assert.equal(visibleSpeech('<think>他这是想让我发表情包……用偷瞄吧</think>\n\n看表情包？行啊'), '看表情包？行啊');
+  assert.equal(visibleSpeech('<thinking>内部盘算</thinking>真实说出口的话'), '真实说出口的话');
+  assert.equal(visibleSpeech('<think>没闭合的思考流半截'), '');
 });
 
 test('工具回执保留头尾错误，不再只保留开头四百字', () => {

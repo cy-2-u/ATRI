@@ -227,12 +227,20 @@ export class LifeEngine {
         if (source === 'web') {
           if (result.text) this.store.appendEvent('assistant', result.text, this.now());
         } else {
+          // 历史只记真实送出的投递内容（含工具实际发出的文字/表情/图片），不把被工具发送抑制的内心盘算写进历史。
           const spoken: string[] = [];
           for (const item of deliveries) {
             if (item.channel !== source || (item.status !== 'sent' && item.status !== 'unknown')) continue;
-            if (spoken.at(-1) !== item.text) spoken.push(item.text);
+            const sticker = item.text.match(/^\[表情\]\s*(.+)$/);
+            const entry = sticker ? `[表情：${sticker[1]!.trim()}]` : item.text;
+            if (spoken.at(-1) !== entry) spoken.push(entry);
           }
-          if (spoken.length) this.store.appendEvent('assistant', spoken.join('\n'), this.now());
+          if (spoken.length) {
+            this.store.appendEvent('assistant', spoken.join('\n'), this.now());
+          } else if (result.text && deliveries.every((item) => item.status === 'unsaid' || item.status === 'failed')) {
+            // 门关闭或发送失败导致一句话都没发出去：如实记录为 unsaid 供上下文识别，绝不伪装成 assistant 已说出口。
+            this.store.appendEvent('unsaid', result.text, this.now());
+          }
         }
         if (receiptKey && !this.store.completeInbound(receiptKey, receiptOwner!, this.now()))
           throw new InboundUncertain();

@@ -289,3 +289,42 @@ test('朋友圈游标推进到实际最新记录而非墙钟 now：查询后新�
   wall.post('him', '刚发的新便签');
   assert.equal(wall.unseenByHer().count, 1, '新便签不能被游标提前吞掉');
 });
+
+test('工具发表情+自然盘算正文时不把独白记为她说出口的话；真实发出的文字与表情进入历史和投递账本供聊天页渲染', async (t) => {
+  let now = Date.UTC(2026, 0, 1, 20);
+  const dir = tempDir(t, 'consistency-chatlog-', () => store.close());
+  const store = new Store(join(dir, 'life.sqlite'), () => now);
+  const hub = new ChannelHub([{ channel: 'wechat', async send() { return { status: 'sent' }; } }]);
+  const stickers = new Stickers(resolve(import.meta.dirname, '../assets'), dir, store);
+  const tools = new ToolHost(store, {
+    workDir: dir,
+    stickers,
+    wechatImage: { async sendImage() { return { status: 'sent' }; } },
+  }, () => now, hub);
+  const sentTexts: string[] = [];
+  const spyHub = new ChannelHub([{ channel: 'wechat', async send(m: ChannelMessage) { sentTexts.push(m.text); return { status: 'sent' }; } }]);
+  const spyTools = new ToolHost(store, {
+    workDir: dir,
+    stickers,
+    wechatImage: { async sendImage() { return { status: 'sent' }; } },
+  }, () => now, spyHub);
+
+  const model = scriptedModel([
+    { text: '先发个表情', toolCalls: [{ id: 'sw', name: 'send_wechat', arguments: JSON.stringify({ text: '看表情包？行啊，先给你看这个 [表情：偷瞄]' }) }] },
+    { text: '他这是想让我发表情包。用偷瞄吧，也可以直接正文里内联。\n\n就这一个，多了不给。', toolCalls: [] },
+  ]);
+  const life = new LifeEngine(store, model, spyTools, { timeZone: 'Asia/Shanghai', maxTokens: 500, maxToolRounds: 3, autonomousIntervalMs: 3_600_000 }, () => now, spyHub, undefined, { stickers });
+  await life.chat('想看表情包🤓', 'wechat', [], 'chatlog-1');
+
+  assert.deepEqual(sentTexts, ['看表情包？行啊，先给你看这个']);
+  const assistants = store.events(50).filter((e) => e.kind === 'assistant').map((e) => e.content);
+  assert.ok(!assistants.some((a) => a.includes('他这是想让我')), `独白绝不能写进 assistant 历史：${JSON.stringify(assistants)}`);
+  assert.deepEqual(assistants, ['[表情：偷瞄]\n看表情包？行啊，先给你看这个'], '历史记录真实送达的表情与文字，而非未发出的盘算正文');
+
+  // 模型主动发送（独处时调 send_wechat）只落投递账本：接口 /api/events 必须同时给出 deliveries 供网页对话页展示主动消息与表情。
+  await tools.execute('send_wechat', JSON.stringify({ text: '主动找你说话 [表情：盯你]' }), {});
+  const delivered = store.deliveries({ channel: 'wechat', limit: 20 });
+  assert.ok(delivered.some((d) => d.text.includes('主动找你说话') && d.status === 'sent'), '主动消息必须落投递账本');
+  assert.ok(delivered.some((d) => d.text.startsWith('[表情] ') && d.status === 'sent'), '表情投递必须以可识别的 [表情] 代号入账');
+  void hub;
+});

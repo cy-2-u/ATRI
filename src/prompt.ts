@@ -28,6 +28,7 @@ export function eventLine(event: LifeEvent, max = 260): string | undefined {
   if (event.kind === 'user_wechat') return `对方(微信)：${compact(event.content, max)}`;
   if (event.kind === 'user_sms') return `对方(短信)：${compact(event.content, max)}`;
   if (event.kind === 'assistant') return `她：${compact(event.content, max)}`;
+  if (event.kind === 'unsaid') return `她想说但因门关闭未说出口：${compact(event.content, max)}`;
   if (event.kind === 'social') return `身边生活：${compact(event.content, 140)}`;
   if (event.kind === 'reminder') return `她记得要留意：${compact(event.content, 90)}`;
   if (event.kind === 'world_day') return `模拟世界：${compact(event.content, 110)}`;

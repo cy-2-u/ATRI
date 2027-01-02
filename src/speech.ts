@@ -1,11 +1,13 @@
 import { compact } from './domain.js';
 import { parseInlineStickers } from './tools.js';
 
-/** 只清理协议残壳与内联表情标记，不替模型重写语气或编造未发生的动作。 */
+/** 只清理协议残壳、思考块与内联表情标记，不替模型重写语气或编造未发生的动作。 */
 export function visibleSpeech(raw: string, max = 1_000): string {
   let text = raw
     .replace(/<\|(?:im_start|im_end|endoftext|eot_id|start_header_id|end_header_id)[^|]*\|>(?:assistant|system|user)?/gi, '')
     .replace(/<tool_call\b[^>]*>[\s\S]*?(?:<\/tool_call>|$)/gi, '')
+    // 连标签带里面的内心思考一起剥掉（含未闭合的半截 think 块），只留对外的可见正文。
+    .replace(/<(?:think|thinking)\b[^>]*>[\s\S]*?(?:<\/(?:think|thinking)>|$)/gi, '')
     .replace(/<\/?(?:think|thinking|tool_response)\b[^>]*>/gi, '')
     .trim();
   if (/^```(?:json)?\s*\{/.test(text)) text = text.replace(/^```(?:json)?\s*/i, '').replace(/```$/, '').trim();

@@ -1220,6 +1220,13 @@ input.invalid-flash {
   align-items: flex-start;
 }
 
+.bubble-sticker {
+  display: block;
+  max-width: 160px;
+  max-height: 160px;
+  border-radius: 10px;
+}
+
 .bubble {
   padding: 11px 15px;
   border: 1px solid var(--border-soft);
@@ -1232,7 +1239,14 @@ input.invalid-flash {
   overflow-wrap: anywhere;
 }
 
-.msg.mine .bubble {
+.msg.mine .bubble-sticker {
+  display: block;
+  max-width: 160px;
+  max-height: 160px;
+  border-radius: 10px;
+}
+
+.bubble {
   background: var(--accent-btn);
   border-color: var(--accent-btn);
   color: var(--on-accent);
@@ -2811,13 +2825,27 @@ body {
 .card-subhint {
   margin-top: 4px;
 }
-.msg.her .bubble {
+.msg.her .bubble-sticker {
+  display: block;
+  max-width: 160px;
+  max-height: 160px;
+  border-radius: 10px;
+}
+
+.bubble {
   background: linear-gradient(180deg, #fffdf8 0%, #faf6ee 100%);
   border: 1px solid rgba(191, 181, 161, 0.38);
   box-shadow: 0 3px 10px -6px rgba(35, 32, 27, 0.16);
   border-radius: 4px 14px 14px 14px;
 }
-.msg.mine .bubble {
+.msg.mine .bubble-sticker {
+  display: block;
+  max-width: 160px;
+  max-height: 160px;
+  border-radius: 10px;
+}
+
+.bubble {
   border-radius: 14px 4px 14px 14px;
 }
 .chat-side {

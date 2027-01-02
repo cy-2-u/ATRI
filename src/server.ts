@@ -480,7 +480,7 @@ export function createApp(config: AppConfig, engine: LifeEngine, store: Store, s
           response.end(body); return;
         } finally { store.removeBackup(backup); }
       }
-      if (method === 'GET' && path === '/api/events') { sendJson(response, 200, { events: store.events(200) }); return; }
+      if (method === 'GET' && path === '/api/events') { sendJson(response, 200, { events: store.events(200), deliveries: store.deliveries({ limit: 100 }) }); return; }
       if (method === 'GET' && path === '/api/thoughts') { sendJson(response, 200, { thoughts: store.pendingThoughts(100), unresolved: store.unresolvedThoughts(100) }); return; }
       if (method === 'POST' && /^\/api\/thoughts\/[a-f0-9-]{36}\/resolve$/i.test(path)) {
         const id = path.slice('/api/thoughts/'.length, -'/resolve'.length);
