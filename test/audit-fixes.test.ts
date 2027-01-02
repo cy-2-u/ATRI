@@ -368,6 +368,11 @@ test('系统页滚动合约：分区不做内层定高滚动容器，底部为�
   assert.doesNotMatch(sysContentBlock, /height\s*:\s*clamp/);
   assert.match(clean, /\.view\[data-panel='settings'\]\s*\{\s*padding-bottom:\s*96px;\s*\}/);
   assert.match(clean, /@media \(max-width: 960px\)[\s\S]*\.view\[data-panel='settings'\]\s*\{\s*padding-bottom:\s*calc\(168px \+ env\(safe-area-inset-bottom\)\);\s*\}/);
+  // 聊天气泡配色契约：己方深底白字、对方浅底且不带白字覆盖，防止替换样式时把 .msg.mine .bubble 误改导致白字白底。
+  assert.match(clean, /\.msg\.mine \.bubble\s*\{[^}]*color:\s*var\(--on-accent\)/);
+  assert.doesNotMatch(clean, /^\.bubble\s*\{[^}]*color:\s*var\(--on-accent\)/m);
+  assert.match(clean, /\.msg\.her \.bubble\s*\{[^}]*background:/);
+  assert.match(clean, /\.bubble-sticker\s*\{[^}]*max-width:/);
 });
 
 test('单条到期提醒失败不会饿死同批后续提醒，也不会吞掉本轮自主思考', async (t) => {
