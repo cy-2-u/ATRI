@@ -12,13 +12,13 @@ export async function refreshStatus() {
     api('/api/stickers').catch(() => ({ stickers: [] })),
   ]);
   lastState = { ...state, stickers: stickerData.stickers || [] };
-  renderState(lastState, eventData.events, eventData.deliveries || []);
+  renderState(lastState, eventData.events, eventData.deliveries || [], eventData.conversation);
   renderMemories(memories.memories);
   refreshIssueBadge(state.issueCounts);
   return { ...state, events: eventData.events, memories: memories.memories };
 }
 
-function renderState(data, events, deliveries = []) {
+function renderState(data, events, deliveries = [], conversation) {
   const self = data.state;
   $('chat-head-name').textContent = self.name;
   const latestWorld = [...events].reverse().find((event) => event.kind === 'world_day');
@@ -78,7 +78,7 @@ function renderState(data, events, deliveries = []) {
   relation.append(el('p', `熟悉度 ${Math.round(self.closeness * 100)}% · 记住 ${data.memoryCount} 件事${targetText ? `\n${targetText}` : ''}`, 'her-prose'));
   box.append(relation);
   $('connection-text').textContent = data.modelConfigured ? '她在生活里' : '模型尚未配置';
-  renderMessages(events, deliveries, self.name);
+  renderMessages(conversation || events, deliveries, self.name);
 }
 
 /** 表情代号优先精确匹配 slug/code（忽略大小写），找不到时返回 undefined 退化为文字标签。 */
@@ -108,16 +108,16 @@ function appendBubbleContent(bubble, content) {
 }
 
 function renderMessages(events, deliveries, name) {
-  // 对方来信与网页对话来自 life_events；微信/短信出站统一以投递账本为准（含工具主动消息、表情与图片），避免漏记或重复。
+  // 对方来信（user / user_wechat / user_sms）与网页回复（无 channel 标记的 assistant）来自事件流；
+  // 微信/短信出站统一以投递账本为准（含工具主动消息、表情与图片），账本清理后也不让摘要重复冒出。
   const items = events
     .filter((event) => {
-      if (event.kind !== 'user' && event.kind !== 'assistant') return false;
-      if (event.kind === 'assistant') {
-        // 紧随投递账本（60 秒内）的 assistant 历史只是同一批出站消息的账本摘要，不重复展示成气泡。
-        const dup = deliveries.some((d) => (d.status === 'sent' || d.status === 'unknown') && Math.abs(d.createdAt - event.createdAt) <= 60_000);
-        if (dup) return false;
-      }
-      return true;
+      if (event.kind === 'user' || event.kind === 'user_wechat' || event.kind === 'user_sms') return true;
+      if (event.kind !== 'assistant') return false;
+      if (event.channel) return false;
+      // 兼容未带 channel 标记的旧数据：紧随投递账本的 assistant 历史只是同一批出站消息的摘要，不重复展示。
+      const dup = deliveries.some((d) => (d.status === 'sent' || d.status === 'unknown') && Math.abs(d.createdAt - event.createdAt) <= 60_000);
+      return !dup;
     })
     .map((event) => ({ id: `e${event.id}`, sortAt: event.createdAt, tie: 0, kind: event.kind, content: event.content, createdAt: event.createdAt }));
   for (const d of deliveries) {

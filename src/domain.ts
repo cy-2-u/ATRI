@@ -63,6 +63,8 @@ export interface LifeEvent {
   kind: string;
   content: string;
   createdAt: number;
+  /** 非网页回复的 assistant 摘要标记投递来源通道（wechat/sms），供对话页区分账本摘要与网页回复。 */
+  channel?: string | null;
 }
 
 export interface ScheduledThought {
@@ -407,12 +409,19 @@ export function terms(text: string): string[] {
 export function scoreMemory(memory: Memory, query: string, now: number): number {
   const queryTerms = terms(query);
   if (!queryTerms.length) return 0;
-  const bodyTerms = new Set(terms(`${memory.body} ${memory.tags.join(' ')}`));
+  const bodyText = `${memory.body} ${memory.tags.join(' ')}`;
+  const salience = 0.35 + memorySalience(memory, now) * 0.65;
+  // 单字查询（如“猫”）无法与长句双字词元对齐，用直接包含匹配；多字查询保持双字词重叠，
+  // 避免“火星天气”因单个“天”字误命中“下雨天”。
+  if (queryTerms.length === 1 && /^[\u3400-\u9fff]$/.test(queryTerms[0]!)) {
+    return bodyText.toLocaleLowerCase().includes(queryTerms[0]!) ? 0.3 * salience : 0;
+  }
+  const bodyTerms = new Set(terms(bodyText));
   let overlap = 0;
   for (const term of queryTerms) if (bodyTerms.has(term)) overlap++;
   if (!overlap) return 0;
   const relevance = overlap / Math.sqrt(queryTerms.length * Math.max(bodyTerms.size, 1));
-  return relevance * (0.35 + memorySalience(memory, now) * 0.65);
+  return relevance * salience;
 }
 
 export function memoryId(): string {

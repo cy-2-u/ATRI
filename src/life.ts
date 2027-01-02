@@ -82,7 +82,7 @@ export class TurnBudget {
 }
 
 type RunResult = { text: string; usedTools: string[]; turnId: string; deliveries: DeliveryRecord[]; inlineSticker?: string };
-type ToolContext = { drawCount: number; turnId: string; turnSeen: Map<string, ToolResult>; onEffectStart: () => void; groupId?: string; signal?: AbortSignal; inboundImages?: ChatAttachment[] };
+type ToolContext = { drawCount: number; turnId: string; effectScope: string; turnSeen: Map<string, ToolResult>; onEffectStart: () => void; groupId?: string; signal?: AbortSignal; inboundImages?: ChatAttachment[] };
 
 export class LifeEngine {
   /** 双泳道：对话走 chatTail，日记/独处/提醒走 lifeTail；互不因为长后台任务堵住对方。状态读改之间无 await，落库即原子提交。 */
@@ -236,7 +236,7 @@ export class LifeEngine {
             if (spoken.at(-1) !== entry) spoken.push(entry);
           }
           if (spoken.length) {
-            this.store.appendEvent('assistant', spoken.join('\n'), this.now());
+            this.store.appendEvent('assistant', spoken.join('\n'), this.now(), source);
           } else if (result.text && deliveries.every((item) => item.status === 'unsaid' || item.status === 'failed')) {
             // 门关闭或发送失败导致一句话都没发出去：如实记录为 unsaid 供上下文识别，绝不伪装成 assistant 已说出口。
             this.store.appendEvent('unsaid', result.text, this.now());
@@ -304,7 +304,7 @@ export class LifeEngine {
         if (!this.store.claimThought(reminder.id, owner, now)) continue;
         let sideEffectStarted = false;
         try {
-          const result = await this.run('reminder', reminder.thought, now, undefined, [], () => { sideEffectStarted = true; });
+          const result = await this.run('reminder', reminder.thought, now, undefined, [], () => { sideEffectStarted = true; }, reminder.id);
           if (result.text) this.store.appendEvent('reminder', result.text, this.now());
           const next = reminder.repeat ? nextRepeatedTime(reminder.dueAt, reminder.repeat, this.config.timeZone) : undefined;
           if (next !== undefined && next <= this.now()) throw new Error('周期提醒的下次时间无效，未结算');
@@ -445,6 +445,7 @@ export class LifeEngine {
     source?: InputSource,
     attachments: ChatAttachment[] = [],
     onToolStart: () => void = () => {},
+    reminderId?: string,
   ): Promise<RunResult> {
     const state = this.projectedState(now);
     const worldSnapshot = this.world?.observe(now);
@@ -452,6 +453,7 @@ export class LifeEngine {
       state,
       mode,
       now,
+      ...(reminderId ? { reminderId } : {}),
       ...(source && source !== 'web' ? { channel: source } : {}),
       channels: this.tools.channelAvailability(),
       ...(currentText ? { currentText } : {}),
@@ -476,7 +478,7 @@ export class LifeEngine {
     let inlineSticker: string | undefined;
     let toolSentSticker = false;
     const turnId = randomUUID();
-    const toolContext: ToolContext = { drawCount: 0, turnId, turnSeen: new Map(), onEffectStart: onToolStart, ...(attachments.length ? { inboundImages: attachments } : {}) };
+    const toolContext: ToolContext = { drawCount: 0, turnId, effectScope: turnId, turnSeen: new Map(), onEffectStart: onToolStart, ...(attachments.length ? { inboundImages: attachments } : {}) };
     const budget = new TurnBudget(10 * 60_000, this.shutdown.signal);
 
     try {
@@ -494,7 +496,8 @@ export class LifeEngine {
             ? enabledTools.filter((tool) => ['remember', 'feel', 'search_memory', 'forget_memory', 'observe_world', 'update_notes', 'read_history'].includes(tool.function.name))
             : enabledTools;
         let completion = await this.complete(messages, tools, budget.signal, now, { purpose: mode, deadlineAt: budget.deadlineAt });
-        if (!inlineSticker && mode === 'conversation') inlineSticker = parseInlineStickers(completion.text).sticker;
+        // 内联表情只属于最终说出口的那一轮；中间工具轮随口写过的标签不能覆盖最终回复。
+        inlineSticker = mode === 'conversation' ? parseInlineStickers(completion.text).sticker : undefined;
         // 工具轮之前的过渡碎语（如“我看看”）只属于中间过程，不能拼进最终发给用户的正文；每轮覆盖，只留最后一轮的话。
         const speech = visibleSpeech(completion.text);
         finalSpeech = speech;

@@ -52,6 +52,8 @@ export interface ToolResult {
 
 export interface ToolExecutionContext {
   groupId?: string;
+  /** 整轮对话/思考共享的幂等作用域（不同于按工具小轮划分的投递 groupId），防止跨工具轮重试产生重复现实动作。 */
+  effectScope?: string;
   turnId?: string;
   signal?: AbortSignal;
   drawCount?: number;
@@ -506,7 +508,7 @@ export class ToolHost {
     }
 
     const now = this.now();
-    const dedupeTools = ['send_wechat', 'send_sms', 'send_sticker', 'send_wechat_image', 'send_to_channels', 'tieba_reply', 'tieba_like', 'tieba_sign'];
+    const dedupeTools = ['send_wechat', 'send_sms', 'send_sticker', 'send_wechat_image', 'send_to_channels', 'publish', 'react', 'tieba_reply', 'tieba_like', 'tieba_sign'];
     if (context.turnSeen && dedupeTools.includes(name)) {
       const key = `${name}:${JSON.stringify(args)}`;
       const previous = context.turnSeen.get(key);
@@ -570,7 +572,7 @@ export class ToolHost {
         if (!rows.length) return { text: '没有找到更早的相关对话。' };
         return {
           text: rows.map((event) => {
-            const label = event.kind === 'assistant' ? '她' : event.kind === 'user_wechat' ? '对方(微信)' : event.kind === 'user_sms' ? '对方(短信)' : event.kind === 'social' ? '身边人' : '对方';
+            const label = event.kind === 'assistant' ? '她' : event.kind === 'unsaid' ? '她(未说出口)' : event.kind === 'user_wechat' ? '对方(微信)' : event.kind === 'user_sms' ? '对方(短信)' : event.kind === 'social' ? '身边人' : '对方';
             return `#${event.id} [${new Date(event.createdAt).toLocaleString('zh-CN', { timeZone: this.config.timeZone?.() ?? 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}] ${label}：${compact(event.content, 500)}`;
           }).join('\n'),
         };
@@ -584,7 +586,7 @@ export class ToolHost {
       }
       case 'cancel_schedule': {
         const id = textField(args.id, 36);
-        const pending = this.store.pendingThoughts(200).find((item) => item.id === id);
+        const pending = [...this.store.pendingThoughts(200), ...this.store.unresolvedThoughts(200)].find((item) => item.id === id);
         if (!pending) return { text: '这件心事不在可取消清单里（已完成、不存在或正在执行中），没有取消。' };
         context.onEffectStart?.();
         if (!this.store.cancelThought(id, now)) return { text: '这件心事刚好已开始执行，未能取消。' };
@@ -706,13 +708,13 @@ export class ToolHost {
           textField(args.content, 200),
           textField(args.quote_pid, 32) || undefined,
           now,
-          context.groupId,
+          context.effectScope ?? context.turnId ?? context.groupId,
           context.onEffectStart,
         );
       case 'tieba_like':
-        return this.tiebaLike(textField(args.tid, 32), textField(args.pid, 32) || undefined, now, context.groupId, context.onEffectStart);
+        return this.tiebaLike(textField(args.tid, 32), textField(args.pid, 32) || undefined, now, context.effectScope ?? context.turnId ?? context.groupId, context.onEffectStart);
       case 'tieba_sign':
-        return this.tiebaSign(textField(args.forum, 80), now, context.groupId, context.onEffectStart);
+        return this.tiebaSign(textField(args.forum, 80), now, context.effectScope ?? context.turnId ?? context.groupId, context.onEffectStart);
       case 'send_wechat':
         return this.sendWechatText(textField(args.text, 2_000), now, context);
       case 'send_wechat_image':
@@ -1214,7 +1216,7 @@ export class ToolHost {
       if ('error' in resolved) return { text: resolved.error };
       bytes = resolved.bytes;
     }
-    const scope = context.groupId ?? `manual:${this.now()}`;
+    const scope = context.effectScope ?? context.turnId ?? context.groupId ?? `manual:${this.now()}`;
     const key = createHash('sha256').update(JSON.stringify(['wall:publish', scope, text, path, stickerQuery, artworkId])).digest('hex');
     context.onEffectStart?.();
     const note = wall.post('her', text, bytes, key);
@@ -1224,8 +1226,13 @@ export class ToolHost {
   private readWall(from: string, id: string, limit: number): ToolResult {
     const wall = this.config.wall;
     if (!wall) return { text: '朋友圈尚未接好。' };
-    if (id && !wall.findByIdOrPrefix(id)) return { text: '没有找到这张便签，未推进已看游标。' };
-    const notes = id ? [wall.findByIdOrPrefix(id)!] : wall.notes({ ...(from === 'her' || from === 'him' ? { from } : {}), limit: Math.min(20, Math.max(1, limit)) });
+    if (id) {
+      const target = wall.findByIdOrPrefix(id);
+      if (!target) return { text: '没有找到这张便签，未推进已看游标。' };
+      // 指定单条查看时不全局推进游标，避免其他没读过的便签/回应被误标为已读。
+      return { text: JSON.stringify({ notes: [{ ...target, id: target.id.slice(0, 8) }] }) };
+    }
+    const notes = wall.notes({ ...(from === 'her' || from === 'him' ? { from } : {}), limit: Math.min(20, Math.max(1, limit)) });
     wall.markSeen({ notes: !from || from === 'him', reactions: !from || from === 'her' });
     return { text: JSON.stringify({ notes: notes.map((note) => ({ ...note, id: note.id.slice(0, 8) })) }) };
   }
@@ -1237,7 +1244,7 @@ export class ToolHost {
     if (like !== undefined && typeof like !== 'boolean') return { text: 'like 必须是 true 或 false，没有点赞。' };
     const note = wall.findByIdOrPrefix(id);
     if (!note) return { text: '没有找到这张便签，没有回应。' };
-    const scope = context.groupId ?? `manual:${this.now()}`;
+    const scope = context.effectScope ?? context.turnId ?? context.groupId ?? `manual:${this.now()}`;
     const key = createHash('sha256').update(JSON.stringify(['wall:react', scope, note.id, like, text])).digest('hex');
     const previous = this.store.effect(key);
     if (previous) return { text: `这次朋友圈回应已经有结果（${previous.status}），没有重复执行。` };
@@ -1247,7 +1254,7 @@ export class ToolHost {
       if (like !== undefined) wall.like(note.id, 'her', like);
       if (text) wall.comment(note.id, 'her', text);
       this.store.finishEffect(key, 'succeeded', '朋友圈回应已保存', this.now());
-      wall.markSeen({ notes: true, reactions: false });
+      // 回应的是一张指定便签，不能把其他未读便签一并标成已读。
       return { text: `已对便签 ${note.id.slice(0, 8)} ${like === true ? '点赞' : like === false ? '取消点赞' : ''}${text ? `${like !== undefined ? '并' : ''}评论「${text}」` : ''}，数据库已保存。` };
     } catch (error) {
       const detail = error instanceof Error ? error.message : '数据库失败';

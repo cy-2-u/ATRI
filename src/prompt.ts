@@ -32,7 +32,6 @@ export function eventLine(event: LifeEvent, max = 260): string | undefined {
   if (event.kind === 'social') return `身边生活：${compact(event.content, 140)}`;
   if (event.kind === 'reminder') return `她记得要留意：${compact(event.content, 90)}`;
   if (event.kind === 'world_day') return `模拟世界：${compact(event.content, 110)}`;
-  if (event.kind === 'unsaid') return `上次没说出口：${compact(event.content, 120)}`;
   return undefined;
 }
 
@@ -102,6 +101,7 @@ export class PromptBuilder {
     mode: ThinkingMode;
     now: number;
     currentText?: string;
+    reminderId?: string;
     channel?: 'wechat' | 'sms';
     channels?: ChannelAvailability[];
     media?: Array<{ mime: string; dataUri: string }>;
@@ -110,15 +110,19 @@ export class PromptBuilder {
     wakeTime?: string;
     sleepTime?: string;
   }): ChatMessage[] {
-    const events = this.store.events(16);
+    // 用专用对话历史而非 life_events 原始窗口：投递回执/模拟社交事件不能把真实对话挤出上下文。
+    const dialogue = this.store.dialogueHistory(30);
+    const events = dialogue;
     const lastUser = args.mode === 'conversation'
-      ? [...events].reverse().find((event) => event.kind === 'user' || event.kind.startsWith('user_'))
+      ? [...dialogue].reverse().find((event) => event.kind === 'user' || event.kind.startsWith('user_'))
       : undefined;
-    const history = events
+    const history = dialogue
       .filter((event) => event.id !== lastUser?.id)
       .map((event) => eventLine(event))
       .filter((line): line is string => line !== undefined)
-      .slice(-10);
+      .slice(-12);
+    // 只在对话模式列其他提醒标题：若塞进提醒/独处模式，其他提醒里的关键字会干扰当前任务判断。
+    const pendingSchedules = args.mode === 'conversation' ? this.store.pendingThoughts(8) : [];
 
     const query = args.currentText || events
       .filter((event) => event.kind === 'user' || event.kind.startsWith('user_'))
@@ -173,8 +177,9 @@ export class PromptBuilder {
       unsaid.length ? `门重开或自然时可以决定要不要补说的旧话：${unsaid.map((u) => `「${compact(u.text, 80)}」`).join('、')}` : '',
       wallNews,
       history.length ? `最近几段对话：\n${history.join('\n')}` : '最近没有对话。',
+      pendingSchedules.length ? `还没完成的提醒/约定（可用 cancel_schedule 按编号取消）：\n${pendingSchedules.map((item) => `- ${item.id}（${new Date(item.dueAt).toISOString()}${item.repeat ? `，周期 ${item.repeat}` : ''}）：${compact(item.thought, 80)}`).join('\n')}` : '',
       args.mode === 'reminder'
-        ? `你之前给自己留下的约定已经到期：「${compact(args.currentText ?? '', 180)}」。现在真的想一想怎么处理；可以行动、改安排或放下。不要只说“我记住了”，不要未经新决定就假装已联系对方。`
+        ? `你之前给自己留下的约定已经到期：「${compact(args.currentText ?? '', 180)}」。${args.reminderId ? `本次约定编号 ${args.reminderId}，如需改期可先 cancel_schedule 取消它再重新 schedule。` : ''}现在真的想一想怎么处理；可以行动、改安排或放下。不要只说“我记住了”，不要未经新决定就假装已联系对方。`
         : args.mode === 'diary'
           ? '整理这一天真实留下的对话、生活片段与心情，写一段私密日记。模拟世界和身边的人要写明是模拟生活，不能冒充现实经历；不需要联系对方。写完后如有值得长期记住的事用 remember，有旧事实被推翻用 supersedes，也可以顺手用 update_notes 更新对方近况档案和当前话题摘要。'
           : args.mode === 'alone'

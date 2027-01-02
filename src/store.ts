@@ -306,6 +306,10 @@ export class Store {
     if (!artworkColumns.some((column) => column.name === 'description')) {
       this.db.exec("ALTER TABLE artworks ADD COLUMN description TEXT NOT NULL DEFAULT ''");
     }
+    const eventColumns = this.db.prepare('PRAGMA table_info(life_events)').all() as Array<{ name: string }>;
+    if (!eventColumns.some((column) => column.name === 'channel')) {
+      this.db.exec('ALTER TABLE life_events ADD COLUMN channel TEXT');
+    }
     this.db.exec('CREATE INDEX IF NOT EXISTS memories_superseded ON memories(superseded_by)');
     // 旧表以 memory_id 单列为主键时，本地与远端向量会互相覆盖；无损迁移为 (memory_id, model) 复合主键。
     const vectorPk = (this.db.prepare('PRAGMA table_info(memory_vectors)').all() as Array<{ name: string; pk: number }>)
@@ -362,10 +366,10 @@ export class Store {
       .run(payload);
   }
 
-  appendEvent(kind: string, content: string, at = this.now()): number {
+  appendEvent(kind: string, content: string, at = this.now(), channel?: string): number {
     const result = this.db
-      .prepare('INSERT INTO life_events(kind,content,created_at) VALUES(?,?,?)')
-      .run(kind.slice(0, 40), content.slice(0, 20_000), at);
+      .prepare('INSERT INTO life_events(kind,content,created_at,channel) VALUES(?,?,?,?)')
+      .run(kind.slice(0, 40), content.slice(0, 20_000), at, channel ?? null);
     return Number(result.lastInsertRowid);
   }
 
@@ -730,10 +734,13 @@ export class Store {
 
   claimInbound(eventKey: string, owner: string, at = this.now(), processingLimit = 30 * 60_000): 'claimed' | 'duplicate' | 'processing' | 'uncertain' {
     const key = eventKey.slice(0, 240);
-    this.db.prepare(`
+    const expired = this.db.prepare(`
       UPDATE inbound_receipts SET status='uncertain',owner=NULL,detail=?,updated_at=?
       WHERE event_key=? AND status='processing' AND updated_at<?
     `).run('上次处理中断，是否产生过副作用尚未核对', at, key, at - processingLimit);
+    if (Number(expired.changes) > 0) {
+      this.db.prepare("UPDATE inbound_work SET status='uncertain' WHERE event_key=?").run(key);
+    }
     const result = this.db.prepare(`
       INSERT INTO inbound_receipts(event_key,status,owner,detail,updated_at) VALUES(?,'processing',?,NULL,?)
       ON CONFLICT(event_key) DO NOTHING
@@ -795,8 +802,18 @@ export class Store {
   }
 
   markInboundWorkUncertain(): number {
-    return Number(this.db.prepare(`UPDATE inbound_work SET status='uncertain'
-      WHERE status='pending' AND event_key IN (SELECT event_key FROM inbound_receipts WHERE status IN ('processing','uncertain'))`).run().changes);
+    // 进程重启意味着原认领者已经死亡：receipt 也必须同步转 uncertain，否则 receipt 停在 processing 时
+    // 既不自动恢复也不进待核对列表，人工确认/重试接口也无法处理这条孤儿消息。
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const rows = Number(this.db.prepare(`UPDATE inbound_work SET status='uncertain'
+        WHERE status='pending' AND event_key IN (SELECT event_key FROM inbound_receipts WHERE status IN ('processing','uncertain'))`).run().changes);
+      this.db.prepare(`UPDATE inbound_receipts SET status='uncertain',owner=NULL,
+        detail=COALESCE(detail,'进程重启时正在处理，是否已产生副作用需人工核对'),updated_at=?
+        WHERE status='processing' AND event_key IN (SELECT event_key FROM inbound_work WHERE status='uncertain')`).run(this.now());
+      this.db.exec('COMMIT');
+      return rows;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
 
   recoverableInboundWork(limit = 20, beforeCreatedAt?: number): Array<{ eventKey: string; source: 'wechat' | 'sms'; text: string; media: string[]; createdAt: number }> {
@@ -819,7 +836,7 @@ export class Store {
   uncertainInboundWork(limit = 100): Array<{ eventKey: string; source: 'wechat' | 'sms'; text: string; media: string[]; detail: string }> {
     const rows = this.db.prepare(`SELECT w.event_key,w.source,w.text,w.media,r.detail FROM inbound_work w
       JOIN inbound_receipts r ON r.event_key=w.event_key
-      WHERE r.status='uncertain' ORDER BY w.created_at LIMIT ?`).all(safeLimitValue(limit, 100, 200)) as Array<{ event_key: string; source: 'wechat' | 'sms'; text: string; media: string; detail: string | null }>;
+      WHERE r.status IN ('uncertain','processing') AND w.status='uncertain' ORDER BY w.created_at LIMIT ?`).all(safeLimitValue(limit, 100, 200)) as Array<{ event_key: string; source: 'wechat' | 'sms'; text: string; media: string; detail: string | null }>;
     return rows.map((row) => {
       let media: string[] = [];
       try {
@@ -834,7 +851,7 @@ export class Store {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const changed = Number(this.db.prepare(`UPDATE inbound_receipts SET status='complete',owner=NULL,detail=?,updated_at=?
-        WHERE event_key=? AND status='uncertain'`).run(detail.slice(0, 240), at, eventKey.slice(0, 240)).changes) > 0;
+        WHERE event_key=? AND (status='uncertain' OR (status='processing' AND updated_at<?))`).run(detail.slice(0, 240), at, eventKey.slice(0, 240), at - 30 * 60_000).changes) > 0;
       if (changed) this.removeInboundWork(eventKey);
       this.db.exec('COMMIT');
       return changed;
@@ -846,9 +863,10 @@ export class Store {
     try {
       const pending = Number(this.db.prepare(`UPDATE inbound_work SET status='pending'
         WHERE event_key=? AND status IN ('pending','uncertain')
-        AND EXISTS (SELECT 1 FROM inbound_receipts WHERE event_key=inbound_work.event_key AND status='uncertain')`).run(eventKey.slice(0, 240)).changes) > 0;
+        AND EXISTS (SELECT 1 FROM inbound_receipts WHERE event_key=inbound_work.event_key
+          AND (status='uncertain' OR (status='processing' AND updated_at<?)))`).run(eventKey.slice(0, 240), at - 30 * 60_000).changes) > 0;
       if (!pending) { this.db.exec('ROLLBACK'); return false; }
-      const changed = Number(this.db.prepare(`DELETE FROM inbound_receipts WHERE event_key=? AND status='uncertain'`).run(eventKey.slice(0, 240)).changes) > 0;
+      const changed = Number(this.db.prepare(`DELETE FROM inbound_receipts WHERE event_key=? AND (status='uncertain' OR (status='processing' AND updated_at<?))`).run(eventKey.slice(0, 240), at - 30 * 60_000).changes) > 0;
       if (!changed) { this.db.exec('ROLLBACK'); return false; }
       this.appendEvent('inbound_manual_retry', eventKey, at);
       this.db.exec('COMMIT');
@@ -880,7 +898,9 @@ export class Store {
       this.db.prepare('DELETE FROM model_calls WHERE created_at<?').run(before);
       this.db.prepare('DELETE FROM model_usage WHERE created_at<?').run(before);
       this.db.prepare(`DELETE FROM effect_runs WHERE status IN ('succeeded','failed') AND updated_at<?`).run(before);
+      // 对话页把 deliveries 当作 90 天内的展示窗口；超出窗口的旧送达账本可清理，但提示模型/查询不能依赖它存在。
       this.db.prepare(`DELETE FROM deliveries WHERE status IN ('sent','unsaid') AND updated_at<?`).run(before);
+      this.db.prepare(`DELETE FROM life_events WHERE kind IN ('delivery_sent','delivery_unsaid','delivery_failed','delivery_unknown') AND created_at<?`).run(before);
       this.db.prepare(`DELETE FROM scheduled_thoughts WHERE completed_at IS NOT NULL AND completed_at<?`).run(before);
       this.db.exec('COMMIT');
     } catch (error) {
@@ -919,11 +939,27 @@ export class Store {
 
   private mediaDir(): string { return join(dirname(this.filePath), 'media'); }
 
+  /** 模型上下文里的真实对话历史：排除模拟社交与投递回执噪声，包含未说出口事件以免模型以为话说过了。 */
+  dialogueHistory(limit = 30): LifeEvent[] {
+    const safeLimit = safeLimitValue(limit, 30, 200);
+    const rows = this.db.prepare("SELECT id,kind,content,created_at,channel FROM life_events WHERE kind IN ('user','user_wechat','user_sms','assistant','unsaid') ORDER BY id DESC LIMIT ?")
+      .all(safeLimit) as unknown as Array<EventRow & { channel: string | null }>;
+    return rows.map((row) => ({ id: row.id, kind: row.kind, content: row.content, createdAt: row.created_at, channel: row.channel })).reverse();
+  }
+
+  /** 网页对话页专用事件流：只取真实对话轮次，不被投递回执/模拟社交/独处随想挤占窗口。 */
+  conversationEvents(limit = 300): LifeEvent[] {
+    const safeLimit = safeLimitValue(limit, 300, 500);
+    const rows = this.db.prepare("SELECT id,kind,content,created_at,channel FROM life_events WHERE kind IN ('user','user_wechat','user_sms','assistant') ORDER BY id DESC LIMIT ?")
+      .all(safeLimit) as unknown as Array<EventRow & { channel: string | null }>;
+    return rows.map((row) => ({ id: row.id, kind: row.kind, content: row.content, createdAt: row.created_at, channel: row.channel })).reverse();
+  }
+
   /** 分页或按游标读取历史原文，供 read_history 工具使用。 */
   historyPage(options: { limit?: number; beforeId?: number; query?: string } = {}): LifeEvent[] {
     const limit = safeLimitValue(options.limit, 30, 100);
     const query = (options.query ?? '').trim().slice(0, 120);
-    let sql = 'SELECT id,kind,content,created_at FROM life_events WHERE kind IN (\'user\',\'user_wechat\',\'user_sms\',\'assistant\',\'social\')';
+    let sql = 'SELECT id,kind,content,created_at FROM life_events WHERE kind IN (\'user\',\'user_wechat\',\'user_sms\',\'assistant\',\'unsaid\',\'social\')';
     const params: Array<string | number> = [];
     if (options.beforeId !== undefined && Number.isFinite(options.beforeId)) { sql += ' AND id<?'; params.push(Math.floor(options.beforeId)); }
     if (query) { sql += ' AND instr(lower(content),lower(?))>0'; params.push(query); }
